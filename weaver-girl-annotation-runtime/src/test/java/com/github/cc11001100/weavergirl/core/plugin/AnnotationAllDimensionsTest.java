@@ -460,10 +460,12 @@ class AnnotationAllDimensionsTest {
     Interceptor interceptor = getFirstInterceptor();
     MethodInvocation inv = new MethodInvocation(String.class, "increment", "target", new Object[0]);
 
-    interceptor.before(inv);
-    inv.initReturnValue(1);
-    interceptor.after(inv);
-    // No exception means synchronization worked
+    assertDoesNotThrow(
+        () -> {
+          interceptor.before(inv);
+          inv.initReturnValue(1);
+          interceptor.after(inv);
+        });
   }
 
   // ========== Concurrency: @ReadOnly ==========
