@@ -101,56 +101,9 @@ public class WeaverGirlAgent {
           version,
           isAttach ? "dynamic attach" : "premain");
 
-      // Parse agent arguments
-      Map<String, String> args = parseAgentArgs(agentArgs);
-      if (agentArgs == null || agentArgs.isEmpty()) {
-        log.info("No agent arguments provided — using built-in plugins only");
-      }
+      LaunchConfig launch = resolveLaunchConfig(agentArgs);
 
-      // Enable diagnostic mode if debug=true is passed
-      if ("true".equals(args.get("debug"))) {
-        System.setProperty("weavergirl.debug", "true");
-        log.info("Diagnostic mode enabled (weavergirl.debug=true)");
-      }
-
-      // Emergency global kill-switch: start with interception disabled.
-      // Triggered by agent arg emergencyDisable=true or -Dweavergirl.emergency.disable=true.
-      // Flipped back on at runtime via POST /agent/interception on the health port.
-      boolean emergencyDisable =
-          "true".equalsIgnoreCase(args.get("emergencyDisable"))
-              || "true".equalsIgnoreCase(System.getProperty("weavergirl.emergency.disable"));
-      if (emergencyDisable) {
-        com.github.cc11001100.weavergirl.core.InterceptorHolder.setInterceptionEnabled(
-            false, "config:weavergirl.emergency.disable");
-        log.warn("Agent starting with interception DISABLED (emergency mode)");
-      }
-
-      // Optional capabilities (jsonEvents, metricsPort, config watching, annotation scanning, the
-      // management API) are plugins. They ship as their own jars and switch themselves on from these
-      // same arguments, so nothing is wired here — a capability that is not configured never loads.
-
-      // Determine YAML config path (before bootstrap so that
-      // excludedClasses can be wired into the transformer's ignore matcher)
-      String configPath = args.get("config");
-      if (configPath == null
-          && agentArgs != null
-          && !agentArgs.isEmpty()
-          && (agentArgs.endsWith(".yml") || agentArgs.endsWith(".yaml"))) {
-        configPath = agentArgs;
-      }
-
-      // Parse config for agent-level settings (excludedClasses etc.)
-      // without registering interceptors yet (registry not available until after bootstrap)
-      WeaverConfig weaverConfig = null;
-      if (configPath != null) {
-        YamlConfigLoader configLoader = new YamlConfigLoader();
-        weaverConfig = configLoader.parseFromFile(configPath);
-        log.info("Config loaded from: {}", configPath);
-      } else {
-        log.info("No config file specified — built-in plugins will be used with defaults");
-      }
-
-      WeaverGirl weaverGirl = WeaverGirl.bootstrap(instrumentation, args, weaverConfig);
+      WeaverGirl weaverGirl = WeaverGirl.bootstrap(instrumentation, launch.args, launch.weaverConfig);
 
       // A config reload (the config-watch plugin) retransforms already-loaded classes through this
       // hook. The plugin has no agent instance of its own, so the agent installs the callback here,
@@ -162,10 +115,10 @@ public class WeaverGirlAgent {
           () -> weaverGirl.reloadAndRetransform());
 
       // Now register interceptors from YAML config (registry is available)
-      if (configPath != null) {
+      if (launch.configPath != null) {
         YamlConfigLoader configLoader = new YamlConfigLoader();
         int beforeCount = weaverGirl.getRegistry().getAllDefinitions().size();
-        configLoader.loadFromFile(configPath, weaverGirl.getRegistry());
+        configLoader.loadFromFile(launch.configPath, weaverGirl.getRegistry());
         int afterCount = weaverGirl.getRegistry().getAllDefinitions().size();
         log.info("Loaded {} interceptor definitions from YAML config", afterCount - beforeCount);
 
@@ -189,28 +142,7 @@ public class WeaverGirlAgent {
       // probes (healthPort) are the health plugin's, and /stats, /metrics and the interception toggle
       // (diagnosticsPort) are the diagnostics plugin's.
 
-      // Register shutdown hook to cleanly destroy plugins
-      final WeaverGirl shutdownRef = weaverGirl;
-      Runtime.getRuntime()
-          .addShutdownHook(
-              new Thread(
-                  () -> {
-                    try {
-                      log.info("WeaverGirl agent shutting down...");
-                      // The management API, the config watcher, the health probes and the diagnostics
-                      // endpoint stop themselves: each is a plugin,
-                      // and shutdown() destroys every loaded plugin. Drop the reload hook first so a
-                      // reload racing the shutdown cannot retransform into a stopped agent.
-                      com.github.cc11001100.weavergirl.core.InterceptorHolder.setRetransformHook(
-                          null);
-                      shutdownRef.shutdown();
-                      log.info("WeaverGirl agent shutdown complete");
-                    } catch (Exception e) {
-                      // Shutdown hook must not throw
-                      System.err.println("[weaver-girl] Error during shutdown: " + e.getMessage());
-                    }
-                  },
-                  "weaver-girl-shutdown"));
+      installShutdownHook(weaverGirl);
 
       log.info(
           "WeaverGirl agent initialized with {} interceptor definitions",
@@ -225,6 +157,102 @@ public class WeaverGirlAgent {
         // Even logging failed — silently continue
       }
     }
+  }
+
+  /** Parsed launch arguments and the YAML config they name (or null). */
+  private static final class LaunchConfig {
+    final Map<String, String> args;
+    final String configPath;
+    final WeaverConfig weaverConfig;
+
+    LaunchConfig(Map<String, String> args, String configPath, WeaverConfig weaverConfig) {
+      this.args = args;
+      this.configPath = configPath;
+      this.weaverConfig = weaverConfig;
+    }
+  }
+
+  /**
+   * Parse the agent arguments, apply the launch-time switches they carry (debug and the emergency
+   * kill-switch), and load the YAML config they name — before bootstrap, so its settings can reach
+   * the transformer's ignore matcher.
+   */
+  private static LaunchConfig resolveLaunchConfig(String agentArgs) {
+    // Parse agent arguments
+    Map<String, String> args = parseAgentArgs(agentArgs);
+    if (agentArgs == null || agentArgs.isEmpty()) {
+      log.info("No agent arguments provided — using built-in plugins only");
+    }
+
+    // Enable diagnostic mode if debug=true is passed
+    if ("true".equals(args.get("debug"))) {
+      System.setProperty("weavergirl.debug", "true");
+      log.info("Diagnostic mode enabled (weavergirl.debug=true)");
+    }
+
+    // Emergency global kill-switch: start with interception disabled.
+    // Triggered by agent arg emergencyDisable=true or -Dweavergirl.emergency.disable=true.
+    // Flipped back on at runtime via POST /agent/interception on the health port.
+    boolean emergencyDisable =
+        "true".equalsIgnoreCase(args.get("emergencyDisable"))
+            || "true".equalsIgnoreCase(System.getProperty("weavergirl.emergency.disable"));
+    if (emergencyDisable) {
+      com.github.cc11001100.weavergirl.core.InterceptorHolder.setInterceptionEnabled(
+          false, "config:weavergirl.emergency.disable");
+      log.warn("Agent starting with interception DISABLED (emergency mode)");
+    }
+
+    // Optional capabilities (jsonEvents, metricsPort, config watching, annotation scanning, the
+    // management API) are plugins. They ship as their own jars and switch themselves on from these
+    // same arguments, so nothing is wired here — a capability that is not configured never loads.
+
+    // Determine YAML config path (before bootstrap so that
+    // excludedClasses can be wired into the transformer's ignore matcher)
+    String configPath = args.get("config");
+    if (configPath == null
+        && agentArgs != null
+        && !agentArgs.isEmpty()
+        && (agentArgs.endsWith(".yml") || agentArgs.endsWith(".yaml"))) {
+      configPath = agentArgs;
+    }
+
+    // Parse config for agent-level settings (excludedClasses etc.)
+    // without registering interceptors yet (registry not available until after bootstrap)
+    WeaverConfig weaverConfig = null;
+    if (configPath != null) {
+      YamlConfigLoader configLoader = new YamlConfigLoader();
+      weaverConfig = configLoader.parseFromFile(configPath);
+      log.info("Config loaded from: {}", configPath);
+    } else {
+      log.info("No config file specified — built-in plugins will be used with defaults");
+    }
+
+    return new LaunchConfig(args, configPath, weaverConfig);
+  }
+
+  /** Cleanly destroy the loaded plugins when the JVM exits; must never throw. */
+  private static void installShutdownHook(WeaverGirl weaverGirl) {
+    // Register a shutdown hook to cleanly destroy plugins.
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  try {
+                    log.info("WeaverGirl agent shutting down...");
+                    // The management API, the config watcher, the health probes and the diagnostics
+                    // endpoint stop themselves: each is a plugin,
+                    // and shutdown() destroys every loaded plugin. Drop the reload hook first so a
+                    // reload racing the shutdown cannot retransform into a stopped agent.
+                    com.github.cc11001100.weavergirl.core.InterceptorHolder.setRetransformHook(
+                        null);
+                    weaverGirl.shutdown();
+                    log.info("WeaverGirl agent shutdown complete");
+                  } catch (Exception e) {
+                    // Shutdown hook must not throw
+                    System.err.println("[weaver-girl] Error during shutdown: " + e.getMessage());
+                  }
+                },
+                "weaver-girl-shutdown"));
   }
 
   /**
