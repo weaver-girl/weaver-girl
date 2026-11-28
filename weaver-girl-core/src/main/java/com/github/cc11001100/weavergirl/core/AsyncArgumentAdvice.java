@@ -151,7 +151,7 @@ public class AsyncArgumentAdvice {
       // before the method body executes. Indices at or beyond the actual
       // arity are skipped: the invocation array only holds real arguments,
       // and writes to absent optional slots would be ignored anyway.
-      int argCount = invocation.getArguments().length;
+      int argCount = invocation.getArgumentCount();
       if (argCount > 0) {
         arg0 = invocation.getArgument(0);
       }

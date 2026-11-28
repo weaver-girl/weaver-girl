@@ -287,7 +287,7 @@ public class RabbitMQPlugin extends AbstractPlugin {
   /** Extract a string argument at the given index. */
   String extractStringArg(MethodInvocation inv, int index) {
     try {
-      if (inv.getArguments() != null && inv.getArguments().length > index) {
+      if (inv.getArgumentCount() > index) {
         Object arg = inv.getArgument(index);
         return arg != null ? arg.toString() : null;
       }
@@ -300,7 +300,7 @@ public class RabbitMQPlugin extends AbstractPlugin {
   /** Extract a long argument at the given index. */
   long extractLongArg(MethodInvocation inv, int index) {
     try {
-      if (inv.getArguments() != null && inv.getArguments().length > index) {
+      if (inv.getArgumentCount() > index) {
         Object arg = inv.getArgument(index);
         if (arg instanceof Long) return (Long) arg;
         if (arg instanceof Integer) return ((Integer) arg).longValue();
@@ -317,9 +317,11 @@ public class RabbitMQPlugin extends AbstractPlugin {
    */
   int extractMessageSize(MethodInvocation inv) {
     try {
-      if (inv.getArguments() != null) {
-        // Try to find byte[] argument (message body)
-        for (Object arg : inv.getArguments()) {
+      {
+        // Try to find byte[] argument (message body). getArguments() never returns null; a single
+        // copy is made here rather than one per call site.
+        Object[] args = inv.getArguments();
+        for (Object arg : args) {
           if (arg instanceof byte[]) {
             return ((byte[]) arg).length;
           }
@@ -341,9 +343,9 @@ public class RabbitMQPlugin extends AbstractPlugin {
       if (traceId == null) return;
 
       // Find the AMQP.BasicProperties argument and add headers
-      if (inv.getArguments() != null) {
-        for (int i = 0; i < inv.getArguments().length; i++) {
-          Object arg = inv.getArguments()[i];
+      {
+        for (int i = 0; i < inv.getArgumentCount(); i++) {
+          Object arg = inv.getArgument(i);
           if (arg == null) continue;
 
           // Check if this looks like AMQP.BasicProperties

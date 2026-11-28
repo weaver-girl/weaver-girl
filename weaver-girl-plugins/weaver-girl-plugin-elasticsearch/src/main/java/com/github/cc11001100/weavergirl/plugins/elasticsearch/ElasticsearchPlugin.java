@@ -264,7 +264,7 @@ public class ElasticsearchPlugin extends AbstractPlugin {
    */
   String extractIndexName(MethodInvocation inv) {
     try {
-      if (inv.getArguments() != null && inv.getArguments().length > 0) {
+      if (inv.getArgumentCount() > 0) {
         Object arg = inv.getArgument(0);
         if (arg == null) return null;
 
@@ -386,7 +386,7 @@ public class ElasticsearchPlugin extends AbstractPlugin {
   /** Extract bulk request item count via reflection. */
   int extractBulkSize(MethodInvocation inv) {
     try {
-      if (inv.getArguments() != null && inv.getArguments().length > 0) {
+      if (inv.getArgumentCount() > 0) {
         Object arg = inv.getArgument(0);
         if (arg != null) {
           try {
@@ -413,7 +413,7 @@ public class ElasticsearchPlugin extends AbstractPlugin {
   /** Extract endpoint from low-level REST request via reflection. */
   String extractEndpoint(MethodInvocation inv) {
     try {
-      if (inv.getArguments() != null && inv.getArguments().length > 0) {
+      if (inv.getArgumentCount() > 0) {
         Object arg = inv.getArgument(0);
         if (arg != null) {
           // Try getEndpoint() or endpoint()
@@ -486,7 +486,7 @@ public class ElasticsearchPlugin extends AbstractPlugin {
       if (traceId == null) return;
 
       // For high-level client: setHeader on the request object
-      if (inv.getArguments() != null && inv.getArguments().length > 0) {
+      if (inv.getArgumentCount() > 0) {
         Object arg = inv.getArgument(0);
         if (arg != null) {
           try {

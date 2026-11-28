@@ -192,7 +192,7 @@ public class HttpClientPlugin extends AbstractPlugin {
   String extractUrl(MethodInvocation inv) {
     try {
       // Try Apache HttpClient: first argument may be HttpRequest
-      if (inv.getArguments() != null && inv.getArguments().length > 0) {
+      if (inv.getArgumentCount() > 0) {
         Object arg = inv.getArgument(0);
         // Try getURI() method (Apache HttpUriRequest)
         try {
@@ -233,7 +233,7 @@ public class HttpClientPlugin extends AbstractPlugin {
   /** Try to extract HTTP method from the MethodInvocation via reflection. */
   String extractHttpMethod(MethodInvocation inv) {
     try {
-      if (inv.getArguments() != null && inv.getArguments().length > 0) {
+      if (inv.getArgumentCount() > 0) {
         Object arg = inv.getArgument(0);
         // Try getMethod() (Apache HttpRequest)
         try {

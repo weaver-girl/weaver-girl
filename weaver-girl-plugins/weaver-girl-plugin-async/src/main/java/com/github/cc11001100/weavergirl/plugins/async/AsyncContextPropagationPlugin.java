@@ -231,7 +231,7 @@ public class AsyncContextPropagationPlugin extends AbstractPlugin {
 
     @Override
     public void before(MethodInvocation invocation) {
-      if (invocation.getArguments().length == 0) {
+      if (invocation.getArgumentCount() == 0) {
         return;
       }
       Object arg = invocation.getArgument(0);

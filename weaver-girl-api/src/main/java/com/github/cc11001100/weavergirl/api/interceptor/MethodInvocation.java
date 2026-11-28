@@ -393,6 +393,20 @@ public class MethodInvocation {
   }
 
   /**
+   * Returns how many arguments the intercepted method was called with.
+   *
+   * <p>Unlike {@link #getArguments()}, which returns a defensive copy and therefore allocates on
+   * every call, this reads the count directly. An interceptor that only needs to know whether there
+   * are arguments (or to loop by index) should use this with {@link #getArgument(int)} to avoid an
+   * allocation on the hot path.
+   *
+   * @return the argument count, never negative
+   */
+  public int getArgumentCount() {
+    return arguments.length;
+  }
+
+  /**
    * Returns the argument at the specified index.
    *
    * @param index zero-based argument index

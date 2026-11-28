@@ -30,6 +30,20 @@ class MethodInvocationTest {
   }
 
   @Test
+  void getArgumentCount_matchesTheArgumentsWithoutCopying() {
+    assertEquals(3, new MethodInvocation(String.class, "m", "t", new Object[] {"a", "b", "c"})
+        .getArgumentCount());
+    assertEquals(0, new MethodInvocation(String.class, "m", "t", new Object[0]).getArgumentCount());
+    // A read-only arity query must not clone the array: mutating the snapshot leaves the count,
+    // and the underlying argument, untouched.
+    Object[] args = {"a", "b"};
+    MethodInvocation inv = new MethodInvocation(String.class, "m", "t", args);
+    inv.getArguments()[0] = "changed-by-copy";
+    assertEquals(2, inv.getArgumentCount());
+    assertEquals("a", inv.getArgument(0));
+  }
+
+  @Test
   void getArgument_returnsFirstArgument() {
     MethodInvocation inv =
         new MethodInvocation(String.class, "method", "target", new Object[] {"hello"});

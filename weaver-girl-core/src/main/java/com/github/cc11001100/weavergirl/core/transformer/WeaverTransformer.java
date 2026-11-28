@@ -232,16 +232,11 @@ public class WeaverTransformer {
   public void install(Instrumentation instrumentation, boolean eagerRetransform) {
     this.instrumentation = instrumentation;
 
-    // NOTE: the previous custom BootstrapInjection.append(agentJar) was removed.
-    // Appending the whole agent JAR (which bundles ByteBuddy) to the bootstrap
-    // classloader while the same JAR is also on the app classpath (via -javaagent)
-    // produced a classloader split — net.bytebuddy classes resolved to different
-    // Class objects in the app vs bootstrap loaders, raising a loader-constraint
-    // violation on every real -javaagent attach. Bootstrap injection of the
-    // advice helper classes is instead handled by ByteBuddy's own
-    // AgentBuilder.InjectionStrategy.UsingInstrumentation configured below, which
-    // extracts ONLY the needed helper classes into a temp JAR (no ByteBuddy on the
-    // bootstrap path), avoiding the split.
+    // Advice helper classes are injected through ByteBuddy's InjectionStrategy rather than
+    // appending the whole agent jar to the bootstrap loader: appending the jar (which bundles
+    // ByteBuddy) while the same jar is on the application class path splits the ByteBuddy classes
+    // across loaders and raises a loader-constraint violation. The strategy below extracts only the
+    // needed helpers into a temp jar, keeping ByteBuddy off the bootstrap path.
 
     // Build the ignore matcher: exclude JDK internals that must never be
     // instrumented (risk of destabilizing the JVM + ClassCircularityError).
