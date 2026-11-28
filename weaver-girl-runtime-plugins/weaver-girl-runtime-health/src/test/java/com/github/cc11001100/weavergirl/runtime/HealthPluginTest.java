@@ -37,6 +37,35 @@ class HealthPluginTest {
     assertTrue(new HealthPlugin().isEnabled(context(config("healthPort", "0"))));
   }
 
+  /**
+   * The documented {@code endpointMaxThreads} key must reach the server's executor. Before the
+   * wiring fix the plugins passed a literal 0 and this key silently did nothing; assert here that
+   * the configured ceiling is the one used.
+   */
+  @Test
+  void endpointMaxThreadsKeySetsTheExecutorCeiling() throws Exception {
+    ServerSocket free = new ServerSocket(0);
+    int port = free.getLocalPort();
+    free.close();
+
+    HealthPlugin plugin = new HealthPlugin();
+    try {
+      Map<String, String> cfg = new HashMap<>();
+      cfg.put("healthPort", Integer.toString(port));
+      cfg.put("endpointMaxThreads", "3");
+      plugin.init(context(cfg));
+      java.lang.reflect.Field field = HealthPlugin.class.getDeclaredField("server");
+      field.setAccessible(true);
+      com.sun.net.httpserver.HttpServer server =
+          (com.sun.net.httpserver.HttpServer) field.get(plugin);
+      java.util.concurrent.Executor executor = server.getExecutor();
+      assertTrue(executor instanceof java.util.concurrent.ThreadPoolExecutor, "expected a bounded pool");
+      assertEquals(3, ((java.util.concurrent.ThreadPoolExecutor) executor).getMaximumPoolSize());
+    } finally {
+      plugin.destroy();
+    }
+  }
+
   @Test
   void invalidPortDoesNotThrow() {
     HealthPlugin plugin = new HealthPlugin();

@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.runtime;
 
+import com.github.cc11001100.weavergirl.api.http.EndpointBinding;
 import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
@@ -60,7 +61,8 @@ public class DiagnosticsPlugin implements WeaverPlugin {
       return;
     }
     try {
-      server = start(port, context.getConfig("endpointBindAddress"));
+      server = start(port, context.getConfig("endpointBindAddress"),
+          EndpointBinding.maxThreads(context.getConfig("endpointMaxThreads")));
       log.info("Diagnostics endpoint enabled on port {}", port);
     } catch (IOException e) {
       log.warn("Failed to start diagnostics server: {}", e.getMessage());
@@ -80,10 +82,10 @@ public class DiagnosticsPlugin implements WeaverPlugin {
     }
   }
 
-  private static HttpServer start(int port, String bindAddress) throws IOException {
+  private static HttpServer start(int port, String bindAddress, int maxThreads) throws IOException {
     HttpServer server =
         com.github.cc11001100.weavergirl.api.http.EndpointBinding.create(
-            bindAddress, port, 0);
+            bindAddress, port, maxThreads);
     server.createContext("/agent/interception", DiagnosticsPlugin::interception);
     server.createContext("/stats", DiagnosticsPlugin::stats);
     server.createContext("/metrics", DiagnosticsPlugin::metrics);

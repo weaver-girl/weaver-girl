@@ -151,9 +151,21 @@ public class PrometheusExporter implements InterceptorEventListener {
    * @throws IOException if the server cannot bind
    */
   public void start(int port, String bindAddress) throws IOException {
+    start(port, bindAddress, 0);
+  }
+
+  /**
+   * Start the Prometheus metrics HTTP server with an explicit executor ceiling.
+   *
+   * @param port the port to listen on
+   * @param bindAddress the address to bind, or null for the loopback default
+   * @param maxThreads the request-thread ceiling, or a value below 1 for the default
+   * @throws IOException if the server cannot bind
+   */
+  public void start(int port, String bindAddress, int maxThreads) throws IOException {
     server =
         com.github.cc11001100.weavergirl.api.http.EndpointBinding.create(
-            bindAddress, port, 0);
+            bindAddress, port, maxThreads);
     server.createContext(
         "/metrics",
         exchange -> {
