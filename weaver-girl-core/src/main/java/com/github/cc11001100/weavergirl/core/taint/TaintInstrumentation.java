@@ -49,6 +49,9 @@ public final class TaintInstrumentation {
   private static volatile boolean executorInstrumented;
   private static volatile Throwable installFailure;
 
+  /** The bridge jar appended to the bootstrap loader; kept open for the JVM's lifetime. */
+  private static volatile JarFile bridgeJar;
+
   private TaintInstrumentation() {}
 
   public static boolean isJdkInstrumented() {
@@ -133,7 +136,11 @@ public final class TaintInstrumentation {
     } finally {
       output.close();
     }
-    instrumentation.appendToBootstrapClassLoaderSearch(new JarFile(jar));
+    // Keep a strong reference rather than inlining it: the bootstrap loader reads the jar during
+    // later class loading, so it must outlive the install. Closing it raises "ZipFile closed" on
+    // some JVMs (the same reason BootstrapInjection keeps its JarFile open).
+    bridgeJar = new JarFile(jar);
+    instrumentation.appendToBootstrapClassLoaderSearch(bridgeJar);
   }
 
   private static void instrumentJdk(Instrumentation instrumentation) {
