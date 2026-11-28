@@ -59,18 +59,21 @@ class ConfigWatcherTest {
   }
 
   @Test
-  void startWithNonexistentFile_doesNotStart() {
+  void startWithNonexistentFile_doesNotStart() throws Exception {
     ConfigWatcher watcher = new ConfigWatcher("/nonexistent/path/weaver.yml", registry);
     watcher.start();
-    // Should not crash, watcher does not start
+    // A path that does not exist must not leave a live watcher thread behind.
+    assertNull(watcherThread(watcher), "a missing file must not start a watcher thread");
     watcher.stop();
   }
 
   @Test
-  void startTwice_onlyOneWatcherThread() {
+  void startTwice_onlyOneWatcherThread() throws Exception {
     ConfigWatcher watcher = new ConfigWatcher(configFile.getAbsolutePath(), registry);
     watcher.start();
+    Thread first = watcherThread(watcher);
     watcher.start(); // second call should be no-op
+    assertSame(first, watcherThread(watcher), "a second start must not replace the running thread");
     watcher.stop();
   }
 
@@ -238,9 +241,10 @@ class ConfigWatcherTest {
     ConfigWatcher watcher = new ConfigWatcher(configFile.getAbsolutePath(), registry);
     watcher.start();
     Thread.sleep(200);
+    Thread running = watcherThread(watcher);
+    assertNotNull(running, "the watcher should have started");
     watcher.stop();
-    Thread.sleep(200);
-    // If the watcher thread was properly interrupted, this test completes without hanging
+    assertTrue(diesWithin(running, 2_000), "stop must terminate the watcher thread");
   }
 
   /**
@@ -291,5 +295,21 @@ class ConfigWatcherTest {
     } finally {
       watcher.stop();
     }
+  }
+
+  /** The watcher's own thread object (null before start or after a failed start). */
+  private static Thread watcherThread(ConfigWatcher watcher) throws Exception {
+    java.lang.reflect.Field field = ConfigWatcher.class.getDeclaredField("watcherThread");
+    field.setAccessible(true);
+    return (Thread) field.get(watcher);
+  }
+
+  /** Wait up to {@code timeoutMs} for {@code thread} to die, then report whether it did. */
+  private static boolean diesWithin(Thread thread, long timeoutMs) throws InterruptedException {
+    if (thread == null) {
+      return true;
+    }
+    thread.join(timeoutMs);
+    return !thread.isAlive();
   }
 }

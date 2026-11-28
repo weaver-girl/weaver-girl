@@ -39,13 +39,10 @@ class AgentDiagnosticsTest {
 
   @Test
   void memoryTrend_returnsZeroWithFewSnapshots() {
-    // With singleton, take one snapshot then check trend
     diagnostics.recordMemorySnapshot();
-    // Trend should be calculable with 1 snapshot in history
     double trend = diagnostics.getMemoryTrend();
-    // With only one snapshot, trend is 0
-    // The calculation needs 2+ snapshots, so it returns 0
-    // After recording 2 snapshots we can get a real trend
+    // The slope needs two snapshots; with one the calculation must report zero, not throw.
+    assertEquals(0.0, trend, "a single snapshot cannot define a trend");
   }
 
   // ===== Interceptor hotspots =====
