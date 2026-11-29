@@ -43,6 +43,25 @@ asserts the JVM starts — it is a smoke for "does `premain` crash", not for any
 
 The container image is `eclipse-temurin:8-jre`.
 
+### Multi-vendor coverage (added 2026-11-29)
+
+A version matrix over one distribution does not prove a hook base works on the JVMs it will
+actually meet. `scripts/vendor-matrix.sh` discovers every JDK on the machine (SDKMAN and
+`/usr/lib/jvm`), reports each by `java.vendor`, and runs the same attach+intercept smoke on all of
+them. `agent-smoke.yml`'s `bare-attach` also carries Zulu (8) and Corretto (17, 21) rows beside
+Temurin.
+
+Locally verified PASS on six JVMs across three vendors: **Zulu 8**, **system OpenJDK 11/17/21**,
+**Amazon Corretto 17/21**. The matrix immediately paid for itself: on **OpenJDK 11** the sample's
+Jetty binds the IPv6 dual-stack socket, and the smoke's literal `127.0.0.1` could not reach it — a
+fixed `sleep 2` had been masking this as a pass. The smoke now targets `localhost` and fails, rather
+than passing, when Jetty never binds.
+
+OpenJ9, GraalVM (JIT) and GraalVM Native Image are not yet in the automated set. The agent detects
+them (`RuntimeCompatibility.isOpenJ9()` / `isGraalVm()` / `isNativeImage()`) and logs the JVM
+vendor, so an operator on those JVMs has a visible signal; native-image support is inherently
+limited (no `-javaagent` runtime attach) and is a separate, untested path.
+
 ## Framework support — what each row actually proves
 
 Legend:
