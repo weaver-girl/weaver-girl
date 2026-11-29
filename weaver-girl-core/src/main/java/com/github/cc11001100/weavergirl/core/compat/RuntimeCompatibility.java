@@ -44,12 +44,20 @@ public final class RuntimeCompatibility {
     // a plugin avoid vendor-specific assumptions (e.g. OpenJ9's class sharing).
     String vmName = System.getProperty("java.vm.name", "unknown");
     String vmVersion = System.getProperty("java.vm.version", "unknown");
-    String vmInfo = System.getProperty("java.vm.info", "");
+    // java.vendor, not java.vm.name, distinguishes the distributions: Zulu, Corretto, Temurin and
+    // system OpenJDK all report java.vm.name "OpenJDK 64-Bit Server VM". Only the vendor string
+    // ("Azul Systems, Inc.", "Amazon.com Inc.", "Eclipse Adoptium", "Ubuntu") tells them apart.
+    String vendor = System.getProperty("java.vendor", "unknown");
     FRAMEWORK_VERSIONS.put("jvm", vmName);
     FRAMEWORK_VERSIONS.put("jvm.version", vmVersion);
-    CAPABILITIES.put("jvm.openj9", vmName.contains("OpenJ9") || vmName.contains("J9"));
-    CAPABILITIES.put("jvm.graalvm", vmName.contains("GraalVM"));
+    FRAMEWORK_VERSIONS.put("jvm.vendor", vendor);
+    CAPABILITIES.put("jvm.openj9", vmName.contains("OpenJ9") || vmName.contains("J9")
+        || vendor.contains("IBM"));
+    CAPABILITIES.put("jvm.graalvm", vmName.contains("GraalVM") || vendor.contains("GraalVM"));
     CAPABILITIES.put("jvm.hotspot", vmName.contains("HotSpot") || vmName.contains("OpenJDK 64-Bit"));
+    CAPABILITIES.put("jvm.vendor.zulu", vendor.contains("Azul"));
+    CAPABILITIES.put("jvm.vendor.corretto", vendor.contains("Amazon"));
+    CAPABILITIES.put("jvm.vendor.temurin", vendor.contains("Adoptium") || vendor.contains("Temurin"));
 
     // Virtual Threads (Java 21+)
     CAPABILITIES.put("virtual-threads", majorVersion >= 21);
@@ -151,6 +159,11 @@ public final class RuntimeCompatibility {
     return FRAMEWORK_VERSIONS.getOrDefault("jvm.version", "unknown");
   }
 
+  /** The JDK vendor string (e.g. Azul Systems, Amazon.com Inc., Eclipse Adoptium, Ubuntu). */
+  public static String getJvmVendor() {
+    return FRAMEWORK_VERSIONS.getOrDefault("jvm.vendor", "unknown");
+  }
+
   /** Whether this JVM is Eclipse OpenJ9 (IBM's VM). */
   public static boolean isOpenJ9() {
     return hasCapability("jvm.openj9");
@@ -192,7 +205,8 @@ public final class RuntimeCompatibility {
     StringBuilder sb = new StringBuilder();
     sb.append("Runtime Compatibility:\n");
     sb.append("  Java: ").append(FRAMEWORK_VERSIONS.get("java")).append("\n");
-    sb.append("  JVM: ").append(getJvmName()).append(" (").append(getJvmVersion()).append(")\n");
+    sb.append("  JVM: ").append(getJvmName()).append(" (").append(getJvmVersion())
+        .append(", ").append(getJvmVendor()).append(")\n");
     sb.append("  Virtual Threads: ").append(hasVirtualThreads()).append("\n");
     sb.append("  GraalVM Native: ").append(isNativeImage()).append("\n");
 

@@ -111,7 +111,10 @@ for JAVA in "${JDKS[@]}"; do
     if [ "$ok" -eq 1 ]; then
       bound=0
       for _ in $(seq 1 90); do
-        code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SPORT/health" 2>/dev/null || true)
+        # localhost, not 127.0.0.1: on some JVMs (e.g. OpenJDK 11 here) Jetty's ServerConnector
+        # binds the IPv6 dual-stack socket (0:0:0:0:0:0:0:0:PORT), which a literal IPv4 127.0.0.1
+        # cannot reach. localhost resolves to whichever family answers.
+        code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$SPORT/health" 2>/dev/null || true)
         if [ "$code" != "000" ] && [ -n "$code" ]; then bound=1; break; fi
         if ! kill -0 "$PID" 2>/dev/null; then echo "FAIL: app exited before Jetty bound" >&2; ok=0; break; fi
         sleep 1
@@ -123,7 +126,7 @@ for JAVA in "${JDKS[@]}"; do
     fi
     if [ "$ok" -eq 1 ]; then
       for ep in /users /health /users; do
-        curl -s -o /dev/null "http://127.0.0.1:$SPORT$ep" >/dev/null 2>&1 || true
+        curl -s -o /dev/null "http://localhost:$SPORT$ep" >/dev/null 2>&1 || true
       done
       # Poll for the servlet counter instead of a fixed sleep: the event publish and the metrics
       # scrape are asynchronous, and 2s is not enough on a loaded machine while it undershoots on a

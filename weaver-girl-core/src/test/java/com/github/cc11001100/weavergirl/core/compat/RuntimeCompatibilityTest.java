@@ -33,6 +33,17 @@ class RuntimeCompatibilityTest {
     String jvmName = RuntimeCompatibility.getJvmName();
     assertNotEquals("unknown", jvmName, "java.vm.name must be readable");
     assertNotNull(RuntimeCompatibility.getJvmVersion());
+    // java.vendor, not java.vm.name, distinguishes the distributions (all report
+    // "OpenJDK 64-Bit Server VM"). The vendor string must be non-empty and the vendor-specific
+    // flags must be at most one of zulu/corretto/temurin.
+    assertNotEquals("unknown", RuntimeCompatibility.getJvmVendor());
+    int vendorFlags = 0;
+    for (String flag : new String[] {"jvm.vendor.zulu", "jvm.vendor.corretto", "jvm.vendor.temurin"}) {
+      if (RuntimeCompatibility.hasCapability(flag)) {
+        vendorFlags++;
+      }
+    }
+    assertTrue(vendorFlags <= 1, "at most one of zulu/corretto/temurin");
     // Tests run on HotSpot; OpenJ9/GraalVM report different names, so neither must be set here.
     assertFalse(RuntimeCompatibility.isOpenJ9(), "HotSpot is not OpenJ9");
     assertFalse(RuntimeCompatibility.isGraalVm(), "HotSpot is not GraalVM");

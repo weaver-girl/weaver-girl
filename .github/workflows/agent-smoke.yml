@@ -24,12 +24,22 @@ on:
 
 jobs:
   bare-attach:
-    name: Attach agent on JDK ${{ matrix.java }}
+    name: Attach agent on JDK ${{ matrix.java }} (${{ matrix.distribution }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        # Multi-vendor: the agent must attach and intercept the same on Temurin, Zulu and
+        # Corretto. include lists the extra rows; the base list stays Temurin for every version.
         java: [ "8", "11", "17", "21" ]
+        distribution: [ temurin ]
+        include:
+          - java: "8"
+            distribution: zulu
+          - java: "17"
+            distribution: corretto
+          - java: "21"
+            distribution: corretto
     steps:
       - uses: actions/checkout@v7
 
@@ -49,12 +59,12 @@ jobs:
       - name: Build packaged agent jar (JDK 17, 1.8 bytecode)
         run: ./mvnw -B -pl weaver-girl-agent -am package -DskipTests
 
-      - name: Set up JDK ${{ matrix.java }} (run)
+      - name: Set up JDK ${{ matrix.java }} (${{ matrix.distribution }}) (run)
         id: runjdk
         uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.java }}
-          distribution: temurin
+          distribution: ${{ matrix.distribution }}
 
       - name: Compile bare target + attach agent
         env:
@@ -86,7 +96,7 @@ jobs:
           curl -sf http://localhost:9500/metrics | grep -q 'weavergirl'
           kill "$APP_PID" 2>/dev/null || true
           wait "$APP_PID" 2>/dev/null || true
-          echo "Bare agent smoke PASSED on JDK ${{ matrix.java }}."
+          echo "Bare agent smoke PASSED on JDK ${{ matrix.java }} (${{ matrix.distribution }})."
 
   # The Spring Boot + JDBC example (weaver-girl-examples/spring-boot-jdbc) is the compatibility
   # matrix's one real-framework row for a *fat jar* layout. It is deliberately NOT part of the
