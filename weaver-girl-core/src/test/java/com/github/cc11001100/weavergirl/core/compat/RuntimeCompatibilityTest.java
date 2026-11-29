@@ -27,6 +27,18 @@ class RuntimeCompatibilityTest {
   }
 
   @Test
+  void jvmIdentity_isDetected() {
+    // A multi-vendor compatibility run (Zulu, Corretto, Temurin, OpenJ9, GraalVM) reads these to
+    // confirm which VM the agent actually started under.
+    String jvmName = RuntimeCompatibility.getJvmName();
+    assertNotEquals("unknown", jvmName, "java.vm.name must be readable");
+    assertNotNull(RuntimeCompatibility.getJvmVersion());
+    // Tests run on HotSpot; OpenJ9/GraalVM report different names, so neither must be set here.
+    assertFalse(RuntimeCompatibility.isOpenJ9(), "HotSpot is not OpenJ9");
+    assertFalse(RuntimeCompatibility.isGraalVm(), "HotSpot is not GraalVM");
+  }
+
+  @Test
   void isNativeImage_falseInTest() {
     assertFalse(
         RuntimeCompatibility.isNativeImage(), "Should not be running in Native Image during tests");

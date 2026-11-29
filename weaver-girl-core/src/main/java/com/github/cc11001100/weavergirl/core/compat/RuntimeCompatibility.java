@@ -39,6 +39,18 @@ public final class RuntimeCompatibility {
     CAPABILITIES.put("java.version." + majorVersion, true);
     FRAMEWORK_VERSIONS.put("java", javaVersion);
 
+    // JVM vendor / implementation. This is what a multi-vendor compatibility test reads to
+    // confirm the agent started under Zulu, Corretto, Temurin, OpenJ9, GraalVM, etc., and it lets
+    // a plugin avoid vendor-specific assumptions (e.g. OpenJ9's class sharing).
+    String vmName = System.getProperty("java.vm.name", "unknown");
+    String vmVersion = System.getProperty("java.vm.version", "unknown");
+    String vmInfo = System.getProperty("java.vm.info", "");
+    FRAMEWORK_VERSIONS.put("jvm", vmName);
+    FRAMEWORK_VERSIONS.put("jvm.version", vmVersion);
+    CAPABILITIES.put("jvm.openj9", vmName.contains("OpenJ9") || vmName.contains("J9"));
+    CAPABILITIES.put("jvm.graalvm", vmName.contains("GraalVM"));
+    CAPABILITIES.put("jvm.hotspot", vmName.contains("HotSpot") || vmName.contains("OpenJDK 64-Bit"));
+
     // Virtual Threads (Java 21+)
     CAPABILITIES.put("virtual-threads", majorVersion >= 21);
 
@@ -129,6 +141,26 @@ public final class RuntimeCompatibility {
     return hasCapability("graalvm-native");
   }
 
+  /** The JVM implementation name (e.g. {@code OpenJDK 64-Bit Server VM}, Eclipse OpenJ9). */
+  public static String getJvmName() {
+    return FRAMEWORK_VERSIONS.getOrDefault("jvm", "unknown");
+  }
+
+  /** The JVM implementation version. */
+  public static String getJvmVersion() {
+    return FRAMEWORK_VERSIONS.getOrDefault("jvm.version", "unknown");
+  }
+
+  /** Whether this JVM is Eclipse OpenJ9 (IBM's VM). */
+  public static boolean isOpenJ9() {
+    return hasCapability("jvm.openj9");
+  }
+
+  /** Whether this JVM is GraalVM (JIT or native). */
+  public static boolean isGraalVm() {
+    return hasCapability("jvm.graalvm") || isNativeImage();
+  }
+
   /** Check if Spring Boot is present. */
   public static boolean hasSpringBoot() {
     return hasCapability("spring-boot");
@@ -160,6 +192,7 @@ public final class RuntimeCompatibility {
     StringBuilder sb = new StringBuilder();
     sb.append("Runtime Compatibility:\n");
     sb.append("  Java: ").append(FRAMEWORK_VERSIONS.get("java")).append("\n");
+    sb.append("  JVM: ").append(getJvmName()).append(" (").append(getJvmVersion()).append(")\n");
     sb.append("  Virtual Threads: ").append(hasVirtualThreads()).append("\n");
     sb.append("  GraalVM Native: ").append(isNativeImage()).append("\n");
 
