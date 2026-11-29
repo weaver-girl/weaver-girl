@@ -107,9 +107,19 @@ Two facts checked against the packaged artifacts, not the build scripts:
   relocated SLF4J is a package inside the jar, not a module); `weaver-girl-bridge-micrometer` keeps
   `requires org.slf4j` because it does **not** shade and genuinely depends on the external module.
 
-Verified: all 126 plugin jars now resolve on a module path
+Verified: all 126 plugin jars now **resolve** on a module path
 (`java --module-path <jar>:<api> --add-modules <module> --list-modules`), and the class-path
 attach smoke still passes on JDK 11 and 17. Plugin discovery stays a `ServiceLoader` over the
 class path; the descriptor is for consumers who place plugins on the module path, not for the
 agent itself.
+
+**Known limit.** Resolving a plugin as a named module does not make it *run* as one end to end:
+`ServiceLoader` finds `JdbcPlugin` on the module path, but instantiating it throws
+`NoClassDefFoundError: ...shade.org.slf4j.LoggerFactory`, because the relocated SLF4J classes
+live at the jar root while the module descriptor is under `META-INF/versions/9` and the shaded
+package is neither declared nor exported. The agent never does this — it loads plugins through a
+`URLClassLoader` on the class path, where relocation and the descriptor both work — so the
+supported launch is the class path. `scripts/check-module-descriptors.sh` checks the weaker
+property the descriptor is meant for: that it resolves (names only modules the jar has), not that
+the shaded jar runs as a JPMS application module.
 
