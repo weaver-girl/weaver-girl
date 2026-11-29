@@ -596,6 +596,19 @@ public class PluginLoader {
       unloadOne(plugin, reason);
       removed.add(plugin);
     }
+    // Surviving plugins that had an export pointing at this loader must let go of it, or the
+    // loader (and its jar handle and class graph) stays reachable through their export maps.
+    if (loader instanceof PluginClassLoader) {
+      PluginClassLoader gone = (PluginClassLoader) loader;
+      for (WeaverPlugin survivor : loadedPlugins) {
+        ClassLoader sl = survivor.getClass().getClassLoader();
+        if (sl instanceof PluginClassLoader) {
+          ((PluginClassLoader) sl).removeExportsFrom(gone);
+        }
+      }
+      // The gone loader's own export targets (loaders it was pulling classes from) are cleared by
+      // close() below.
+    }
     // The jar is gone, so its loader has nothing left to define: close it before the replacement is
     // loaded, or every hot swap keeps another URLClassLoader (and its jar handle) alive.
     closeQuietly(loader);

@@ -168,6 +168,30 @@ class PluginClassLoaderTest {
         "the relocated SLF4J package must be parent-first so all plugins share one copy");
   }
 
+  /**
+   * A consumer's export map points at the exporter's loader. When the exporter unloads, the
+   * consumer must drop that pointer, or the exporter's loader (and its jar handle and class graph)
+   * stays reachable for the life of the JVM. `close()` on the exporter only clears the exporter's
+   * own maps, not the pointers other loaders hold at it — this is the call that does.
+   */
+  @Test
+  void removeExportsFromDropsPointersToAnUnloadedExporter() throws Exception {
+    PluginClassLoader exporter = loader();
+    PluginClassLoader consumer = loader();
+    consumer.addExport("com.example", exporter, false);
+    consumer.addExport("com.example.Klass", exporter, true);
+
+    consumer.removeExportsFrom(exporter);
+
+    // The export no longer resolves: asking for a class in the exported package/name falls back to
+    // the normal path instead of the (gone) exporter.
+    assertThrows(ClassNotFoundException.class,
+        () -> consumer.loadClass("com.example.Klass", true));
+    // And a no-op for a null exporter or one this consumer never pointed at.
+    consumer.removeExportsFrom(null);
+    consumer.removeExportsFrom(loader());
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }

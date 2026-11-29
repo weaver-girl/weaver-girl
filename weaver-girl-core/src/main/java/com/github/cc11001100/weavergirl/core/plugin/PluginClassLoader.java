@@ -121,6 +121,23 @@ public class PluginClassLoader extends URLClassLoader {
     super.close();
   }
 
+  /**
+   * Drop every export entry in this loader that points at {@code exporter}. Called by the plugin
+   * loader on the surviving plugins when a plugin is unloaded: a consumer's export map is one of the
+   * references that keep an unloaded plugin's loader (and its jar handle and whole class graph)
+   * reachable. {@link #close()} only clears the maps of the loader being closed, not the pointers
+   * other loaders hold at it.
+   *
+   * @param exporter the loader being unloaded (or {@code null}, a no-op)
+   */
+  public void removeExportsFrom(PluginClassLoader exporter) {
+    if (exporter == null) {
+      return;
+    }
+    exportedPackages.values().removeIf(e -> e == exporter);
+    exportedClasses.values().removeIf(e -> e == exporter);
+  }
+
   @Override
   protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
     // Java 8 compatible: use synchronized(this) instead of getClassLoadingLock()
