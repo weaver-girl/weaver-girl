@@ -140,6 +140,9 @@ What is actually enforced, with the test that pins each property:
 | Two plugins cannot see each other's classes | one `PluginClassLoader` per jar; an unexported class falls through to the parent, never to a sibling | `PluginClassLoaderTest.twoPluginsUnderOneParentDoNotSeeEachOthersClasses` |
 | A plugin cannot shadow the agent API / JDK | `PluginClassLoader` loads api, annotation and JDK packages parent-first | `PluginClassLoaderTest`, `AgentClassLoaderTest` |
 | No instrumentation plugin compiles against core | enforced at compile time (they depend on api only) | the 126 plugin POMs depend on `weaver-girl-api` only |
+| Every parent-first class references only parent-first classes | the parent-first set is closed over its own references | `ParentFirstClosureTest` (whole-set), `AdviceBridgeClosureTest` (advice) |
+| A plugin cannot shadow JDK classes (incl. `com.sun.*`, `org.w3c.dom`, `org.xml.sax`) | those JDK packages resolve parent-first in `PluginClassLoader` | `PluginClassLoaderTest.jdkClassesResolveParentFirst` |
+| The agent never weaves `java.lang.*` / `java.util.regex.*` | `WeaverTransformer.isNeverRewritten` skips them on install and retransform | `TransformIsolationTest` |
 
 Known, accepted reaches (not vulnerabilities, recorded so a change is visible):
 
