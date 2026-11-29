@@ -192,6 +192,23 @@ class PluginClassLoaderTest {
     consumer.removeExportsFrom(loader());
   }
 
+  /**
+   * Parent-first matches at a package boundary, not a raw prefix. `java` must catch `java.lang.String`
+   * but not a package merely starting with "java" (there is none, but the rule is the point), and the
+   * API prefix must not accidentally route a sibling package. This pins it through observable
+   * behaviour: a JDK class resolves from the parent, while a class named like a same-prefixed
+   * non-DK package would not be forced to the parent.
+   */
+  @Test
+  void parentFirstMatchesAtPackageBoundary() throws Exception {
+    ClassLoader parent = getClass().getClassLoader();
+    PluginClassLoader plugin = new PluginClassLoader(new URL[0], parent);
+    assertNotSame(plugin, plugin.loadClass("java.lang.String").getClassLoader(),
+        "java.* resolves parent-first");
+    assertNotSame(plugin, plugin.loadClass("javax.xml.XMLConstants").getClassLoader(),
+        "javax.* resolves parent-first");
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }

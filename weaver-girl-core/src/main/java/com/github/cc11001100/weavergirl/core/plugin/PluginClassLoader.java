@@ -42,16 +42,16 @@ public class PluginClassLoader extends URLClassLoader {
     // Parent-first makes all plugins share the one AgentClassLoader copy, which itself resolves
     // parent-first (see AgentClassLoader) so it is the same set as the engine and the bridge.
     set.add("com.github.cc11001100.weavergirl.shade.org.slf4j");
-    set.add("java.");
-    set.add("javax.");
-    set.add("sun.");
-    set.add("jdk.");
-    set.add("org.w3c.dom.");
-    set.add("org.xml.sax.");
-    set.add("org.ietf.jgss.");
-    set.add("org.omg.");
+    set.add("java");
+    set.add("javax");
+    set.add("sun");
+    set.add("jdk");
+    set.add("org.w3c.dom");
+    set.add("org.xml.sax");
+    set.add("org.ietf.jgss");
+    set.add("org.omg");
     // The JDK's own com.sun.net.httpserver etc.: a plugin must not shadow these either.
-    set.add("com.sun.");
+    set.add("com.sun");
     PARENT_FIRST_PACKAGES = Collections.unmodifiableSet(set);
   }
 
@@ -143,9 +143,11 @@ public class PluginClassLoader extends URLClassLoader {
     // Java 8 compatible: use synchronized(this) instead of getClassLoadingLock()
     // which was added in Java 9
     synchronized (this) {
-      // 1. Parent-first for agent API and JDK classes
+      // 1. Parent-first for agent API and JDK classes. The match is by package boundary: the
+      // prefix alone would also catch a differently named package that happens to share a prefix
+      // (e.g. ...api  vs  ...apiX), which would be routed to the parent by accident.
       for (String prefix : PARENT_FIRST_PACKAGES) {
-        if (name.startsWith(prefix)) {
+        if (name.equals(prefix) || name.startsWith(prefix + ".")) {
           return super.loadClass(name, resolve);
         }
       }
