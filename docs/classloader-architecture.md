@@ -155,10 +155,11 @@ Known, accepted reaches (not vulnerabilities, recorded so a change is visible):
   `core.plugin.*`, the plugins' own packages, or shaded ByteBuddy** — those are
   child-first in the agent loader and are not in the plugin jar, so the parent
   miss ends in `ClassNotFoundException`.
-- **One deployment mode shares one loader for all plugins.** When `plugins=` points
-  at a directory other than the shipped one, `WeaverGirlAgent.selectPluginJars`
-  preloads those jars onto the *agent* loader (so the directory path does not
-  double-load them). In that mode plugins do share a loader. The default
-  deployment (jars in `plugins/` beside the agent) uses one `PluginClassLoader`
-  per jar (see `selectPluginJars` returning empty and `loadPluginsFromDirectory`
-  taking over), which is the strictly-isolated path.
+- **One deployment mode shares one loader for all plugins.** When `plugins=`
+  points at a directory other than the shipped one, `WeaverGirlAgent.selectPluginJars`
+  preloads those jars onto the *agent* loader. In that mode plugins share a loader. **The
+  default deployment no longer does this**: with no `plugins=<dir>`, `resolveLaunchConfig`
+  injects the shipped `plugins/` directory and `isShippedDirectory` sends it to
+  `loadPluginsFromDirectory`, so every jar gets its own `PluginClassLoader`. Verified by
+  the cross-JDK smoke (JDK 8/17/21): the log shows 140 `Loaded plugin JAR ... (ClassLoader:
+  ...PluginClassLoader@...)` lines and 0 jars on the agent loader.
