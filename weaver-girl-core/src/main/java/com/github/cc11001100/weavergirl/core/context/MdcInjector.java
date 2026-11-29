@@ -1,6 +1,7 @@
 package com.github.cc11001100.weavergirl.core.context;
 
-import org.slf4j.MDC;
+import com.github.cc11001100.weavergirl.api.context.MdcAvailability;
+
 
 /**
  * Automatic MDC injection for intercepted methods. Bridges trace/span/tenant context from
@@ -95,9 +96,9 @@ public final class MdcInjector {
     String desired1;
     String desired2;
     try {
-      current0 = MDC.get(BRIDGE_KEYS[0]);
-      current1 = MDC.get(BRIDGE_KEYS[1]);
-      current2 = MDC.get(BRIDGE_KEYS[2]);
+      current0 = MdcAvailability.get(BRIDGE_KEYS[0]);
+      current1 = MdcAvailability.get(BRIDGE_KEYS[1]);
+      current2 = MdcAvailability.get(BRIDGE_KEYS[2]);
       desired0 = bridgeValue(BRIDGE_KEYS[0]);
       desired1 = bridgeValue(BRIDGE_KEYS[1]);
       desired2 = bridgeValue(BRIDGE_KEYS[2]);
@@ -143,9 +144,9 @@ public final class MdcInjector {
 
   private static void apply(String key, String value) {
     if (value != null) {
-      MDC.put(key, value);
+      MdcAvailability.put(key, value);
     } else {
-      MDC.remove(key);
+      MdcAvailability.remove(key);
     }
   }
 
@@ -182,9 +183,9 @@ public final class MdcInjector {
 
   private static void restoreOne(String key, String previousValue) {
     if (previousValue != null) {
-      MDC.put(key, previousValue);
+      MdcAvailability.put(key, previousValue);
     } else {
-      MDC.remove(key);
+      MdcAvailability.remove(key);
     }
   }
 
@@ -194,8 +195,6 @@ public final class MdcInjector {
    * answer is computed once. A binding cannot change after startup, so caching cannot go stale in
    * a way that matters.
    */
-  private static volatile Boolean mdcAvailable;
-
   /**
    * Whether the bridge should run: it is switched on ({@code -Dweavergirl.mdc.enabled},
    * {@code mdc=false}, or a YAML {@code mdc} key) and SLF4J MDC is present and functional.
@@ -207,36 +206,15 @@ public final class MdcInjector {
     if (!com.github.cc11001100.weavergirl.api.config.PerformanceSwitches.isMdcBridgeEnabled()) {
       return false;
     }
-    Boolean cached = mdcAvailable;
-    if (cached != null) {
-      return cached;
-    }
-    boolean available = probeMdc();
-    mdcAvailable = available;
-    return available;
-  }
-
-  private static boolean probeMdc() {
-    try {
-      Class<?> mdcClass = Class.forName("org.slf4j.MDC");
-      if (!mdcClass.isAssignableFrom(org.slf4j.MDC.class)) {
-        return false;
-      }
-      // Prove actual MDC functionality rather than just class presence.
-      // Some bindings (e.g. slf4j-nop) provide an MDC class but never store values.
-      // Avoid SamplingController/shouldSample(): that path increments an atomic counter
-      // and would mutate global sampling state just for a probe.
-      MDC.put("_weaver_mdc_probe", "probe");
-      String value = MDC.get("_weaver_mdc_probe");
-      MDC.remove("_weaver_mdc_probe");
-      return "probe".equals(value);
-    } catch (Throwable e) {
-      return false;
-    }
+    // The verdict and the reflection handles live in MdcAvailability, which is parent-first: one
+    // set of static state across the isolated engine and the inlined advice that calls this class
+    // from the application's loader. Caching it here would give the two copies different
+    // answers.
+    return MdcAvailability.isAvailable();
   }
 
   /** Test hook: forget the cached probe result. */
   static void resetMdcProbeForTest() {
-    mdcAvailable = null;
+    MdcAvailability.resetForTest();
   }
 }

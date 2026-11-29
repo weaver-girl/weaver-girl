@@ -115,7 +115,11 @@ public final class AgentClassLoader extends URLClassLoader {
                 // isolated loader's copy; without parent-first there would be two stores and the
                 // woven method would find no delegate.
                 "com.github.cc11001100.weavergirl.core.introduction.",
-                "com.github.cc11001100.weavergirl.core.management."));
+                "com.github.cc11001100.weavergirl.core.management.",
+                // Automatic MDC bridge referenced by the inlined InterceptAdvice. Its state (the
+                // MDC-availability verdict) lives in api.context.MdcAvailability (parent-first),
+                // so one copy here is correct.
+                "com.github.cc11001100.weavergirl.core.context."));
     PARENT_FIRST_PREFIXES = Collections.unmodifiableSet(set);
   }
 
@@ -124,13 +128,22 @@ public final class AgentClassLoader extends URLClassLoader {
    * package also holds {@code WeaverGirl} and {@code InterceptAdvice}, which must stay isolated, so
    * the whole package cannot be parent-first — we list the bridge members individually.
    */
+  /**
+   * Exact class names and their nested classes (by {@code Name$} prefix) that must be parent-first
+   * but live in the {@code core} root package, which also holds {@code WeaverGirl} and the advice
+   * classes themselves and must stay isolated.
+   */
   private static final Set<String> PARENT_FIRST_CLASSES;
 
   static {
     Set<String> set = new HashSet<>();
-    // The advice reads/writes the registry and switches through InterceptorHolder,
-    // so it MUST resolve to the system-loaded instance setRegistry targeted.
+    // The advice reads/writes the registry and switches through InterceptorHolder (and its nested
+    // DispatchView, which the enter/exit advice passes between callbacks), so it MUST resolve to the
+    // system-loaded instance setRegistry targeted.
     set.add("com.github.cc11001100.weavergirl.core.InterceptorHolder");
+    // pertarget/perthis state: the advice stores a per-instance context here. A second copy on the
+    // application loader would hold different entries, so the binding would silently vanish.
+    set.add("com.github.cc11001100.weavergirl.core.PerInstanceStore");
     PARENT_FIRST_CLASSES = Collections.unmodifiableSet(set);
   }
 
@@ -221,8 +234,21 @@ public final class AgentClassLoader extends URLClassLoader {
     }
   }
 
-  private static boolean isParentFirst(String name) {
+  /**
+   * Whether {@code name} is resolved parent-first (system loader) rather than child-first (the
+   * isolated agent jar). Package-visible so the isolation-contract test can assert the decision
+   * for a class name without loading it.
+   *
+   * @param name a fully-qualified class name
+   * @return true when the class resolves from the parent loader
+   */
+  static boolean isParentFirst(String name) {
     if (PARENT_FIRST_CLASSES.contains(name)) {
+      return true;
+    }
+    // A nested class of a parent-first class resolves parent-first too (e.g. InterceptorHolder$DispatchView).
+    int dollar = name.indexOf('$');
+    if (dollar > 0 && PARENT_FIRST_CLASSES.contains(name.substring(0, dollar))) {
       return true;
     }
     for (String prefix : PARENT_FIRST_PREFIXES) {
