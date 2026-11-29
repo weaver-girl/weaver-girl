@@ -166,3 +166,49 @@ Known, accepted reaches (not vulnerabilities, recorded so a change is visible):
   `loadPluginsFromDirectory`, so every jar gets its own `PluginClassLoader`. Verified by
   the cross-JDK smoke (JDK 8/17/21): the log shows 140 `Loaded plugin JAR ... (ClassLoader:
   ...PluginClassLoader@...)` lines and 0 jars on the agent loader.
+
+## How jars are loaded, and the four scopes
+
+There is no single "the class loader". Four scopes, each with one job:
+
+| Scope | Loader | Sees | Cannot see |
+|---|---|---|---|
+| Bootstrap | bootstrap loader | JDK, plus the advice-bridge helpers injected by ByteBuddy when a bootstrap class is woven | — |
+| System (app) | system loader | the host app, the agent jar (`-javaagent` puts it on the class path), the parent-first bridge closure | the agent body's private classes |
+| Agent body | `AgentClassLoader` (child-first, parent = system) | its own engine classes from the agent jar, shaded ByteBuddy, the enabled capability jars it was built with | classes only in the plugin `plugins/` directory |
+| Capability (plugin) | `PluginClassLoader` (child-first, one per jar, parent = agent loader) | its own jar, the API + annotations + JDK from above | another plugin's jar classes (unless exported), the agent body |
+
+The properties that keep a call from failing at runtime, each pinned by a test:
+
+- A plugin and the inlined advice share one API / annotation Class object (parent-first in the agent
+  loader) — `ScopeMatrixTest`, `AgentClassLoaderTest`.
+- A plugin does not get a second copy of the engine; it reaches the agent's one copy or nothing —
+  `ScopeMatrixTest`.
+- Two plugins do not see each other's classes unless one declares the package in
+  `META-INF/services`…`exports` — `PluginClassLoaderTest`, `PluginLoaderCoverageTest`.
+- The bridge closure the advice reads is closed over itself — `ParentFirstClosureTest`,
+  `AdviceBridgeClosureTest`.
+
+### Module identity: class-path jars, not named modules
+
+A capability jar is loaded through a `URLClassLoader` on the class path, so it must not carry a
+JPMS descriptor. It used to: shading slf4j-api dragged its own
+`META-INF/versions/9/module-info.class` into every plugin jar. A multi-release jar whose descriptor
+is under `META-INF/versions/9` has a package set equal to the *versioned* classes only, so the jar
+root's real classes (the plugin and the relocated SLF4J) fell outside the module — a module-path
+launch then threw `NoClassDefFoundError: ...shade.org.slf4j.LoggerFactory`. Both shade
+configurations now drop `module-info.class` (root and `META-INF/versions/**`), so a capability jar
+is a plain class-path jar with one identity (its `PluginClassLoader`) and still resolves as an
+automatic module if someone puts it on a module path. The library modules keep their descriptors
+because they are not shaded. `scripts/check-module-descriptors.sh` enforces the capability-jar
+rule in `release-check.sh`.
+
+### The one shared-loader mode
+
+If `plugins=` points at a directory other than the shipped one, `WeaverGirlAgent.selectPluginJars`
+preloads those jars onto the agent loader (so the directory is not also scanned by the plugin loader
+and double-loaded). In that mode plugins share the agent loader. The default deployment (jars in
+`plugins/` beside the agent) gives each jar its own `PluginClassLoader` — the strictly-isolated
+path the cross-JDK smoke exercises (140 `Loaded plugin JAR … PluginClassLoader@…` lines, 0 on the
+agent loader).
+
