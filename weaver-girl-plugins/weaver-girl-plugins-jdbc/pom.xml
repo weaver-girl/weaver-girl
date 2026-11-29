@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-plugins</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-plugins-jdbc</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Weaver Girl Plugins - JDBC</name>
+    <description>Aggregator for JDBC drivers, pools and SQL mappers. Each plugin stays its own jar module; this POM exists so the
+        9 JDBC plugins are one navigable group in the reactor.</description>
+
+    <modules>
+        <module>weaver-girl-plugin-jdbc</module>
+        <module>weaver-girl-plugin-hikari</module>
+        <module>weaver-girl-plugin-druid</module>
+        <module>weaver-girl-plugin-c3p0</module>
+        <module>weaver-girl-plugin-dbcp</module>
+        <module>weaver-girl-plugin-pool</module>
+        <module>weaver-girl-plugin-mybatis</module>
+        <module>weaver-girl-plugin-hibernate</module>
+        <module>weaver-girl-plugin-hibernatesearch</module>
+    </modules>
+</project>

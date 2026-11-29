@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-plugins</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-plugins-redis</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Weaver Girl Plugins - Redis</name>
+    <description>Aggregator for Redis clients. Each plugin stays its own jar module; this POM exists so the
+        6 Redis plugins are one navigable group in the reactor.</description>
+
+    <modules>
+        <module>weaver-girl-plugin-redis</module>
+        <module>weaver-girl-plugin-jedis</module>
+        <module>weaver-girl-plugin-lettuce</module>
+        <module>weaver-girl-plugin-redisson</module>
+        <module>weaver-girl-plugin-rediscala</module>
+        <module>weaver-girl-plugin-vertxredis</module>
+    </modules>
+</project>

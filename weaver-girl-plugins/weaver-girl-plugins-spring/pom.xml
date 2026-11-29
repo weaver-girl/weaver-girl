@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-plugins</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-plugins-spring</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Weaver Girl Plugins - Spring</name>
+    <description>Aggregator for Spring Framework modules. Each plugin stays its own jar module; this POM exists so the
+        10 Spring plugins are one navigable group in the reactor.</description>
+
+    <modules>
+        <module>weaver-girl-plugin-spring</module>
+        <module>weaver-girl-plugin-springamqp</module>
+        <module>weaver-girl-plugin-springbatch</module>
+        <module>weaver-girl-plugin-springjms</module>
+        <module>weaver-girl-plugin-springkafka</module>
+        <module>weaver-girl-plugin-springmvc</module>
+        <module>weaver-girl-plugin-springpulsar</module>
+        <module>weaver-girl-plugin-springrmi</module>
+        <module>weaver-girl-plugin-springws</module>
+        <module>weaver-girl-plugin-webflux</module>
+    </modules>
+</project>

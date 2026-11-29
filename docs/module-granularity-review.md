@@ -54,6 +54,29 @@ the property the split is for, and it holds.
   consumer outside its own package; the shipped health signal is
   `api.observability.HealthChecks`. Deleted with its 31-test self-contained suite.
 
+## Nested module hierarchy (added 2026-11-29)
+
+The 126 instrumentation plugins were a flat list under one `weaver-girl-plugins`
+aggregator. They are now grouped into ten family aggregator POMs
+(`spring`, `jdbc`, `redis`, `http`, `web`, `messaging`, `nosql`, `cloud`,
+`scheduling`, `observability`), each `packaging=pom`, parented on
+`weaver-girl-plugins`, listing its plugins as modules -- a third level of the
+Maven tree.
+
+Why this is navigation only, and why it does not touch isolation:
+
+- **Artifacts are unchanged.** Every plugin is still its own jar with the same
+  `artifactId`, inherits the single shade execution from `weaver-girl-plugins`,
+  and is copied flat into `plugins/` by the agent. Verified: a full
+  `install` + `agent package` still produces 140 plugin/capability jars, and a
+  family-relative build (`-pl weaver-girl-plugins/weaver-girl-plugins-spring/...`)
+  shades once and ships the same jar.
+- **Class isolation is unchanged, because it never came from the Maven tree.**
+  It comes from per-jar `PluginClassLoader` instances (each plugin jar its own
+  child-first loader, seeing only `api`/`annotation`/JDK from the parent) and
+  from `AgentClassLoader` isolating the agent body. Nesting POMs moves nothing
+  on a class path.
+
 ## Not changed, and why
 
 - The 13 classes in the `core` root package (5 `*Advice`, `WeaverGirl`,

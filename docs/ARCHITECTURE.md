@@ -22,9 +22,11 @@ weaver-girl/                              (parent POM, packaging=pom)
 ├── weaver-girl-bridge-micrometer/        Optional: publishes agent counters to a Micrometer registry
 ├── weaver-girl-bridge-aopalliance/       Optional: adapts an AOP Alliance MethodInterceptor
 ├── weaver-girl-plugins/                  (aggregator POM, packaging=pom)
-│   ├── weaver-girl-plugin-servlet/       one module per built-in plugin, each depending on api only
-│   ├── weaver-girl-plugin-jdbc/
-│   ├── ...                               (one module per instrumentation plugin; see weaver-girl-plugins/pom.xml)
+│   ├── weaver-girl-plugins-<family>/     (family aggregator POM; three-level nesting)
+│   │   ├── weaver-girl-plugin-<name>/    one module per built-in plugin, api-only
+│   │   └── ...
+│   ├── ...                               spring, jdbc, redis, http, web, messaging,
+│   │                                     nosql, cloud, scheduling, observability
 │   └── weaver-girl-plugins-tests/        cross-plugin regression tests
 ├── weaver-girl-runtime-plugins/          (aggregator POM, packaging=pom)
 │   ├── weaver-girl-runtime-json-events/  the agent's own optional capabilities, one per module
@@ -57,6 +59,7 @@ Key dependency rules:
 
 - **`weaver-girl-api`** depends only on `weaver-girl-annotation` -- it is the Plugin SDK that third-party plugins code against
 - **`weaver-girl-core`** depends on `weaver-girl-api` only -- the engine carries no Micrometer and no AOP Alliance dependency
+- **The instrumentation plugins are grouped into family aggregator POMs** (`weaver-girl-plugins-<family>`) purely for navigation: a family POM is `packaging=pom`, its parent is `weaver-girl-plugins`, and it lists its plugins as modules. The nesting does not change any artifact: each plugin is still its own jar with artifactId `weaver-girl-plugin-<name>`, shaded once (inherited from `weaver-girl-plugins`), and the agent still copies every such jar flat into `plugins/`. Runtime class isolation is unaffected — each jar still loads through its own `PluginClassLoader`. Adding a plugin means adding it to the matching family POM.
 - **each `weaver-girl-plugin-*`** depends on `weaver-girl-api` only -- plugins never depend on core, and they match target classes by name so they compile without the instrumented library
 - **`weaver-girl-bridge-*`** depend on `weaver-girl-api` plus the one third-party library they bridge; they read engine state through `AgentStatusView`, never through core internals
 - **`weaver-girl-agent`** shades core, the bridges and the annotation runtime into the single jar a JVM loads with `-javaagent`. The plugins are **not** inside it: the build copies each plugin jar into a `plugins/` directory next to the agent jar, and at startup only the jars for enabled capabilities are put on the agent ClassLoader. `disabledPlugins` (or `enabledPlugins`, an allowlist) decides this before any plugin class is loaded, so a capability that is off costs nothing. With neither set, every jar is loaded. Dropping a plugin dependency from the agent module ships a distribution without that capability

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-plugins</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-plugins-messaging</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Weaver Girl Plugins - Messaging</name>
+    <description>Aggregator for Message brokers and RPC clients. Each plugin stays its own jar module; this POM exists so the
+        10 Messaging plugins are one navigable group in the reactor.</description>
+
+    <modules>
+        <module>weaver-girl-plugin-kafka</module>
+        <module>weaver-girl-plugin-rabbitmq</module>
+        <module>weaver-girl-plugin-rocketmq</module>
+        <module>weaver-girl-plugin-pulsar</module>
+        <module>weaver-girl-plugin-nats</module>
+        <module>weaver-girl-plugin-jms</module>
+        <module>weaver-girl-plugin-dubbo</module>
+        <module>weaver-girl-plugin-grpc</module>
+        <module>weaver-girl-plugin-thrift</module>
+        <module>weaver-girl-plugin-feign</module>
+    </modules>
+</project>

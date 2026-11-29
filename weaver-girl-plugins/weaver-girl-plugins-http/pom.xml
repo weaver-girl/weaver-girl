@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-plugins</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-plugins-http</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Weaver Girl Plugins - HTTP</name>
+    <description>Aggregator for HTTP client libraries. Each plugin stays its own jar module; this POM exists so the
+        13 HTTP plugins are one navigable group in the reactor.</description>
+
+    <modules>
+        <module>weaver-girl-plugin-httpclient</module>
+        <module>weaver-girl-plugin-httpclient5</module>
+        <module>weaver-girl-plugin-okhttp</module>
+        <module>weaver-girl-plugin-asynchttp</module>
+        <module>weaver-girl-plugin-commonshttp</module>
+        <module>weaver-girl-plugin-httpasync</module>
+        <module>weaver-girl-plugin-ninghttp</module>
+        <module>weaver-girl-plugin-ghttp</module>
+        <module>weaver-girl-plugin-googlehttp</module>
+        <module>weaver-girl-plugin-resttemplate</module>
+        <module>weaver-girl-plugin-jettyhttp</module>
+        <module>weaver-girl-plugin-jetty12http</module>
+        <module>weaver-girl-plugin-playws</module>
+    </modules>
+</project>

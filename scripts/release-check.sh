@@ -16,7 +16,11 @@ echo "== required publication artifacts =="
 # weaver-girl-plugins is an aggregator POM now; each built-in plugin and each optional bridge
 # publishes its own jar.
 modules="weaver-girl-annotation weaver-girl-annotation-runtime weaver-girl-api weaver-girl-core weaver-girl-testkit weaver-girl-bridge-micrometer weaver-girl-bridge-aopalliance weaver-girl-agent"
-for plugin in weaver-girl-plugins/weaver-girl-plugin-* weaver-girl-runtime-plugins/weaver-girl-runtime-*; do
+# Plugins are grouped under family aggregator POMs (weaver-girl-plugins/<family>/weaver-girl-plugin-*),
+# so find them recursively rather than with a one-level glob.
+for plugin in \
+    $(find weaver-girl-plugins -mindepth 2 -maxdepth 2 -type d -name 'weaver-girl-plugin-*' | sort) \
+    weaver-girl-runtime-plugins/weaver-girl-runtime-*; do
   modules="$modules $plugin"
 done
 for module_dir in $modules; do

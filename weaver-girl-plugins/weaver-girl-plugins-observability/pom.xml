@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-plugins</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-plugins-observability</artifactId>
+    <packaging>pom</packaging>
+
+    <name>Weaver Girl Plugins - Observability</name>
+    <description>Aggregator for Timing, trace, span and logging plugins. Each plugin stays its own jar module; this POM exists so the
+        16 Observability plugins are one navigable group in the reactor.</description>
+
+    <modules>
+        <module>weaver-girl-plugin-timing</module>
+        <module>weaver-girl-plugin-trace</module>
+        <module>weaver-girl-plugin-traced</module>
+        <module>weaver-girl-plugin-traceanno</module>
+        <module>weaver-girl-plugin-withspan</module>
+        <module>weaver-girl-plugin-logging</module>
+        <module>weaver-girl-plugin-exception</module>
+        <module>weaver-girl-plugin-elasticapm</module>
+        <module>weaver-girl-plugin-reactor</module>
+        <module>weaver-girl-plugin-rxjava</module>
+        <module>weaver-girl-plugin-scalafuture</module>
+        <module>weaver-girl-plugin-scalaforkjoin</module>
+        <module>weaver-girl-plugin-kotlin</module>
+        <module>weaver-girl-plugin-vertx</module>
+        <module>weaver-girl-plugin-vertxsql</module>
+        <module>weaver-girl-plugin-estransport</module>
+    </modules>
+</project>
