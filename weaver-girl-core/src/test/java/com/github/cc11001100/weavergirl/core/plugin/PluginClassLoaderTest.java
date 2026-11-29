@@ -74,6 +74,49 @@ class PluginClassLoaderTest {
     assertSame(own, loaded.getClassLoader());
   }
 
+  /**
+   * Two plugin loaders under the same parent cannot see each other's classes. Plugin A ships
+   * {@code Probe}; plugin B ships nothing. B asking for {@code Probe} falls through to the parent
+   * (the shared agent loader), never to A's jar, so one plugin can never reach another's private
+   * class unless it was explicitly exported.
+   */
+  @Test
+  void twoPluginsUnderOneParentDoNotSeeEachOthersClasses() throws Exception {
+    // A.jar carries Probe and nothing else.
+    Path aJar = tempDir.resolve("a.jar");
+    String entry = Probe.class.getName().replace('.', '/') + ".class";
+    JarOutputStream a = new JarOutputStream(new FileOutputStream(aJar.toFile()));
+    try {
+      a.putNextEntry(new JarEntry(entry));
+      java.io.InputStream in = getClass().getClassLoader().getResourceAsStream(entry);
+      byte[] buf = new byte[4096];
+      int read;
+      while ((read = in.read(buf)) != -1) {
+        a.write(buf, 0, read);
+      }
+      in.close();
+      a.closeEntry();
+    } finally {
+      a.close();
+    }
+    // B.jar is empty.
+    Path bJar = tempDir.resolve("b.jar");
+    try (JarOutputStream b = new JarOutputStream(new FileOutputStream(bJar.toFile()))) {
+      b.putNextEntry(new JarEntry("META-INF/MANIFEST.MF"));
+      b.closeEntry();
+    }
+
+    ClassLoader parent = getClass().getClassLoader();
+    PluginClassLoader aLoader = new PluginClassLoader(new URL[] {aJar.toUri().toURL()}, parent);
+    PluginClassLoader bLoader = new PluginClassLoader(new URL[] {bJar.toUri().toURL()}, parent);
+
+    assertSame(aLoader, aLoader.loadClass(Probe.class.getName()).getClassLoader(),
+        "A must load its own Probe from A's jar");
+    assertSame(parent, bLoader.loadClass(Probe.class.getName()).getClassLoader(),
+        "B must fall back to the parent, never reach A's jar");
+    assertNotSame(aLoader, bLoader, "each plugin gets its own loader");
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }
