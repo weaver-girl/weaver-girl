@@ -731,8 +731,8 @@ class DefaultInterceptorRegistryTest {
 
   @Test
   void annotationLoader_fqnDeclarePrecedence_ordersEqualPriorityDefinitions() {
-    com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader loader =
-        new com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader();
+    com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader loader =
+        new com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader();
     // Insertion order is deliberately the reverse of the precedence order: a HashSet iterates in
     // identity-hash order, which made this test flaky, and registering Logging first proves the
     // precedence list — not registration order — decided the result.
@@ -759,8 +759,8 @@ class DefaultInterceptorRegistryTest {
    */
   @Test
   void annotationLoader_declarePrecedenceSurvivesARestrictedContextLoader() {
-    com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader loader =
-        new com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader();
+    com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader loader =
+        new com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader();
     ClassLoader restricted =
         new ClassLoader(DefaultInterceptorRegistryTest.class.getClassLoader()) {
           @Override
@@ -794,8 +794,8 @@ class DefaultInterceptorRegistryTest {
 
   @Test
   void annotationLoader_definitionAspectClassName_isFullyQualified() {
-    com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader loader =
-        new com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader();
+    com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader loader =
+        new com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader();
     java.util.Set<Class<?>> aspects = new java.util.HashSet<>();
     aspects.add(SecurityAspect.class);
     loader.loadAnnotatedInterceptors(aspects, registry);

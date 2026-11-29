@@ -7,7 +7,7 @@ import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
-import com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader;
+import com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader;
 import com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry;
 import java.util.*;
 import org.junit.jupiter.api.BeforeEach;

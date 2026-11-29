@@ -1,4 +1,4 @@
-package com.github.cc11001100.weavergirl.core.scanner;
+package com.github.cc11001100.weavergirl.annotation.runtime.scanner;
 
 import static org.junit.jupiter.api.Assertions.*;
 

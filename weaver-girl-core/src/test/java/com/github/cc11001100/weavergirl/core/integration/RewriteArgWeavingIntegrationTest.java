@@ -8,7 +8,7 @@ import com.github.cc11001100.weavergirl.annotation.RewriteArg;
 import com.github.cc11001100.weavergirl.annotation.WeaveClass;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
 import com.github.cc11001100.weavergirl.core.InterceptorHolder;
-import com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader;
+import com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader;
 import com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry;
 import com.github.cc11001100.weavergirl.core.transformer.WeaverTransformer;
 import java.lang.instrument.Instrumentation;

@@ -1,4 +1,4 @@
-package com.github.cc11001100.weavergirl.core.plugin;
+package com.github.cc11001100.weavergirl.annotation.runtime.loader;
 
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;

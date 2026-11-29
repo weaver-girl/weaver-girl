@@ -1,4 +1,4 @@
-package com.github.cc11001100.weavergirl.core.scanner;
+package com.github.cc11001100.weavergirl.annotation.runtime.scanner;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -6,7 +6,7 @@ import com.github.cc11001100.weavergirl.annotation.Before;
 import com.github.cc11001100.weavergirl.annotation.WeaveClass;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
-import com.github.cc11001100.weavergirl.core.plugin.TestInterceptorRegistry;
+import com.github.cc11001100.weavergirl.annotation.runtime.loader.TestInterceptorRegistry;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -28,7 +28,7 @@ class AnnotatedClassScannerTest {
   void scan_shouldFindWeaveClassAnnotatedClasses() {
     AnnotatedClassScanner scanner = new AnnotatedClassScanner();
     // Scan the package where this test class lives
-    Set<Class<?>> found = scanner.scan("com.github.cc11001100.weavergirl.core.scanner");
+    Set<Class<?>> found = scanner.scan("com.github.cc11001100.weavergirl.annotation.runtime.scanner");
 
     // Should find DiscoverableInterceptor
     assertTrue(
@@ -42,7 +42,7 @@ class AnnotatedClassScannerTest {
     InterceptorRegistry registry = new TestInterceptorRegistry();
     AnnotatedClassScanner scanner = new AnnotatedClassScanner();
 
-    int count = scanner.scanAndLoad(registry, "com.github.cc11001100.weavergirl.core.scanner");
+    int count = scanner.scanAndLoad(registry, "com.github.cc11001100.weavergirl.annotation.runtime.scanner");
 
     assertTrue(count >= 1, "Should find at least one annotated class");
     assertFalse(

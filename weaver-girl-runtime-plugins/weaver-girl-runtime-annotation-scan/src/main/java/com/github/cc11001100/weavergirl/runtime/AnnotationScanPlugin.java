@@ -3,7 +3,7 @@ package com.github.cc11001100.weavergirl.runtime;
 import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
-import com.github.cc11001100.weavergirl.core.scanner.AnnotatedClassScanner;
+import com.github.cc11001100.weavergirl.annotation.runtime.scanner.AnnotatedClassScanner;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

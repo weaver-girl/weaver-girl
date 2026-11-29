@@ -1,8 +1,8 @@
-package com.github.cc11001100.weavergirl.core.scanner;
+package com.github.cc11001100.weavergirl.annotation.runtime.scanner;
 
 import com.github.cc11001100.weavergirl.annotation.WeaveClass;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
-import com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader;
+import com.github.cc11001100.weavergirl.annotation.runtime.loader.AnnotationPluginLoader;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;

@@ -313,7 +313,7 @@ public class InterceptorDefinition {
    * fully-qualified aspect class names, and {@link
    * com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry#refreshPrecedence()}
    * loads the name with {@code Class.forName} to read the annotation. For definitions created by
-   * {@link com.github.cc11001100.weavergirl.core.plugin.AnnotationPluginLoader} this returns the
+   * {@code AnnotationPluginLoader} this returns the
    * fully-qualified aspect class name recorded at registration time. For programmatically
    * registered definitions it falls back to the definition name.
    *

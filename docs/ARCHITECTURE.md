@@ -17,14 +17,14 @@ module on JDK 9+.
 weaver-girl/                              (parent POM, packaging=pom)
 ├── weaver-girl-api/                      Plugin SDK — interfaces, matchers, context, event system
 ├── weaver-girl-annotation/               Declarative annotations — @WeaveClass, @Before, @After, @Around
-├── weaver-girl-annotation-runtime/       Scans and loads @WeaveClass interceptors
+├── weaver-girl-annotation-runtime/       Scans and loads @WeaveClass interceptors (classes live under annotation.runtime.*, not core.*)
 ├── weaver-girl-core/                     Engine — transformer, registry, config, circuit breaker, sampling
 ├── weaver-girl-bridge-micrometer/        Optional: publishes agent counters to a Micrometer registry
 ├── weaver-girl-bridge-aopalliance/       Optional: adapts an AOP Alliance MethodInterceptor
 ├── weaver-girl-plugins/                  (aggregator POM, packaging=pom)
 │   ├── weaver-girl-plugin-servlet/       one module per built-in plugin, each depending on api only
 │   ├── weaver-girl-plugin-jdbc/
-│   ├── ...                               (17 plugin modules, 18 plugins — async ships two)
+│   ├── ...                               (one module per instrumentation plugin; see weaver-girl-plugins/pom.xml)
 │   └── weaver-girl-plugins-tests/        cross-plugin regression tests
 ├── weaver-girl-runtime-plugins/          (aggregator POM, packaging=pom)
 │   ├── weaver-girl-runtime-json-events/  the agent's own optional capabilities, one per module
@@ -60,6 +60,7 @@ Key dependency rules:
 - **each `weaver-girl-plugin-*`** depends on `weaver-girl-api` only -- plugins never depend on core, and they match target classes by name so they compile without the instrumented library
 - **`weaver-girl-bridge-*`** depend on `weaver-girl-api` plus the one third-party library they bridge; they read engine state through `AgentStatusView`, never through core internals
 - **`weaver-girl-agent`** shades core, the bridges and the annotation runtime into the single jar a JVM loads with `-javaagent`. The plugins are **not** inside it: the build copies each plugin jar into a `plugins/` directory next to the agent jar, and at startup only the jars for enabled capabilities are put on the agent ClassLoader. `disabledPlugins` (or `enabledPlugins`, an allowlist) decides this before any plugin class is loaded, so a capability that is off costs nothing. With neither set, every jar is loaded. Dropping a plugin dependency from the agent module ships a distribution without that capability
+- **`weaver-girl-annotation-runtime`** depends only on `weaver-girl-api` and `weaver-girl-annotation`, never on core, and owns the `com.github.cc11001100.weavergirl.annotation.runtime.{loader,scanner}` packages. Its classes used to sit in `core.plugin`/`core.scanner`, which made the same package belong to two named modules at once (a JPMS split package, and a lie about where the code lived); they now live under their own module's package.
 - **`weaver-girl-runtime-*`** are the agent's own optional capabilities, packaged and loaded exactly like the instrumentation plugins. Each switches itself on from a config key (`jsonEvents`, `metricsPort`, `watch`, `annotationPackages`, `apiPort`) and does nothing when that key is absent, so shipping the jar costs nothing until the capability is asked for. They are the one exception to "plugins depend only on the API": they drive engine services (`PrometheusExporter`, `ConfigWatcher`, `AgentApiServer`, `AnnotatedClassScanner`), so they depend on core
 - **`weaver-girl-sample`** depends on `weaver-girl-api` and `weaver-girl-core` -- demonstrates all three hook modes
 
