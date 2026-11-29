@@ -123,3 +123,18 @@ supported launch is the class path. `scripts/check-module-descriptors.sh` checks
 property the descriptor is meant for: that it resolves (names only modules the jar has), not that
 the shaded jar runs as a JPMS application module.
 
+## Open gap found during the module review (not fixed here)
+
+`weaver-girl-runtime-prometheus` ships two metric-reporting paths:
+
+- `PrometheusExporter` — the HTTP `/metrics` pull endpoint, used by `PrometheusPlugin`.
+- `MetricReporter` + `MetricFormatter` + `runtime.metrics.MetricSnapshot` — a periodic
+  text/JSON/log push reporter (LOOP-TODO P77), with 30 unit tests, **instantiated only by its
+  tests**: no production code constructs a `MetricReporter`, and `PrometheusPlugin` does not wire
+  it. The feature is implemented but unreachable.
+
+This is a feature-wiring gap, not a module-split problem: the classes are in the right module and
+compile cleanly; nothing turns them on. It is recorded here rather than fixed, because the fix is
+a product decision (expose a `metricReportIntervalMs` key and start a reporter, or delete the
+unused path), not a packaging one.
+
