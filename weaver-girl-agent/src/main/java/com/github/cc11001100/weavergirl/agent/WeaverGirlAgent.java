@@ -227,6 +227,19 @@ public class WeaverGirlAgent {
       log.info("No config file specified — built-in plugins will be used with defaults");
     }
 
+    // Default deployment is isolated: when no plugins=<dir> is given but the agent ships a
+    // plugins/ directory beside its jar, hand that directory to the plugin loader. Each jar then
+    // gets its own class loader, so plugins cannot see one another's classes -- instead of this
+    // path leaving every jar on the shared agent loader. selectPluginJars sees the injected value
+    // and skips its shared preload accordingly.
+    if (args.get("plugins") == null) {
+      java.io.File shipped = resolvePluginDirectory(WeaverGirlAgent.class);
+      if (shipped != null) {
+        args.put("plugins", shipped.getAbsolutePath());
+        log.info("No plugins=<dir> given; isolating the shipped plugin directory {}", shipped);
+      }
+    }
+
     return new LaunchConfig(args, configPath, weaverConfig);
   }
 
@@ -296,14 +309,12 @@ public class WeaverGirlAgent {
     if (pluginDir == null) {
       return java.util.Collections.emptyList();
     }
-    // When the explicit plugin directory is the one that shipped next to the agent, leave the jars
-    // to PluginLoader.loadPluginsFromDirectory. That path gives each jar its own isolated class
-    // loader and watches the directory, while this path would put the same jars on the agent loader
-    // as well: two plugin instances, two init() calls, two sets of registered interceptors.
-    String configuredDir = selection.get("plugins");
-    if (configuredDir != null
-        && !configuredDir.trim().isEmpty()
-        && sameDirectory(new java.io.File(configuredDir.trim()), pluginDir)) {
+    // Leave the shipped plugins/ directory to PluginLoader.loadPluginsFromDirectory, which gives
+    // each jar its own isolated PluginClassLoader and watches the directory. Putting the same jars
+    // on the agent loader as well would create two plugin instances (two init() calls, two sets of
+    // registered interceptors). With nothing explicit configured, resolveLaunchConfig injects the
+    // shipped directory, so this still takes the isolated path by default.
+    if (isShippedDirectory(selection.get("plugins"), pluginDir)) {
       log.info(
           "Plugin directory {} is loaded in isolation by the plugin loader; skipping the agent-loader"
               + " preload",
@@ -320,6 +331,24 @@ public class WeaverGirlAgent {
     String enabled = selection.get("enabledPlugins");
     return com.github.cc11001100.weavergirl.core.plugin.PluginJarSelector.select(
         java.util.Arrays.asList(found), disabled, enabled);
+  }
+
+  /**
+   * Whether the plugin jars under {@code pluginDir} must be left to the isolated per-jar loader
+   * rather than preloaded onto the shared agent loader. True when nothing is configured (the default
+   * deployment, where resolveLaunchConfig injects the shipped directory) or when the configured
+   * directory <em>is</em> the shipped one. A directory the operator points at explicitly elsewhere
+   * is false: that path is preloaded.
+   *
+   * @param configuredDir the configured {@code plugins} value, or null
+   * @param pluginDir the shipped {@code plugins/} directory beside the agent jar
+   * @return true when the directory should go to the isolated loader
+   */
+  static boolean isShippedDirectory(String configuredDir, java.io.File pluginDir) {
+    if (configuredDir == null || configuredDir.trim().isEmpty()) {
+      return true;
+    }
+    return sameDirectory(new java.io.File(configuredDir.trim()), pluginDir);
   }
 
   /** Whether two paths name the same directory, tolerating relative paths and symlinks. */

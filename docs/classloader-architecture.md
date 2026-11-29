@@ -128,3 +128,37 @@ The cross-JDK smoke (`scripts/cross-jdk-smoke.sh`) and CI
 
 A packaging or classloader change that breaks interception will fail (3); one that leaks
 ByteBuddy onto the host loader will fail (4).
+
+## Isolation audit (2026-11-29)
+
+What is actually enforced, with the test that pins each property:
+
+| Property | How it holds | Test |
+|---|---|---|
+| Agent body (transformer, plugin loader, shaded ByteBuddy) never collides with the host | `AgentClassLoader` is child-first for all non-bridge agent classes | `AgentClassLoaderTest.theAgentBodyResolvesChildFirst` |
+| The inlined advice sees the registry the isolated engine wrote | API, annotations and the bridge packages are parent-first (one shared Class object) | `AgentClassLoaderTest.theAdviceBridgePackagesResolveParentFirst`, `aParentFirstClassIsTheSameObjectAsTheParents` |
+| Two plugins cannot see each other's classes | one `PluginClassLoader` per jar; an unexported class falls through to the parent, never to a sibling | `PluginClassLoaderTest.twoPluginsUnderOneParentDoNotSeeEachOthersClasses` |
+| A plugin cannot shadow the agent API / JDK | `PluginClassLoader` loads api, annotation and JDK packages parent-first | `PluginClassLoaderTest`, `AgentClassLoaderTest` |
+| No instrumentation plugin compiles against core | enforced at compile time (they depend on api only) | the 126 plugin POMs depend on `weaver-girl-api` only |
+
+Known, accepted reaches (not vulnerabilities, recorded so a change is visible):
+
+- **A plugin can load the bridge packages through its parent.** `PluginClassLoader`
+  falls back to the parent on a miss; in the real agent that parent is the
+  `AgentClassLoader`, which resolves `core.status.*`, `core.sampling.*`, etc.
+  parent-first. So a plugin *could* touch `AgentStatus` even though none compiled
+  against it. This is the same shared-bridge property that makes interception work;
+  narrowing it would require refusing bridge packages in `PluginClassLoader`, which
+  would also block the intended `runtime-*` capability plugins. Covered by
+  `PluginClassLoaderTest.aPluginCanReachTheSharedBridgePackagesThroughTheParent`.
+- **A plugin still cannot reach `core.WeaverGirl`, `core.transformer.*`,
+  `core.plugin.*`, the plugins' own packages, or shaded ByteBuddy** — those are
+  child-first in the agent loader and are not in the plugin jar, so the parent
+  miss ends in `ClassNotFoundException`.
+- **One deployment mode shares one loader for all plugins.** When `plugins=` points
+  at a directory other than the shipped one, `WeaverGirlAgent.selectPluginJars`
+  preloads those jars onto the *agent* loader (so the directory path does not
+  double-load them). In that mode plugins do share a loader. The default
+  deployment (jars in `plugins/` beside the agent) uses one `PluginClassLoader`
+  per jar (see `selectPluginJars` returning empty and `loadPluginsFromDirectory`
+  taking over), which is the strictly-isolated path.

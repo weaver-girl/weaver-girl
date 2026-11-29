@@ -117,6 +117,24 @@ class PluginClassLoaderTest {
     assertNotSame(aLoader, bLoader, "each plugin gets its own loader");
   }
 
+  /**
+   * Documents the current visibility: a plugin loader falls back to its parent, and in the real
+   * agent that parent is the AgentClassLoader, which resolves the advice-bridge packages
+   * parent-first. So a plugin <em>can</em> load {@code core.status.*} etc. even though no
+   * instrumentation plugin compiles against core. This is a known, accepted reach (the bridge
+   * classes must be shared); it is recorded here so a future change that narrows or widens it is
+   * visible in the test.
+   */
+  @Test
+  void aPluginCanReachTheSharedBridgePackagesThroughTheParent() throws Exception {
+    ClassLoader parent = getClass().getClassLoader();
+    PluginClassLoader plugin = new PluginClassLoader(new URL[0], parent);
+    // The bridge packages are on the test classpath (core is a dependency here), so the parent
+    // fallback resolves them; the plugin did not ship them, they come from the parent.
+    Class<?> status = plugin.loadClass("com.github.cc11001100.weavergirl.core.status.AgentStatus");
+    assertNotSame(plugin, status.getClassLoader(), "bridge classes come from the parent, not the plugin");
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }
