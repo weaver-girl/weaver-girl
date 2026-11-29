@@ -64,23 +64,38 @@ class ParentFirstClosureTest {
     return dollar > 0 && parentFirstClasses.contains(name.substring(0, dollar));
   }
 
-  /** Framework classes directly under {@code prefix} (prefix is a package with a trailing dot). */
+  /**
+   * Framework classes directly under {@code prefix} (prefix is a package with a trailing dot).
+   *
+   * <p>Enumerates {@code java.class.path} entries (directories and jars) and picks the ones whose
+   * base name starts with the package path, filtering to classes directly in that package. This is
+   * independent of class-loader resource lookups, which differ between a reactor directory build
+   * and a jar resolved from {@code ~/.m2} (the CI case) — the variant the class-loader enumeration
+   * missed.
+   */
   private static List<String> classesInPackage(String prefix) throws IOException {
-    String path = prefix.replace('.', '/');
-    ClassLoader loader = ParentFirstClosureTest.class.getClassLoader();
-    java.net.URL dir = loader.getResource(path);
+    String path = prefix.replace('.', '/'); // trailing slash, e.g. .../core/status/
     List<String> classes = new ArrayList<>();
-    if (dir == null) {
-      return classes; // package not on the test classpath (e.g. part of the agent jar only)
+    String classPath = System.getProperty("java.class.path", "");
+    for (String entry : classPath.split(java.io.File.pathSeparator)) {
+      if (entry.isEmpty()) {
+        continue;
+      }
+      java.io.File file = new java.io.File(entry);
+      if (file.isDirectory()) {
+        java.io.File pkgDir = new java.io.File(file, path);
+        collectFromDirectory(prefix, pkgDir, classes);
+      } else if (file.isFile() && file.getName().endsWith(".jar")) {
+        collectFromJar(prefix, path, file, classes);
+      }
     }
-    // The test classpath exposes class files as file: URLs (target/classes); walk the directory.
-    java.io.File file = new java.io.File(dir.getPath());
-    if (!file.isDirectory()) {
-      return classes;
-    }
-    java.io.File[] children = file.listFiles();
+    return classes;
+  }
+
+  private static void collectFromDirectory(String prefix, java.io.File dir, List<String> classes) {
+    java.io.File[] children = dir.listFiles();
     if (children == null) {
-      return classes;
+      return;
     }
     for (java.io.File child : children) {
       String name = child.getName();
@@ -88,7 +103,28 @@ class ParentFirstClosureTest {
         classes.add(prefix + name.substring(0, name.length() - ".class".length()));
       }
     }
-    return classes;
+  }
+
+  private static void collectFromJar(
+      String prefix, String path, java.io.File jarFile, List<String> classes) throws IOException {
+    try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jarFile)) {
+      java.util.Enumeration<java.util.jar.JarEntry> entries = jar.entries();
+      while (entries.hasMoreElements()) {
+        String name = entries.nextElement().getName();
+        if (!name.startsWith(path)) {
+          continue;
+        }
+        String rest = name.substring(path.length());
+        if (rest.indexOf('/') >= 0) {
+          continue; // subpackage, not this package
+        }
+        if (rest.endsWith(".class") && !rest.equals("module-info.class")) {
+          classes.add(prefix + rest.substring(0, rest.length() - ".class".length()));
+        }
+      }
+    } catch (java.util.zip.ZipException notAJar) {
+      // Some classpath entries are not readable zips; skip them.
+    }
   }
 
   /** Every CONSTANT_Class name in the class file's constant pool. */
