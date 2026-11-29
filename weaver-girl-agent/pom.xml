@@ -837,6 +837,24 @@
                                     <shadedPattern>shaded.net.bytebuddy</shadedPattern>
                                 </relocation>
                             </relocations>
+                            <!--
+                                This is a fat jar loaded through -javaagent (the unnamed module on the
+                                class path), not a named JPMS module. Left alone, shading core would
+                                copy core's META-INF/versions/9/module-info.class into the jar, so the
+                                jar would advertise the module name weaver-girl.core while containing
+                                the whole engine — a lie to any tool that reads it as a module (jlink,
+                                a module-path launch, module inspection). A shaded fat jar should carry
+                                no module descriptor at all.
+                            -->
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
