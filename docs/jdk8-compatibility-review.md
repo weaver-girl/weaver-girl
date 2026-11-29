@@ -151,7 +151,7 @@ H2 2.2.224：
 - `META-INF/versions/10/org/h2/util/Utils10.class`，major 54
 - `META-INF/versions/21/org/h2/util/Utils21.class`，major 65
 
-上游 `byte-buddy` 1.14.18 和 `slf4j-api` / `slf4j-simple` 2.0.19 各自的 jar 里也有 `META-INF/versions/9/module-info.class`。shade 之后的 agent jar 在这个路径上只保留一份 `META-INF/versions/9/module-info.class`（major 53），没有把 Byte Buddy 或 SLF4J 的描述符另存一份。JDK 8 忽略 `module-info`。
+上游 `byte-buddy` 1.14.18 和 `slf4j-api` / `slf4j-simple` 2.0.19 各自的 jar 里也有 `META-INF/versions/9/module-info.class`。（2026-11-29 更新）shade 之后的 agent jar **不再携带任何** `module-info.class`：fat jar 在 class path 上以 unnamed module 运行，携带一个模块描述符只会让工具误以为它是 named module（详见 `docs/module-granularity-review.md`）。JDK 8 本来也忽略 `module-info`，所以此改动对 JDK 8 无影响。
 
 ## 桶 (c)：测试、构建插件、网站、CI 的构建 JDK
 

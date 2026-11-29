@@ -87,3 +87,29 @@ Why this is navigation only, and why it does not touch isolation:
   core either way).
 - The 127 one-plugin-per-module layout is deliberate: each plugin can ship
   independently and compile without the library it instruments.
+
+## JPMS descriptors and what actually loads modules (2026-11-29)
+
+Two facts checked against the packaged artifacts, not the build scripts:
+
+- **The agent is not a named module and must not claim to be.** Shading core used to copy
+  `META-INF/versions/9/module-info.class` (module `weaver-girl.core`) into the agent fat jar, so the
+  jar advertised a module name while containing the whole engine. The shade filter now drops
+  `module-info.class` (root and `META-INF/versions/**`) from the fat jar. The jar is loaded through
+  `-javaagent` on the class path (the unnamed module), which is the only supported launch.
+- **Each plugin jar is a real named module too, and that was broken.** The plugin `module-info.java`
+  declared `requires org.slf4j`, but the shade step relocates SLF4J into
+  `com.github.cc11001100.weavergirl.shade.org.slf4j` inside the plugin jar, so on the module path
+  `org.slf4j` does not exist and resolution failed with
+  `FindException: Module org.slf4j not found`. The descriptor is only consulted when a jar is on
+  the module path (the agent loads plugins through a `URLClassLoader`, which ignores it), so the
+  class-path launch never noticed. The 126 plugin descriptors no longer `requires org.slf4j` (the
+  relocated SLF4J is a package inside the jar, not a module); `weaver-girl-bridge-micrometer` keeps
+  `requires org.slf4j` because it does **not** shade and genuinely depends on the external module.
+
+Verified: all 126 plugin jars now resolve on a module path
+(`java --module-path <jar>:<api> --add-modules <module> --list-modules`), and the class-path
+attach smoke still passes on JDK 11 and 17. Plugin discovery stays a `ServiceLoader` over the
+class path; the descriptor is for consumers who place plugins on the module path, not for the
+agent itself.
+
