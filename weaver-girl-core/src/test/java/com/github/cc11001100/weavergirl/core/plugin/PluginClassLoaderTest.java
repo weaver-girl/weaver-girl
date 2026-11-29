@@ -150,6 +150,24 @@ class PluginClassLoaderTest {
     assertNotSame(plugin, sax.getClassLoader(), "JDK org.xml.sax.* must come from the parent");
   }
 
+  /**
+   * The relocated SLF4J is parent-first, so every plugin resolves the same single copy instead of
+   * each carrying its own. This asserts the decision directly (the loader's parent-first package
+   * set), rather than building jars: every capability jar shades its own SLF4J, so child-first
+   * would give one Logger class per plugin and a Logger passed between two plugins would
+   * ClassCastException.
+   */
+  @Test
+  void theRelocatedSlf4jIsParentFirst() throws Exception {
+    java.lang.reflect.Field f = PluginClassLoader.class.getDeclaredField("PARENT_FIRST_PACKAGES");
+    f.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    java.util.Set<String> packages = (java.util.Set<String>) f.get(null);
+    assertTrue(
+        packages.contains("com.github.cc11001100.weavergirl.shade.org.slf4j"),
+        "the relocated SLF4J package must be parent-first so all plugins share one copy");
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }

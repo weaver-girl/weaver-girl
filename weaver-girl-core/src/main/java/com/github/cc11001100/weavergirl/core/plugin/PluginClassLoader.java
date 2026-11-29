@@ -36,6 +36,12 @@ public class PluginClassLoader extends URLClassLoader {
     Set<String> set = new HashSet<>();
     set.add("com.github.cc11001100.weavergirl.api");
     set.add("com.github.cc11001100.weavergirl.annotation");
+    // The relocated SLF4J facade. Every capability jar shades its own copy, so if each plugin
+    // loaded it child-first there would be one SLF4J class set per plugin (126 of them in a
+    // full distribution) and any Logger/handler passed between plugins would ClassCastException.
+    // Parent-first makes all plugins share the one AgentClassLoader copy, which itself resolves
+    // parent-first (see AgentClassLoader) so it is the same set as the engine and the bridge.
+    set.add("com.github.cc11001100.weavergirl.shade.org.slf4j");
     set.add("java.");
     set.add("javax.");
     set.add("sun.");

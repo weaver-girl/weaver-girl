@@ -203,6 +203,28 @@ automatic module if someone puts it on a module path. The library modules keep t
 because they are not shaded. `scripts/check-module-descriptors.sh` enforces the capability-jar
 rule in `release-check.sh`.
 
+### Cross-plugin class conflicts: the one that was real
+
+Every capability jar shades its own copy of SLF4J (its `artifactSet` bundles `slf4j-api`). If a
+`PluginClassLoader` loaded that copy child-first, a full distribution would hold 126 separate
+`...shade.org.slf4j.Logger` classes, and any Logger, handler or log record passed between two
+plugins (or into a shared API callback) would fail with `ClassCastException`. Measured before the
+fix: two plugin loaders over one parent each resolved their own `Logger` — `same Class object? false`.
+
+The fix is one line of policy: the relocated SLF4J package is parent-first in `PluginClassLoader`,
+so every plugin resolves the single copy the agent loader provides (which is itself parent-first in
+`AgentClassLoader`, so it is the same set the engine and the bridge use). Measured after: two
+plugin loaders resolve one `Logger` class from the parent. `PluginClassLoaderTest` pins the
+decision.
+
+What else is shared, and why there is no conflict left:
+
+- The public API and the weave annotations are parent-first and are **not** packaged into any
+  plugin jar (each plugin's shade `artifactSet` includes only itself and `slf4j-api`), so they are
+  one set of classes across the whole JVM.
+- No plugin jar carries any third-party class other than the relocated SLF4J, so two plugins cannot
+  ship different versions of the same library.
+
 ### The one shared-loader mode
 
 If `plugins=` points at a directory other than the shipped one, `WeaverGirlAgent.selectPluginJars`
