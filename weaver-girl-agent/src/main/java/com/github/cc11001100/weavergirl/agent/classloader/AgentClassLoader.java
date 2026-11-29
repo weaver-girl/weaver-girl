@@ -119,7 +119,16 @@ public final class AgentClassLoader extends URLClassLoader {
                 // Automatic MDC bridge referenced by the inlined InterceptAdvice. Its state (the
                 // MDC-availability verdict) lives in api.context.MdcAvailability (parent-first),
                 // so one copy here is correct.
-                "com.github.cc11001100.weavergirl.core.context."));
+                "com.github.cc11001100.weavergirl.core.context.",
+                // Parent-first classes that reference these packages: AgentApiServer (management)
+                // calls TopologyJsonExporter.export and JsonEventListener.render, and SamplingMonitor
+                // (sampling) calls GracefulDegradationManager.updateSamplingPressure. All three
+                // packages reference only the API and the other parent-first packages, so putting
+                // them here keeps their static state single. (A parent-first class referencing an
+                // isolated one would fail to load on the system loader.)
+                "com.github.cc11001100.weavergirl.core.graceful.",
+                "com.github.cc11001100.weavergirl.core.topology.",
+                "com.github.cc11001100.weavergirl.core.event."));
     PARENT_FIRST_PREFIXES = Collections.unmodifiableSet(set);
   }
 
@@ -242,6 +251,16 @@ public final class AgentClassLoader extends URLClassLoader {
    * @param name a fully-qualified class name
    * @return true when the class resolves from the parent loader
    */
+  /** The parent-first package prefixes, for the closure test. */
+  static java.util.Set<String> parentFirstPrefixes() {
+    return PARENT_FIRST_PREFIXES;
+  }
+
+  /** The parent-first exact class names, for the closure test. */
+  static java.util.Set<String> parentFirstClasses() {
+    return PARENT_FIRST_CLASSES;
+  }
+
   static boolean isParentFirst(String name) {
     if (PARENT_FIRST_CLASSES.contains(name)) {
       return true;

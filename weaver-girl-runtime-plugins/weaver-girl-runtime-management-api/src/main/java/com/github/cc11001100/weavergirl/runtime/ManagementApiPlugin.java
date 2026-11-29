@@ -41,7 +41,6 @@ public class ManagementApiPlugin implements WeaverPlugin {
       server =
           new AgentApiServer(
               port,
-              null,
               context.getConfig("endpointBindAddress"),
               0,
               context.getConfig("endpointAuthToken"));

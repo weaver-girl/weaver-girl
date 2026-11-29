@@ -10,7 +10,6 @@ import com.github.cc11001100.weavergirl.api.security.SecurityAuditLog;
 import com.github.cc11001100.weavergirl.api.security.SecurityPolicy;
 import com.github.cc11001100.weavergirl.api.tracing.SpanContext;
 import com.github.cc11001100.weavergirl.api.tracing.Tracer;
-import com.github.cc11001100.weavergirl.core.alert.DefaultAlertEngine;
 import com.github.cc11001100.weavergirl.core.status.AgentStatus;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -55,7 +54,6 @@ public class AgentApiServer {
 
   private HttpServer server;
   private final int port;
-  private final DefaultAlertEngine alertEngine;
   /** Bind address, null means loopback. */
   private final String bindAddress;
   /** Executor ceiling, 0 means the default. */
@@ -64,11 +62,7 @@ public class AgentApiServer {
   private final String authToken;
 
   public AgentApiServer(int port) {
-    this(port, null);
-  }
-
-  public AgentApiServer(int port, DefaultAlertEngine alertEngine) {
-    this(port, alertEngine, null, 0, null);
+    this(port, null, 0, null);
   }
 
   /**
@@ -76,14 +70,8 @@ public class AgentApiServer {
    * @param maxThreads executor ceiling, or 0 for the default
    * @param authToken bearer token the endpoints require, or null for none
    */
-  public AgentApiServer(
-      int port,
-      DefaultAlertEngine alertEngine,
-      String bindAddress,
-      int maxThreads,
-      String authToken) {
+  public AgentApiServer(int port, String bindAddress, int maxThreads, String authToken) {
     this.port = port;
-    this.alertEngine = alertEngine;
     this.bindAddress = bindAddress;
     this.maxThreads = maxThreads;
     this.authToken = authToken;
@@ -196,8 +184,10 @@ public class AgentApiServer {
   }
 
   private void handleAlerts(HttpExchange exchange) throws IOException {
-    List<com.github.cc11001100.weavergirl.api.alert.AlertEvent> alerts =
-        alertEngine != null ? alertEngine.getHistory() : AlertEngine.getHistory();
+    // The alert history is the process-wide one (api.alert.AlertEngine), not an injected engine:
+    // AgentApiServer is parent-first, and referencing a core.alert.AlertEngine instance here
+    // would make it load that (isolated) type from the system loader -- a second copy.
+    List<com.github.cc11001100.weavergirl.api.alert.AlertEvent> alerts = AlertEngine.getHistory();
     StringBuilder json = new StringBuilder("{\"alerts\":[");
     for (int i = 0; i < alerts.size(); i++) {
       if (i > 0) json.append(",");
