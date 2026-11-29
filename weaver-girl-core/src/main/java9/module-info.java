@@ -18,7 +18,6 @@ module com.github.cc11001100.weavergirl.core {
     exports com.github.cc11001100.weavergirl.core.event;
     exports com.github.cc11001100.weavergirl.core.exporter;
     exports com.github.cc11001100.weavergirl.core.graceful;
-    exports com.github.cc11001100.weavergirl.core.health;
     exports com.github.cc11001100.weavergirl.core.i18n;
     exports com.github.cc11001100.weavergirl.core.interceptor;
     exports com.github.cc11001100.weavergirl.core.introduction;
