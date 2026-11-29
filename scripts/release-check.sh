@@ -61,4 +61,9 @@ done
 echo "distribution archive: $dist_zip ($plugin_count plugin jars)"
 sha256sum "$dist_zip" > "$dist_zip.sha256"
 
+# Every plugin jar's JPMS descriptor must resolve on a module path: a descriptor that names a
+# module the shade step relocated into the jar (the earlier 'requires org.slf4j' bug) is a
+# descriptor a consumer cannot use. This resolves each descriptor the way the JVM would.
+bash scripts/check-module-descriptors.sh || { echo "FAIL: a plugin module descriptor does not resolve" >&2; exit 1; }
+
 echo "RELEASE CHECK PASSED"
