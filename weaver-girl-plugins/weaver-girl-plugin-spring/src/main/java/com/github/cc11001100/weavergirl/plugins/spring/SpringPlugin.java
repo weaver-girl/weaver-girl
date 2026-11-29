@@ -1,8 +1,5 @@
 package com.github.cc11001100.weavergirl.plugins.spring;
 
-import com.github.cc11001100.weavergirl.api.event.InterceptorEvent;
-import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
-import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.TimingInterceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
 import com.github.cc11001100.weavergirl.api.plugin.AbstractPlugin;
