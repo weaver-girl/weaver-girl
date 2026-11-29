@@ -1,9 +1,0 @@
-module com.github.cc11001100.weavergirl.plugin.twilio {
-    requires com.github.cc11001100.weavergirl.api;
-
-    exports com.github.cc11001100.weavergirl.plugins.twilio;
-
-    provides com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin
-        with
-        com.github.cc11001100.weavergirl.plugins.twilio.TwilioPlugin;
-}

@@ -1,9 +1,0 @@
-module com.github.cc11001100.weavergirl.plugin.c3p0 {
-    requires com.github.cc11001100.weavergirl.api;
-
-    exports com.github.cc11001100.weavergirl.plugins.c3p0;
-
-    provides com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin
-        with
-        com.github.cc11001100.weavergirl.plugins.c3p0.C3p0Plugin;
-}

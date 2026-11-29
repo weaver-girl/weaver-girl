@@ -76,6 +76,21 @@
                                         <exclude>META-INF/maven/**</exclude>
                                     </excludes>
                                 </filter>
+                                <!-- A capability jar is loaded by a URLClassLoader on the class path,
+                                     not as a named JPMS module. slf4j-api carries its own
+                                     META-INF/versions/9/module-info.class; shading it in leaves a
+                                     descriptor that names org.slf4j while this jar relocated it, and a
+                                     multi-release descriptor under META-INF/versions/9 confines the
+                                     module's packages to the versioned classes, so the jar root's real
+                                     classes fall outside the module. Same fix as the plugin aggregator:
+                                     drop every module-info.class. -->
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                    </excludes>
+                                </filter>
                             </filters>
                         </configuration>
                     </execution>

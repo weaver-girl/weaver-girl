@@ -92,6 +92,28 @@
                                         <exclude>META-INF/maven/**</exclude>
                                     </excludes>
                                 </filter>
+                                <!--
+                                    A shaded plugin jar is a class-path capability jar loaded by a
+                                    URLClassLoader (PluginClassLoader), not a named JPMS module. But
+                                    slf4j-api 2.x ships its own META-INF/versions/9/module-info.class, and
+                                    shading it in leaves a descriptor that names the module org.slf4j
+                                    while the jar relocated that SLF4J into
+                                    ...shade.org.slf4j and contains none of it as a module. Worse, a
+                                    multi-release jar whose descriptor is under META-INF/versions/9 has a
+                                    package set equal to the versioned classes only, so the jar root's
+                                    real classes (the plugin and the relocated SLF4J) fall outside the
+                                    module and cannot load when the jar is put on a module path
+                                    (NoClassDefFoundError on the shaded LoggerFactory). Drop the
+                                    descriptor entirely so the jar is a plain class-path jar with one
+                                    identity: the one its loader gives it.
+                                -->
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                    </excludes>
+                                </filter>
                             </filters>
                         </configuration>
                     </execution>

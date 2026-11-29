@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 #
-# Check that every plugin jar's JPMS descriptor is self-consistent: a module descriptor must not
-# require a module whose packages the shade step already relocated *into* the same jar. The
-# historical bug: 'requires org.slf4j' while the jar carries the relocated SLF4J under
-# com.github.cc11001100.weavergirl.shade.org.slf4j, so on a module path resolution failed with
-# 'Module org.slf4j not found'.
+# Check the capability (plugin) jars' module identity.
 #
-# This resolves each descriptor the way the JVM would (java --module-path … --list-modules), so it
-# catches any future descriptor that names a module the jar does not actually have.
+# A capability jar is loaded through a URLClassLoader on the class path (one PluginClassLoader per
+# jar). It must NOT carry a JPMS descriptor: shading copies slf4j-api's own
+# META-INF/versions/9/module-info.class into the jar, and a multi-release jar whose descriptor is
+# under META-INF/versions/9 has a package set equal to the versioned classes only, so the jar root's
+# real classes (the plugin and the relocated SLF4J) fall outside the module and cannot load on a
+# module path ('NoClassDefFoundError: ...shade.org.slf4j.LoggerFactory'). With no descriptor the
+# jar is a plain class-path jar, and still resolves as an automatic module when someone puts it on
+# a module path.
+#
+# This checks both: (1) no plugin jar carries a module-info.class, and (2) each jar is resolvable as
+# an automatic module.
 #
 # Usage: scripts/check-module-descriptors.sh [plugins-dir]   (default: weaver-girl-agent/target/plugins)
 #
@@ -26,16 +31,15 @@ count=0
 for jar in "$PLUGIN_DIR"/*.jar; do
   [ -e "$jar" ] || continue
   count=$((count + 1))
-  # The module name is the descriptor's declared name, not the file name.
-  name=$(unzip -p "$jar" META-INF/versions/9/module-info.class 2>/dev/null \
-          | javap - 2>/dev/null | grep -oE 'module [^@]+' | sed 's/module //; s/ //g' || true)
-  if [ -z "$name" ]; then
-    echo "SKIP (no descriptor): $(basename "$jar")"
+  # (1) A capability jar must carry no module descriptor (see the header for why).
+  if unzip -l "$jar" 2>/dev/null | grep -q 'module-info.class'; then
+    echo "FAIL: $(basename "$jar") carries a module-info.class; a class-path capability jar must not"
+    fail=1
     continue
   fi
-  # Resolve exactly what the JVM would: the plugin jar next to the api jar, on a module path.
-  if ! java --module-path "$jar:$API_JAR" --add-modules "$name" --list-modules >/dev/null 2>/tmp/moderr; then
-    echo "FAIL: $(basename "$jar") ($name) does not resolve:"
+  # (2) It must still resolve as an automatic module when put on a module path.
+  if ! java --module-path "$jar" --list-modules >/dev/null 2>/tmp/moderr; then
+    echo "FAIL: $(basename "$jar") does not resolve as a module:"
     sed 's/^/    /' /tmp/moderr
     fail=1
   fi
@@ -43,7 +47,7 @@ done
 
 echo ""
 if [ "$fail" -eq 0 ]; then
-  echo "MODULE DESCRIPTORS OK on $count plugin jar(s)"
+  echo "CAPABILITY JAR IDENTITY OK on $count jar(s): no descriptor, each resolvable as an automatic module"
   exit 0
 fi
 echo "MODULE DESCRIPTOR CHECK FAILED" >&2

@@ -1,9 +1,0 @@
-module com.github.cc11001100.weavergirl.plugin.ratpack {
-    requires com.github.cc11001100.weavergirl.api;
-
-    exports com.github.cc11001100.weavergirl.plugins.ratpack;
-
-    provides com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin
-        with
-        com.github.cc11001100.weavergirl.plugins.ratpack.RatpackPlugin;
-}

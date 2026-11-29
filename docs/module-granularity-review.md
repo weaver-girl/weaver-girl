@@ -113,17 +113,24 @@ attach smoke still passes on JDK 11 and 17. Plugin discovery stays a `ServiceLoa
 class path; the descriptor is for consumers who place plugins on the module path, not for the
 agent itself.
 
-**Known limit.** Resolving a plugin as a named module does not make it *run* as one end to end:
-`ServiceLoader` finds `JdbcPlugin` on the module path, but instantiating it throws
-`NoClassDefFoundError: ...shade.org.slf4j.LoggerFactory`, because the relocated SLF4J classes
-live at the jar root while the module descriptor is under `META-INF/versions/9` and the shaded
-package is neither declared nor exported. The agent never does this — it loads plugins through a
-`URLClassLoader` on the class path, where relocation and the descriptor both work — so the
-supported launch is the class path. `scripts/check-module-descriptors.sh` checks the weaker
-property the descriptor is meant for: that it resolves (names only modules the jar has), not that
-the shaded jar runs as a JPMS application module.
+**Resolved.** Earlier the plugin descriptor could only *resolve*, not run: `ServiceLoader` found
+`JdbcPlugin` on the module path but instantiating it hit
+`NoClassDefFoundError: ...shade.org.slf4j.LoggerFactory`. The cause was not a shade bug but a
+JPMS rule: a multi-release jar whose descriptor is under `META-INF/versions/9` has a package set equal to the *versioned* classes only — and the plugin jar's descriptor was never its own, it was slf4j-api's `module-info.class` dragged in by the shade `artifactSet`. So the jar root's real classes (the plugin and the relocated SLF4J) fell outside the module and could not load.
 
-## Open gap found during the module review (not fixed here)
+The fix is to stop shipping a descriptor in a jar that is a class-path capability jar: both shade
+configurations (the plugin aggregator and the runtime-plugin aggregator) now filter out
+`module-info.class` at the root and under `META-INF/versions/**`. A capability jar is then a plain
+class-path jar with a single identity — the one its `PluginClassLoader` gives it — and it still
+resolves as an **automatic** module if a consumer puts it on a module path. Verified: all 140
+capability jars carry no descriptor, each resolves as an automatic module, and a plugin jar now loads
+and instantiates on both the class path (the agent's path) and a module path.
+
+The library modules (`api`, `core`, `annotation`, `annotation-runtime`, the two bridges) keep their
+descriptors: they are not shaded, so a named module there is real and useful to a consumer on the
+module path.
+
+Open gap found during the module review (not fixed here)
 
 `weaver-girl-runtime-prometheus` ships two metric-reporting paths:
 
