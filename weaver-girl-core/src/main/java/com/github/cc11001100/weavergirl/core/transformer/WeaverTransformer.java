@@ -106,7 +106,13 @@ public class WeaverTransformer {
         || className.startsWith(shadedByteBuddyPrefix())
         || className.startsWith(asmPrefix())
         || className.startsWith("com.github.cc11001100.weavergirl.shade.")
-        || className.startsWith("com.github.cc11001100.weavergirl.agent.");
+        || className.startsWith("com.github.cc11001100.weavergirl.agent.")
+        // JDK core packages: no plugin targets a class here, and weaving a JDK core class (e.g.
+        // a Throwable or regex internal reached by an interface matcher's reflection fallback) can
+        // trigger a ClassCircularityError while java.lang.invoke is still initialising. Skipped
+        // unconditionally, on both the install matcher and the retransform path.
+        || className.startsWith("java.lang.")
+        || className.startsWith("java.util.regex.");
   }
 
   /** Matcher installed by {@link #install(Instrumentation, boolean)}. */

@@ -235,6 +235,16 @@ class TransformIsolationTest {
     assertTrue(
         WeaverTransformer.isNeverRewritten(WeaverTransformer.shadedByteBuddyPrefix() + "ByteBuddy"));
     assertTrue(WeaverTransformer.isNeverRewritten(WeaverTransformer.asmPrefix() + "ClassWriter"));
+    // No plugin targets a JDK core class, and weaving one risks a ClassCircularityError while
+    // java.lang.invoke is still initialising, so these are skipped on both the install and the
+    // retransform path.
+    assertTrue(WeaverTransformer.isNeverRewritten("java.lang.Throwable$PrintStreamOrWriter"));
+    assertTrue(WeaverTransformer.isNeverRewritten("java.util.regex.Pattern$Loop"));
+    assertTrue(WeaverTransformer.isNeverRewritten("java.lang.invoke.MethodHandle"));
+    // ...but the java.sql / javax.servlet / java.util.concurrent targets plugins do weave stay in.
+    assertFalse(WeaverTransformer.isNeverRewritten("java.sql.Connection"));
+    assertFalse(WeaverTransformer.isNeverRewritten("java.util.concurrent.Executor"));
+    assertFalse(WeaverTransformer.isNeverRewritten("javax.servlet.http.HttpServlet"));
   }
 
   private static TypeDescription latent(String name) {
