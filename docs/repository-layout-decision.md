@@ -54,6 +54,29 @@ Maven Central, because its value is that it depends on *released* artifacts and 
 experience rather than the build. One repository with one folder per scenario (servlet + JDBC,
 Dubbo, Spring Boot, Kafka) is preferable to a repository per plugin.
 
+### 5. Compatibility testing stays in this repository (2026-11-29)
+
+A multi-vendor / multi-version compatibility run needs three things: the **agent jar**, the
+**sample app**, and the **exact tree** that produced both. All three live here. A separate
+`weaver-girl-compatibility` repository would have to check out and build this repository on every
+run — a submodule or a pinned SHA — to test the artifact a given commit produces. That adds a
+version-pinning layer and a second place to keep the JDK matrix in sync, for **no isolation
+benefit**: the jobs are already isolated by workflow, and GitHub Actions does not run them
+together unless a job `needs` another.
+
+What is actually worth separating is **cadence**, not **location**, and that is a workflow
+property (`on: schedule`), not a repository one. So:
+
+- `scripts/vendor-matrix.sh` + `scripts/cross-jdk-smoke.sh` discover and run every JDK on a machine.
+- `agent-smoke.yml` runs a fast Temurin matrix on every push/PR (Zulu 8, Corretto 17/21 rows added).
+- `vendor-matrix.yml` runs the wide matrix (Zulu 8, Corretto 11/17/21) **daily and on demand**, not
+  as a merge gate, so a vendor regression is visible within a day without slowing every PR.
+
+The one condition that would flip this: if compatibility testing ever needed to run against
+**released** artifacts (consumer-side verification, like the examples repository in decision 4),
+that belongs in a repository whose value is proving the published jar — the same reason a separate
+`weaver-girl-examples` is deferred until `1.0.0` is on Central. Until then, in-tree.
+
 ## Migration (done 2026-11-12)
 
 1. Created `weaver-girl/weaver-girl.github.io` (public) and pushed the extracted history, all 13

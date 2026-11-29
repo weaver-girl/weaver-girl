@@ -1,0 +1,97 @@
+name: Vendor Matrix (nightly)
+
+# Multi-vendor JVM compatibility, on a schedule rather than every push.
+#
+# The push/PR smoke (agent-smoke.yml) is Temurin-only and fast. This job is the slow, wide net:
+# it installs several JDK distributions (Temurin, Zulu, Corretto) into separate directories and
+# runs scripts/cross-jdk-smoke.sh against all of them at once, so a class-loading or JVM-internals
+# difference between vendors shows up as a failing row. It is a schedule/dispatch job, not a gate,
+# so a transient runner problem does not block a merge — but a real vendor regression is visible
+# within a day.
+#
+# Why this lives in the main repository rather than a separate compatibility-test repository:
+# the smoke needs the agent jar AND the sample app built from this exact tree (the whole point is
+# testing the artifact this commit produces). A separate repository would have to check out and
+# build this one anyway, adding a submodule/pinning layer for no isolation benefit — see
+# docs/compatibility-matrix.md.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'   # daily at 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vendor-matrix:
+    name: Multi-vendor attach + intercept
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17 (build)
+        uses: actions/setup-java@v6
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Cache Maven packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: ${{ runner.os }}-m2-
+
+      # Install several distributions side by side so the loop can hand them to the smoke.
+      - name: Set up Zulu 8
+        id: zulu8
+        uses: actions/setup-java@v6
+        with:
+          java-version: 8
+          distribution: zulu
+          path: ${{ runner.temp }}/jdk-zulu-8
+
+      - name: Set up Corretto 11
+        id: corretto11
+        uses: actions/setup-java@v6
+        with:
+          java-version: 11
+          distribution: corretto
+          path: ${{ runner.temp }}/jdk-corretto-11
+
+      - name: Set up Corretto 17
+        id: corretto17
+        uses: actions/setup-java@v6
+        with:
+          java-version: 17
+          distribution: corretto
+          path: ${{ runner.temp }}/jdk-corretto-17
+
+      - name: Set up Corretto 21
+        id: corretto21
+        uses: actions/setup-java@v6
+        with:
+          java-version: 21
+          distribution: corretto
+          path: ${{ runner.temp }}/jdk-corretto-21
+
+      - name: Build packaged agent + sample (JDK 17, 1.8 bytecode)
+        run: |
+          ./mvnw -B install -DskipTests -Djacoco.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -q
+          ./mvnw -B -pl weaver-girl-sample dependency:copy-dependencies \
+            -DincludeScope=runtime -DoutputDirectory=target/sample-libs -q
+
+      - name: Run the multi-vendor matrix
+        env:
+          # setup-java's `path` input points each JDK at its own directory; its `path` output is
+          # that directory, so the java binary is <path>/bin/java.
+          J_ZULU_8: ${{ steps.zulu8.outputs.path }}/bin/java
+          J_CORRETTO_11: ${{ steps.corretto11.outputs.path }}/bin/java
+          J_CORRETTO_17: ${{ steps.corretto17.outputs.path }}/bin/java
+          J_CORRETTO_21: ${{ steps.corretto21.outputs.path }}/bin/java
+        # SKIP_BUILD: the step above already built; the smoke just attaches on each JDK.
+        run: |
+          SKIP_BUILD=1 scripts/cross-jdk-smoke.sh             "$J_ZULU_8" "$J_CORRETTO_11" "$J_CORRETTO_17" "$J_CORRETTO_21"
+        shell: bash
