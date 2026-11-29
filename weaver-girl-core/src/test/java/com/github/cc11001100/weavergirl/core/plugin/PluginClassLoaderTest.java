@@ -135,6 +135,21 @@ class PluginClassLoaderTest {
     assertNotSame(plugin, status.getClassLoader(), "bridge classes come from the parent, not the plugin");
   }
 
+  /**
+   * A plugin cannot shadow the JDK either: JDK packages (including the JDK's com.sun.* HTTP
+   * server) resolve parent-first, so a plugin jar that ships a same-named class cannot replace
+   * it. Asserted through the observed loader of a JDK class the plugin jar does not carry.
+   */
+  @Test
+  void jdkClassesResolveParentFirst() throws Exception {
+    ClassLoader parent = getClass().getClassLoader();
+    PluginClassLoader plugin = new PluginClassLoader(new URL[0], parent);
+    Class<?> http = plugin.loadClass("com.sun.net.httpserver.HttpServer");
+    assertNotSame(plugin, http.getClassLoader(), "JDK com.sun.* must come from the parent");
+    Class<?> sax = plugin.loadClass("org.xml.sax.SAXException");
+    assertNotSame(plugin, sax.getClassLoader(), "JDK org.xml.sax.* must come from the parent");
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }

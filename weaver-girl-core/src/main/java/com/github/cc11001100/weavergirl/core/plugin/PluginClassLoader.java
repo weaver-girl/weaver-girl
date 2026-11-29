@@ -40,6 +40,12 @@ public class PluginClassLoader extends URLClassLoader {
     set.add("javax.");
     set.add("sun.");
     set.add("jdk.");
+    set.add("org.w3c.dom.");
+    set.add("org.xml.sax.");
+    set.add("org.ietf.jgss.");
+    set.add("org.omg.");
+    // The JDK's own com.sun.net.httpserver etc.: a plugin must not shadow these either.
+    set.add("com.sun.");
     PARENT_FIRST_PACKAGES = Collections.unmodifiableSet(set);
   }
 
