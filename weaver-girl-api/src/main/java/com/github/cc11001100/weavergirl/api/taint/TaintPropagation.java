@@ -265,6 +265,86 @@ public final class TaintPropagation {
   }
 
   /**
+   * {@code String.format(String, Object...)} and the locale overloads: the format string supplies
+   * constant text and the values are rendered in place, so their offsets in the output cannot be
+   * reconstructed without re-running the formatter. The denied alternative is to let the output
+   * drop its mark, which is exactly the deformation-propagates-to-nothing failure this closes.
+   * Instead the whole result inherits every source of every argument, including a tainted format
+   * string. A whole-result mark is coarse, but tainted-ness is preserved: {@code format("...", q)}
+   * is still tainted.
+   *
+   * @param result the formatted string
+   * @param args the formatter arguments (format string first)
+   * @since 1.0.0
+   */
+  public static void propagateFormat(String result, Object[] args) {
+    if (result == null || args == null || args.length == 0) {
+      return;
+    }
+    int length = result.length();
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    collectSources(out, args, length);
+    if (!out.isEmpty()) {
+      TaintBridge.setRanges(result, out);
+    }
+  }
+
+  /**
+   * {@code String.split(String) / split(String, int)}: each returned piece is a substring of the
+   * receiver, but which piece came from which slice depends on the separator positions the advice
+   * does not recompute. Instead each piece whole-inherits the receiver's sources when the receiver
+   * was tainted, so a later sink sees attacker data even when the injection payload landed in a
+   * later piece. This over-approximates (a piece made only of clean text is marked) but never
+   * under-approximates — the ASan "taint the whole" fallback for an unrecoverable transform.
+   *
+   * @param pieces the array returned by {@code split}; may be null
+   * @param receiver the string that was split
+   * @since 1.0.0
+   */
+  public static void propagateSplit(String[] pieces, CharSequence receiver) {
+    if (pieces == null || receiver == null || pieces.length == 0) {
+      return;
+    }
+    for (String piece : pieces) {
+      if (piece == null) {
+        continue;
+      }
+      int length = piece.length();
+      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+      copyWhole(out, receiver, length);
+      if (!out.isEmpty()) {
+        TaintBridge.setRanges(piece, out);
+      }
+    }
+  }
+
+  /**
+   * {@code String.format} result of {@code String.format(String, Object[])}, for the varargs call
+   * sites whose arguments arrive as a single array.
+   *
+   * @param result the formatted string
+   * @param format the format string
+   * @param values the values array, possibly null
+   * @since 1.0.0
+   */
+  public static void propagateFormatArray(String result, CharSequence format, Object[] values) {
+    if (result == null) {
+      return;
+    }
+    int length = result.length();
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    if (format != null) {
+      copyWhole(out, format, length);
+    }
+    if (values != null) {
+      collectSources(out, values, length);
+    }
+    if (!out.isEmpty()) {
+      TaintBridge.setRanges(result, out);
+    }
+  }
+
+  /**
    * Generic propagation for application code a plugin cannot hook precisely: every source label on
    * {@code source} is copied onto the whole of {@code target}. For a non-{@link CharSequence}
    * target the mark is object-level ({@code [0,0)}), the same shape {@link Taint#tag} uses.

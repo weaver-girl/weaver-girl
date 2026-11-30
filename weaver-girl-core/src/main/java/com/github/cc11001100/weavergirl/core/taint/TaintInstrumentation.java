@@ -236,7 +236,26 @@ public final class TaintInstrumentation {
           // String.valueOf(object/char[]) is the non-concat way application code renders a value.
           .visit(
               Advice.to(StringValueOfAdvice.class)
-                  .on(named("valueOf").and(ElementMatchers.returns(String.class))));
+                  .on(named("valueOf").and(ElementMatchers.returns(String.class)))
+          )
+          // The static deformation points: format loses offsets, split scatters slices across
+          // pieces. Both keep tainted-ness on the whole result, so a value transformed on the way
+          // to a sink no longer silently loses its mark.
+          .visit(
+              Advice.to(StringFormatAdvice.class)
+                  .on(
+                      named("format")
+                          .and(ElementMatchers.returns(String.class))
+                          .and(
+                              ElementMatchers.takesArguments(String.class, Object[].class)
+                                  .or(
+                                      ElementMatchers.takesArguments(
+                                          java.util.Locale.class,
+                                          String.class,
+                                          Object[].class)))))
+          .visit(
+              Advice.to(StringSplitAdvice.class)
+                  .on(named("split").and(ElementMatchers.returns(String[].class))));
     }
   }
 
@@ -1074,6 +1093,76 @@ public final class TaintInstrumentation {
       try {
         if (result != null) {
           TaintPropagation.propagateJoin(result, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.format(String, Object...)} and the locale overloads. The format string and the
+   * values are rendered together; offsets cannot be reconstructed, so the whole result inherits
+   * every source. A format call is a classic deformation point: attacker text passed as a value
+   * silently drops its mark otherwise.
+   */
+  public static class StringFormatAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          // args is the raw argument list: [format, values..] for the varargs form, or
+          // [locale, format, values..]; either way every element is checked for taint.
+          TaintPropagation.propagateFormat(result, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.split(String) / split(String, int)}. Each piece whole-inherits the receiver's
+   * sources: the separator positions are not recomputed, so tainted-ness is kept conservatively.
+   */
+  public static class StringSplitAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.Return String[] result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateSplit(result, self);
         }
       } finally {
         TaintBridge.leave();
