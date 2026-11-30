@@ -366,6 +366,15 @@ public final class TaintBridge {
     }
   }
 
+  /**
+   * The most ranges kept on one value before they are coalesced. This is the ASan lesson applied
+   * to intervals: the shadow is bounded. A statement or JSON body assembled from many request
+   * parts otherwise accumulates one slice per part forever, which both slows every later lookup and
+   * floods the sink report. Merging only runs once the cap is exceeded, so ordinary values keep
+   * the exact slices they always had.
+   */
+  static final int MAX_RANGES_PER_VALUE = 64;
+
   static void addRanges(Object value, ArrayList<Range> ranges) {
     Scope top = top();
     if (top == null || value == null || ranges == null || ranges.isEmpty()) {
@@ -376,7 +385,90 @@ public final class TaintBridge {
       top.marks.put(value, ranges);
     } else {
       existing.addAll(ranges);
+      if (existing.size() > MAX_RANGES_PER_VALUE) {
+        top.marks.put(value, coalesce(existing));
+      }
     }
+  }
+
+  /**
+   * Fold touching or overlapping ranges of one source into one span and keep at most
+   * {@link #MAX_RANGES_PER_VALUE}, preferring the widest. Tainted-ness is unchanged (the same
+   * source still covers a superset of characters); only the exact slice boundaries relax, and only
+   * for values that already carried more slices than any report can show.
+   */
+  static ArrayList<Range> coalesce(ArrayList<Range> ranges) {
+    ArrayList<Range> sorted = new ArrayList<Range>(ranges);
+    java.util.Collections.sort(
+        sorted,
+        new java.util.Comparator<Range>() {
+          @Override
+          public int compare(Range a, Range b) {
+            String sa = a.source == null ? "" : a.source;
+            String sb = b.source == null ? "" : b.source;
+            int s = sa.compareTo(sb);
+            if (s != 0) {
+              return s;
+            }
+            if (a.start != b.start) {
+              return a.start - b.start;
+            }
+            return a.end - b.end;
+          }
+        });
+    ArrayList<Range> out = new ArrayList<Range>(sorted.size());
+    String current = null;
+    int runStart = 0;
+    int runEnd = 0;
+    boolean open = false;
+    for (Range range : sorted) {
+      if (open
+          && range.source != null
+          && range.source.equals(current)
+          && range.start <= runEnd) {
+        if (range.end > runEnd) {
+          runEnd = range.end;
+        }
+        continue;
+      }
+      if (open) {
+        out.add(new Range(runStart, runEnd, current));
+      }
+      current = range.source;
+      runStart = range.start;
+      runEnd = range.end;
+      open = true;
+    }
+    if (open) {
+      out.add(new Range(runStart, runEnd, current));
+    }
+    if (out.size() <= MAX_RANGES_PER_VALUE) {
+      return out;
+    }
+    // Prefer the widest spans: a shipped report cannot show thousands of slices anyway.
+    java.util.Collections.sort(
+        out,
+        new java.util.Comparator<Range>() {
+          @Override
+          public int compare(Range a, Range b) {
+            int sa = a.end - a.start;
+            int sb = b.end - b.start;
+            if (sa != sb) {
+              return sb - sa;
+            }
+            return a.start - b.start;
+          }
+        });
+    ArrayList<Range> kept = new ArrayList<Range>(out.subList(0, MAX_RANGES_PER_VALUE));
+    java.util.Collections.sort(
+        kept,
+        new java.util.Comparator<Range>() {
+          @Override
+          public int compare(Range a, Range b) {
+            return a.start != b.start ? a.start - b.start : a.end - b.end;
+          }
+        });
+    return kept;
   }
 
   public static void emit(String sinkKind, String argument) {
