@@ -214,8 +214,11 @@ public final class AgentClassLoader extends URLClassLoader {
 
   @Override
   protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-    // Java 8 compatible: synchronized(this) instead of getClassLoadingLock().
-    synchronized (this) {
+    // Per-class-name lock (registered parallel-capable in the static block). A plain
+    // synchronized(this) serializes every distinct class load on one monitor and can deadlock
+    // against the child PluginClassLoader during a cross-loader chain. getClassLoadingLock exists
+    // on Java 7+, so this is still Java 8 compatible.
+    synchronized (getClassLoadingLock(name)) {
       Class<?> c = findLoadedClass(name);
       if (c == null) {
         if (isParentFirst(name)) {

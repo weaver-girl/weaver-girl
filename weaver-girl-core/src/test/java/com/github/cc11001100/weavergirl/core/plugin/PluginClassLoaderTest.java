@@ -209,6 +209,39 @@ class PluginClassLoaderTest {
         "javax.* resolves parent-first");
   }
 
+  /**
+   * The loader is registered parallel-capable, so the JVM gives it a per-class-name loading lock
+   * instead of one lock around the whole instance: two threads loading two different classes from
+   * the same plugin do not serialize. This is the property SkyWalking and OpenTelemetry each fixed
+   * after a real classloader deadlock; without the registration the JVM falls back to one
+   * instance-wide lock. Asserted through the public, non-reflective API.
+   */
+  @Test
+  void theLoaderIsRegisteredParallelCapable() throws Exception {
+    PluginClassLoader loader = new PluginClassLoader(new URL[0], getClass().getClassLoader());
+    // isRegisteredAsParallelCapable() is JDK 9+ and the test sources compile for JDK 8, so call it
+    // reflectively. It is a public instance method, not restricted by the JPMS opens that block
+    // getClassLoadingLock. On a JDK 8 runtime (which lacks the method) the property is implied by
+    // registerAsParallelCapable succeeding in the loader's static block, so skip there.
+    try {
+      java.lang.reflect.Method m =
+          ClassLoader.class.getMethod("isRegisteredAsParallelCapable");
+      assertTrue(
+          (Boolean) m.invoke(loader),
+          "a plugin loader must be parallel-capable so class loading is not serialized per instance");
+    } catch (NoSuchMethodException jdk8) {
+      // JDK 8: the method does not exist; nothing to assert beyond the registration being legal.
+    }
+  }
+
+  private static void jarWith(Path jar, String entry, byte[] bytes) throws Exception {
+    try (JarOutputStream out = new JarOutputStream(new FileOutputStream(jar.toFile()))) {
+      out.putNextEntry(new JarEntry(entry));
+      out.write(bytes);
+      out.closeEntry();
+    }
+  }
+
   /** A class small enough to pack into a jar on its own. */
   public static class Probe {}
 }

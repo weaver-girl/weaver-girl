@@ -33,6 +33,12 @@ public class PluginClassLoader extends URLClassLoader {
   private static final Set<String> PARENT_FIRST_PACKAGES;
 
   static {
+    // Register as parallel-capable so the JVM uses a per-class-name lock (getClassLoadingLock)
+    // rather than a lock around the whole loader instance. Without this, two threads loading
+    // different classes from the same plugin serialize, and a child-first chain (plugin -> agent
+    // loader) that locks instance-to-instance can deadlock -- the failure SkyWalking and
+    // OpenTelemetry both hit and fixed by registering here.
+    ClassLoader.registerAsParallelCapable();
     Set<String> set = new HashSet<>();
     set.add("com.github.cc11001100.weavergirl.api");
     set.add("com.github.cc11001100.weavergirl.annotation");
@@ -140,9 +146,11 @@ public class PluginClassLoader extends URLClassLoader {
 
   @Override
   protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-    // Java 8 compatible: use synchronized(this) instead of getClassLoadingLock()
-    // which was added in Java 9
-    synchronized (this) {
+    // Per-class-name lock (requires registerAsParallelCapable above): two threads loading
+    // different classes from this same plugin loader no longer serialize, and a recursive
+    // parent/child lookup across loaders cannot deadlock on one instance monitor. getClassLoadingLock
+    // exists on Java 7+ (it predates the Java 9 change), so this is still Java 8 compatible.
+    synchronized (getClassLoadingLock(name)) {
       // 1. Parent-first for agent API and JDK classes. The match is by package boundary: the
       // prefix alone would also catch a differently named package that happens to share a prefix
       // (e.g. ...api  vs  ...apiX), which would be routed to the parent by accident.
