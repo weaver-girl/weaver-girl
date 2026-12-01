@@ -214,6 +214,24 @@ public class Pointcut {
       Object[] arguments,
       Object returnValue,
       Throwable throwable) {
+    return matchRuntime(className, methodName, parameterTypes, arguments, returnValue, throwable, null);
+  }
+
+  /**
+   * As {@link #matchRuntime(String, String, Class[], Object[], Object, Throwable)}, also given the
+   * invoked object so {@code args()/target()/this()} runtime conditions can be evaluated.
+   *
+   * @param target the invoked object, or null when it is not available at this join point
+   * @return true if this pointcut matches the method and its runtime condition holds
+   */
+  public boolean matchRuntime(
+      String className,
+      String methodName,
+      Class<?>[] parameterTypes,
+      Object[] arguments,
+      Object returnValue,
+      Throwable throwable,
+      Object target) {
     if (parameterTypes != null) {
       if (!methodMatcher.matches(methodName, parameterTypes)) {
         return false;
@@ -223,7 +241,7 @@ public class Pointcut {
     }
     com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression expr = expression;
     return expr == null
-        || expr.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable);
+        || expr.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target);
   }
 
   /**
@@ -276,6 +294,21 @@ public class Pointcut {
             && other.matchRuntime(
                 className, methodName, parameterTypes, arguments, returnValue, throwable);
       }
+
+      @Override
+      public boolean matchRuntime(
+          String className,
+          String methodName,
+          Class<?>[] parameterTypes,
+          Object[] arguments,
+          Object returnValue,
+          Throwable throwable,
+          Object target) {
+        return Pointcut.this.matchRuntime(
+                className, methodName, parameterTypes, arguments, returnValue, throwable, target)
+            && other.matchRuntime(
+                className, methodName, parameterTypes, arguments, returnValue, throwable, target);
+      }
     };
   }
 
@@ -326,6 +359,21 @@ public class Pointcut {
             || other.matchRuntime(
                 className, methodName, parameterTypes, arguments, returnValue, throwable);
       }
+
+      @Override
+      public boolean matchRuntime(
+          String className,
+          String methodName,
+          Class<?>[] parameterTypes,
+          Object[] arguments,
+          Object returnValue,
+          Throwable throwable,
+          Object target) {
+        return Pointcut.this.matchRuntime(
+                className, methodName, parameterTypes, arguments, returnValue, throwable, target)
+            || other.matchRuntime(
+                className, methodName, parameterTypes, arguments, returnValue, throwable, target);
+      }
     };
   }
 
@@ -372,6 +420,19 @@ public class Pointcut {
           Throwable throwable) {
         return !Pointcut.this.matchRuntime(
             className, methodName, parameterTypes, arguments, returnValue, throwable);
+      }
+
+      @Override
+      public boolean matchRuntime(
+          String className,
+          String methodName,
+          Class<?>[] parameterTypes,
+          Object[] arguments,
+          Object returnValue,
+          Throwable throwable,
+          Object target) {
+        return !Pointcut.this.matchRuntime(
+            className, methodName, parameterTypes, arguments, returnValue, throwable, target);
       }
     };
   }

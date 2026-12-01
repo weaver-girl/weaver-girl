@@ -2,6 +2,7 @@ package com.github.cc11001100.weavergirl.api.pointcut;
 
 import com.github.cc11001100.weavergirl.api.matcher.ClassMatcher;
 import com.github.cc11001100.weavergirl.api.matcher.MethodMatcher;
+import java.util.regex.Pattern;
 
 public class PointcutExpression {
 
@@ -20,7 +21,13 @@ public class PointcutExpression {
     OR,
     NOT,
     CFLOW,
-    IF
+    IF,
+    /** {@code args(typePattern...)} — matches the runtime argument types (subtypes included). */
+    ARGS,
+    /** {@code target(typePattern)} — matches the runtime type of the invoked object. */
+    TARGET,
+    /** {@code this(typePattern)} — matches the runtime type of the proxy (the invoked object here). */
+    THIS
   }
 
   /**
@@ -291,6 +298,49 @@ public class PointcutExpression {
         null,
         null,
         null);
+  }
+
+  /**
+   * {@code args(typePattern[, ...])} — matches when the runtime argument types match the pattern.
+   *
+   * <p>Unlike a signature match, this is evaluated at call time against the actual argument objects,
+   * so a subtype (or a supertype pattern) matches as AspectJ does: {@code args(java.lang.CharSequence)}
+   * matches a call whose argument is a {@code StringBuilder}. A leading/following {@code ..} at the
+   * argument level (e.g. {@code args(.., java.lang.String)}) is honoured.
+   *
+   * @param typePattern comma-separated type patterns; {@code ..} matches any number of arguments
+   * @return the expression
+   */
+  public static PointcutExpression argsTypes(String typePattern) {
+    return new PointcutExpression(
+        Type.ARGS, null, null, null, typePattern, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null);
+  }
+
+  /**
+   * {@code target(typePattern)} — matches when the invoked object's runtime type matches.
+   *
+   * @param typePattern a fully-qualified type name, or {@code *} to match any object
+   * @return the expression
+   */
+  public static PointcutExpression targetType(String typePattern) {
+    return new PointcutExpression(
+        Type.TARGET, null, null, null, null, null, null, typePattern, null, null, null, null, null,
+        null, null, null, null, null, null, null, null);
+  }
+
+  /**
+   * {@code this(typePattern)} — matches when the runtime type of the receiving object matches. In a
+   * hook base there is no separate proxy object, so this is evaluated the same way as {@code
+   * target(typePattern)}.
+   *
+   * @param typePattern a fully-qualified type name, or {@code *} to match any object
+   * @return the expression
+   */
+  public static PointcutExpression thisType(String typePattern) {
+    return new PointcutExpression(
+        Type.THIS, null, null, null, null, null, null, typePattern, null, null, null, null, null,
+        null, null, null, null, null, null, null, null);
   }
 
   public static PointcutExpression atTarget(String annotationClassName) {
@@ -632,28 +682,133 @@ public class PointcutExpression {
    * @return true if the runtime condition matches
    * @since 1.0.0
    */
+  /** As {@link #evaluateRuntimeCondition(String, String, Object[], Object, Throwable)} without a
+   * runtime target; {@code args()/target()/this()} cannot evaluate and are treated as matching only
+   * when it is safe to (see the target-aware overload). */
   public boolean evaluateRuntimeCondition(
       String className,
       String methodName,
       Object[] arguments,
       Object returnValue,
       Throwable throwable) {
+    return evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, null);
+  }
+
+  /**
+   * Evaluate the runtime part of a pointcut against the call, including the invoked object for
+   * {@code args()/target()/this()}.
+   *
+   * @param target the invoked object, or null when it is not available (a null target makes
+   *     {@code target()/this()} not match and {@code args()} evaluate the argument types only)
+   */
+  public boolean evaluateRuntimeCondition(
+      String className,
+      String methodName,
+      Object[] arguments,
+      Object returnValue,
+      Throwable throwable,
+      Object target) {
     switch (type) {
       case CFLOW:
         return evaluateCflow(className, methodName);
       case IF:
         return evaluateIf(arguments, returnValue, throwable);
+      case ARGS:
+        return matchesArgTypes(paramPattern, arguments);
+      case TARGET:
+      case THIS:
+        return matchesRuntimeType(this.className, target);
       case AND:
-        return left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable)
-            && right.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable);
+        return left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target)
+            && right.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target);
       case OR:
-        return left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable)
-            || right.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable);
+        return left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target)
+            || right.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target);
       case NOT:
-        return !left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable);
+        return !left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target);
       default:
         // For static matchers (execution, @annotation, etc.), always match
         return true;
+    }
+  }
+
+  /**
+   * Match the runtime argument types against an {@code args(...)} type pattern. Each comma-separated
+   * element is a type name; a leading or trailing {@code ..} matches any number of arguments on that
+   * side; {@code *} matches any single argument; a bare type matches when the runtime argument is
+   * assignable to it.
+   */
+  private boolean matchesArgTypes(String typePattern, Object[] arguments) {
+    String[] wanted = typePattern == null ? new String[0] : typePattern.split(",", -1);
+    for (int i = 0; i < wanted.length; i++) {
+      wanted[i] = wanted[i].trim();
+    }
+    Object[] actual = arguments == null ? new Object[0] : arguments;
+    return matchArgSequence(wanted, 0, actual, 0);
+  }
+
+  private boolean matchArgSequence(String[] wanted, int wi, Object[] actual, int ai) {
+    // A trailing ".." matches the rest.
+    if (wi == wanted.length) {
+      return ai == actual.length;
+    }
+    String w = wanted[wi];
+    if (w.equals("..")) {
+      for (int skip = ai; skip <= actual.length; skip++) {
+        if (matchArgSequence(wanted, wi + 1, actual, skip)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (ai >= actual.length) {
+      return false;
+    }
+    if (w.equals("*")) {
+      return matchArgSequence(wanted, wi + 1, actual, ai + 1);
+    }
+    Object value = actual[ai];
+    if (value == null) {
+      // null has no runtime type; a non-"*" pattern needs a type, so it does not match.
+      return matchArgSequence(wanted, wi + 1, actual, ai + 1) && false;
+    }
+    try {
+      Class<?> wantedType = Class.forName(w, false, value.getClass().getClassLoader());
+      if (!wantedType.isAssignableFrom(value.getClass())) {
+        return false;
+      }
+    } catch (Throwable cannotResolve) {
+      // Unknown type: fall back to a name comparison on the argument's class.
+      if (!value.getClass().getName().equals(w)) {
+        return false;
+      }
+    }
+    return matchArgSequence(wanted, wi + 1, actual, ai + 1);
+  }
+
+  /**
+   * Match the invoked object's runtime type against a {@code target()}/{@code this()} pattern.
+   * {@code *} matches any object; otherwise a type name (or a {@code ..}/{@code *} pattern) matches
+   * when the object's class is assignable to it, or (for a pattern with wildcards) when its name
+   * matches. A null target cannot match a concrete type.
+   */
+  private boolean matchesRuntimeType(String typePattern, Object target) {
+    String pattern = typePattern == null ? "" : typePattern.trim();
+    // No invoked object means the condition cannot hold: target()/this() describe the object.
+    if (target == null) {
+      return false;
+    }
+    if (pattern.isEmpty() || pattern.equals("*")) {
+      return true;
+    }
+    if (containsWildcard(pattern)) {
+      return Pattern.compile(convertToRegex(pattern)).matcher(target.getClass().getName()).matches();
+    }
+    try {
+      Class<?> wantedType = Class.forName(pattern, false, target.getClass().getClassLoader());
+      return wantedType.isAssignableFrom(target.getClass());
+    } catch (Throwable cannotResolve) {
+      return target.getClass().getName().equals(pattern);
     }
   }
 
@@ -892,6 +1047,12 @@ public class PointcutExpression {
       case IF:
         // if() is a runtime boolean condition, not a static matcher.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
+      case ARGS:
+      case TARGET:
+      case THIS:
+        // args()/target()/this() are runtime conditions on argument and target types, not static
+        // class/method matchers: an always-matching pointcut, decided by the runtime evaluator.
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case AND:
         return left.toPointcut().and(right.toPointcut());
       case OR:
@@ -939,6 +1100,9 @@ public class PointcutExpression {
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
       case CFLOW:
       case IF:
+      case ARGS:
+      case TARGET:
+      case THIS:
         return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case AND:
         return left.toPointcutWithClassScope(classScope)

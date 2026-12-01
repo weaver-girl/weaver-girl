@@ -1,0 +1,68 @@
+package com.github.cc11001100.weavergirl.api.pointcut;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@code args()/target()/this()} runtime pointcuts: parsed and evaluated against the actual argument
+ * values and invoked object, with AspectJ semantics (subtype matching, {@code ..} and {@code *}).
+ */
+class WildcardRuntimePointcutTest {
+
+  private static class Service {}
+  private static final class SubService extends Service {}
+
+  private boolean args(String expression, Object... arguments) {
+    return PointcutParser.getInstance().parse(expression).toPointcut()
+        .matchRuntime("com.example.Target", "call", null, arguments, null, null);
+  }
+
+  private boolean target(String expression, Object target) {
+    return PointcutParser.getInstance().parse(expression).toPointcut()
+        .matchRuntime("com.example.Target", "call", null, new Object[0], null, null, target);
+  }
+
+  @Test
+  void argsMatchesByRuntimeTypeIncludingSubtypes() {
+    // args(java.lang.CharSequence) matches a StringBuilder argument (subtype), as AspectJ does.
+    assertTrue(args("args(java.lang.CharSequence)", new StringBuilder("x")));
+    // A concrete non-subtype does not match.
+    assertFalse(args("args(java.lang.CharSequence)", Integer.valueOf(1)));
+    assertFalse(args("args(java.lang.String)", Integer.valueOf(1)));
+    assertTrue(args("args(java.lang.String)", "hello"));
+  }
+
+  @Test
+  void argsSupportsStarAndDoubleDot() {
+    assertTrue(args("args(*)", "x"), "one argument matches *");
+    assertFalse(args("args(*)", "x", "y"), "two arguments do not match a single *");
+    assertFalse(args("args(*)"), "no arguments does not match a single *");
+    assertTrue(args("args(.., java.lang.String)", "a", "b", "c"), ".. matches the leading args");
+    assertTrue(args("args(java.lang.String, ..)", "a", "b", "c"), ".. matches the trailing args");
+    assertTrue(args("args(..)"), "any argument list matches bare ..");
+  }
+
+  @Test
+  void targetMatchesByRuntimeTypeIncludingSubtypes() {
+    assertTrue(target("target(com.github.cc11001100.weavergirl.api.pointcut.WildcardRuntimePointcutTest$Service)",
+        new SubService()), "subtype matches its supertype target pattern");
+    assertTrue(target("target(*)", new Object()), "* matches any object");
+    assertFalse(target("target(com.example.Unknown)", new Object()), "unknown type does not match");
+    assertFalse(target("target(*)", null), "no target available does not match");
+  }
+
+  @Test
+  void thisBehavesLikeTargetInAHookBase() {
+    assertTrue(target("this(com.github.cc11001100.weavergirl.api.pointcut.WildcardRuntimePointcutTest$Service)",
+        new Service()));
+    assertFalse(target("this(*)", null));
+  }
+
+  @Test
+  void parsingRejectsEmptyPatterns() {
+    assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("args()"));
+    assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("target()"));
+    assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("this()"));
+  }
+}

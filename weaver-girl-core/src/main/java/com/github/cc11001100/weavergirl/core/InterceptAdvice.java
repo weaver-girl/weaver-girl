@@ -166,7 +166,7 @@ public class InterceptAdvice {
         if (def.getAdviceMode() == InterceptorDefinition.AdviceMode.ARGUMENT_REWRITE) {
           continue; // before-only mode, dispatched by AsyncArgumentAdvice on entry
         }
-        if (def.getPointcut().matchRuntime(className, methodName, null, arguments, null, null)) {
+        if (def.getPointcut().matchRuntime(className, methodName, null, arguments, null, null, target)) {
           if (!InterceptorHolder.shouldInvoke(def.getName())) {
             continue; // circuit breaker is open
           }
@@ -352,7 +352,7 @@ public class InterceptAdvice {
           continue; // before-only mode, dispatched by AsyncArgumentAdvice on entry
         }
         if (def.getPointcut().matchRuntime(
-            className, methodName, null, arguments, returnValue, throwable)) {
+            className, methodName, null, arguments, returnValue, throwable, target)) {
           if (!InterceptorHolder.shouldInvoke(def.getName())) {
             continue; // circuit breaker is open
           }

@@ -207,6 +207,27 @@ public class PointcutParser {
       PointcutExpression inner = parseInternal(content);
       return PointcutExpression.cflow(inner);
     }
+    if (expr.startsWith("args(") && expr.endsWith(")")) {
+      String content = expr.substring("args(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException("Invalid args expression — expected type pattern: " + expr);
+      }
+      return PointcutExpression.argsTypes(content);
+    }
+    if (expr.startsWith("target(") && expr.endsWith(")")) {
+      String content = expr.substring("target(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException("Invalid target expression — expected type pattern: " + expr);
+      }
+      return PointcutExpression.targetType(content);
+    }
+    if (expr.startsWith("this(") && expr.endsWith(")")) {
+      String content = expr.substring("this(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException("Invalid this expression — expected type pattern: " + expr);
+      }
+      return PointcutExpression.thisType(content);
+    }
     if (expr.startsWith("if(") && expr.endsWith(")")) {
       String content = expr.substring("if(".length(), expr.length() - 1).trim();
       return PointcutExpression.ifCondition(content);
