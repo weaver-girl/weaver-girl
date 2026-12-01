@@ -710,6 +710,18 @@ public class WeaverGirl {
    *
    * @return the number of classes retransformed
    */
+  /**
+   * After a definition is registered at runtime, reinstall the chain and retransform already-loaded
+   * classes so the new definition reaches them. A no-op when no transformer is installed yet (the
+   * initial install will pick the definition up). Kept separate from {@link #reloadAndRetransform}
+   * only so the builders read as one line.
+   */
+  private void retransformForNewDefinition() {
+    if (transformer != null) {
+      reloadAndRetransform();
+    }
+  }
+
   public int reloadAndRetransform() {
     if (transformer != null) {
       return transformer.reinstallAndRetransform();
@@ -892,6 +904,11 @@ public class WeaverGirl {
               interceptor,
               priority);
       weaverGirl.registry.register(definition);
+      // When the transformer is already installed, the ByteBuddy chain it built is fixed: a
+      // definition registered after install is invisible to it, so a class that is already loaded
+      // would never be woven even though it matches. Reinstall and retransform so a hook added at
+      // runtime (the point of a wildcard pointcut) reaches loaded classes too.
+      weaverGirl.retransformForNewDefinition();
       return weaverGirl;
     }
   }
@@ -1035,6 +1052,7 @@ public class WeaverGirl {
           new InterceptorDefinition(
               "expr-" + expression.hashCode(), pointcut, interceptor, priority);
       weaverGirl.registry.register(definition);
+      weaverGirl.retransformForNewDefinition();
       return weaverGirl;
     }
   }
