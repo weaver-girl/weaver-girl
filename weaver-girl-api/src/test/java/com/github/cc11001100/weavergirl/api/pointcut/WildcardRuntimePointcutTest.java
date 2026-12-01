@@ -118,6 +118,17 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void executionExpandsJavaLangSimpleNamesInParameterTypes() {
+    PointcutParser parser = PointcutParser.getInstance();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut p =
+        parser.parse("execution(* com.example.S.process(String))").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.SIGNATURE,
+        p.getMethodMatcher().getMatchType());
+    assertEquals("process(java.lang.String)", p.getMethodMatcher().getPattern(),
+        "a bare String is expanded to java.lang.String so it matches the real type");
+  }
+
+  @Test
   void getAndSetMapToFieldMatchers() {
     PointcutParser parser = PointcutParser.getInstance();
     com.github.cc11001100.weavergirl.api.pointcut.Pointcut get =

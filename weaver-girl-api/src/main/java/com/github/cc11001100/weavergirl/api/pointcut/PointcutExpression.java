@@ -1293,6 +1293,42 @@ public class PointcutExpression {
     return ClassMatcher.byName(pattern);
   }
 
+  /**
+   * The common {@code java.lang} types a hook author writes by simple name. AspectJ requires
+   * fully-qualified parameter types, but {@code execution(* X.m(String))} is far more readable; the
+   * transformer matches parameter types by their binary name, so a bare {@code String} would never
+   * match {@code java.lang.String}. Expanding these (and only these) keeps the readable spelling
+   * working without guessing at arbitrary class names.
+   */
+  private static final java.util.Map<String, String> JAVA_LANG_SIMPLE_NAMES;
+
+  static {
+    java.util.Map<String, String> map = new java.util.HashMap<>();
+    for (String simple : new String[] {
+      "Object", "String", "Integer", "Long", "Short", "Byte", "Character", "Boolean", "Double",
+      "Float", "Number", "Class", "CharSequence", "StringBuilder", "StringBuffer", "Thread",
+      "Throwable", "Exception", "RuntimeException", "Error", "Iterable", "Comparable",
+      "Appendable", "AutoCloseable"
+    }) {
+      map.put(simple, "java.lang." + simple);
+    }
+    JAVA_LANG_SIMPLE_NAMES = java.util.Collections.unmodifiableMap(map);
+  }
+
+  /** Expand any bare java.lang simple names in a comma-separated parameter list, leaving others. */
+  static String expandJavaLangSimpleNames(String parameterTypes) {
+    String[] parts = parameterTypes.split(",");
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        sb.append(',');
+      }
+      String trimmed = parts[i].trim();
+      sb.append(JAVA_LANG_SIMPLE_NAMES.getOrDefault(trimmed, trimmed));
+    }
+    return sb.toString();
+  }
+
   private MethodMatcher buildMethodMatcher() {
     // execution(ret Class.method(params)): the parameter signature is part of the selector. ".."
     // (or empty) means any parameters; a concrete list must narrow to that signature, or a
@@ -1300,7 +1336,7 @@ public class PointcutExpression {
     if (paramPattern != null && !paramPattern.trim().isEmpty() && !paramPattern.trim().equals("..")) {
       String methodName = methodPattern == null ? "" : methodPattern;
       if (!containsWildcard(methodName)) {
-        return MethodMatcher.bySignature(methodName, paramPattern.trim());
+        return MethodMatcher.bySignature(methodName, expandJavaLangSimpleNames(paramPattern.trim()));
       }
     }
     return buildMethodMatcher(methodPattern);
