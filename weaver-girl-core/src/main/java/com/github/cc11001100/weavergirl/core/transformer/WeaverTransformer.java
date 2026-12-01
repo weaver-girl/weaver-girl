@@ -258,104 +258,8 @@ public class WeaverTransformer {
     // Advice.to() parses and validates the advice class. Doing that once per advice class instead of
     // once per woven class keeps the per-class transform cost flat when thousands of groups exist.
     final java.util.Map<Class<?>, net.bytebuddy.asm.Advice> adviceByClass = new java.util.HashMap<>();
-
-    for (java.util.List<InterceptorDefinition> group : weaveGroups.values()) {
-      InterceptorDefinition definition = group.get(0);
-      ClassMatcher classMatcher = definition.getPointcut().getClassMatcher();
-
-      // Before registering the type transformer, check if the target class exists.
-      // Only skip EXACT_NAME matches because pattern/annotation/superclass
-      // matches may apply to classes we can't predict.
-      if (classMatcher.getMatchType() == ClassMatcher.MatchType.EXACT_NAME) {
-        if (!checker.exists(classMatcher.getPattern())) {
-          log.info(
-              "Skipping interceptor '{}': target class '{}' not found on classpath",
-              definition.getName(),
-              classMatcher.getPattern());
-          continue;
-        }
-      }
-
-      net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> typeMatcher =
-          buildTypeMatcher(classMatcher);
-      // A class matcher that accepts every class (@args, handler, cflow, if) would otherwise
-      // retransform every class already loaded in the JVM. For @args only classes that declare a
-      // matching method can ever be advised, so skip the rest while revisiting loaded classes.
-      if (typeMatcher != null
-          && classMatcher.getMatchType() == ClassMatcher.MatchType.ANY
-          && definition.getPointcut().getMethodMatcher().getMatchType()
-              == com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.ARGS) {
-        com.github.cc11001100.weavergirl.api.matcher.MethodMatcher argsMatcher =
-            definition.getPointcut().getMethodMatcher();
-        typeMatcher =
-            typeMatcher.and(
-                new net.bytebuddy.matcher.ElementMatcher.Junction.AbstractBase<TypeDescription>() {
-                  @Override
-                  public boolean matches(TypeDescription target) {
-                    return declaresArgsMatch(target, argsMatcher);
-                  }
-                });
-      }
-      // If package allowlist is specified, narrow the type matcher to only allowed packages
-      if (typeMatcher != null && packageAllowMatcher != null) {
-        typeMatcher = typeMatcher.and(packageAllowMatcher);
-      }
-      if (typeMatcher != null) {
-        final Class<?> adviceClass = selectAdviceClass(definition);
-        // The union of the group's method matchers is the same for every class the group matches,
-        // so it is built once here instead of once per transformed class.
-        net.bytebuddy.matcher.ElementMatcher.Junction<
-                net.bytebuddy.description.method.MethodDescription>
-            woven = null;
-        for (InterceptorDefinition member : group) {
-          net.bytebuddy.matcher.ElementMatcher.Junction<
-                  net.bytebuddy.description.method.MethodDescription>
-              memberMatcher = withReturnTypeConstraint(
-                  buildMethodMatcher(member.getPointcut().getMethodMatcher()), member);
-          woven = woven == null ? memberMatcher : woven.or(memberMatcher);
-        }
-        final net.bytebuddy.matcher.ElementMatcher.Junction<
-                net.bytebuddy.description.method.MethodDescription>
-            wovenMatcher = woven == null ? isMethod() : woven;
-        final net.bytebuddy.asm.Advice advice =
-            adviceByClass.computeIfAbsent(adviceClass, net.bytebuddy.asm.Advice::to);
-
-        agentBuilder =
-            agentBuilder
-                .type(typeMatcher)
-                .transform(
-                    (builder, typeDescription, classLoader, module, protectionDomain) -> {
-                      // Let the failure leave this callback. Byte Buddy then calls onError and does
-                      // not make() or install a new class file for this type.
-                      Throwable forced = FORCED_FAILURES.get(typeDescription.getName());
-                      if (forced instanceof Error) {
-                        throw (Error) forced;
-                      }
-                      if (forced instanceof RuntimeException) {
-                        throw (RuntimeException) forced;
-                      }
-                      if (forced != null) {
-                        throw new RuntimeException(forced);
-                      }
-                      if (adviceClass == AsyncArgumentAdvice.class && classLoader == null) {
-                        if (isDebugMode()) {
-                          log.debug(
-                              "Skipping ARGUMENT_REWRITE advice for bootstrap class: {}",
-                              typeDescription.getName());
-                        }
-                        return builder;
-                      }
-                      if (transformationCount.incrementAndGet() > maxTransformations) {
-                        log.warn(
-                            "Max transformations ({}) reached, not transforming: {}",
-                            maxTransformations,
-                            typeDescription.getName());
-                        return builder; // return unmodified builder
-                      }
-                      return builder.visit(advice.on(wovenMatcher));
-                    });
-      }
-    }
+    agentBuilder =
+        registerGroupTransformers(agentBuilder, weaveGroups, packageAllowMatcher, checker, adviceByClass);
 
     // Introductions go on their own chain, installed un-resettably and applied when a type is first
     // defined. The interceptor chain above is retransform-only and calls disableClassFormatChanges(),
@@ -749,6 +653,119 @@ public class WeaverTransformer {
       }
     }
     return false;
+  }
+
+  /**
+   * Register one type transformer per weave group, narrowing the type matcher (package allowlist,
+   * @args) and unifying the group's method matchers into one woven matcher. Split out of
+   * {@code install()}; the {@code adviceByClass} map is built lazily so a repeated advice class is
+   * parsed once.
+   */
+  private AgentBuilder registerGroupTransformers(
+      AgentBuilder agentBuilder,
+      java.util.Map<String, java.util.List<InterceptorDefinition>> weaveGroups,
+      net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> packageAllowMatcher,
+      TypeExistenceChecker checker,
+      final java.util.Map<Class<?>, net.bytebuddy.asm.Advice> adviceByClass) {
+    for (java.util.List<InterceptorDefinition> group : weaveGroups.values()) {
+      InterceptorDefinition definition = group.get(0);
+      ClassMatcher classMatcher = definition.getPointcut().getClassMatcher();
+
+      // Before registering the type transformer, check if the target class exists.
+      // Only skip EXACT_NAME matches because pattern/annotation/superclass
+      // matches may apply to classes we can't predict.
+      if (classMatcher.getMatchType() == ClassMatcher.MatchType.EXACT_NAME) {
+        if (!checker.exists(classMatcher.getPattern())) {
+          log.info(
+              "Skipping interceptor '{}': target class '{}' not found on classpath",
+              definition.getName(),
+              classMatcher.getPattern());
+          continue;
+        }
+      }
+
+      net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> typeMatcher =
+          buildTypeMatcher(classMatcher);
+      // A class matcher that accepts every class (@args, handler, cflow, if) would otherwise
+      // retransform every class already loaded in the JVM. For @args only classes that declare a
+      // matching method can ever be advised, so skip the rest while revisiting loaded classes.
+      if (typeMatcher != null
+          && classMatcher.getMatchType() == ClassMatcher.MatchType.ANY
+          && definition.getPointcut().getMethodMatcher().getMatchType()
+              == com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.ARGS) {
+        com.github.cc11001100.weavergirl.api.matcher.MethodMatcher argsMatcher =
+            definition.getPointcut().getMethodMatcher();
+        typeMatcher =
+            typeMatcher.and(
+                new net.bytebuddy.matcher.ElementMatcher.Junction.AbstractBase<TypeDescription>() {
+                  @Override
+                  public boolean matches(TypeDescription target) {
+                    return declaresArgsMatch(target, argsMatcher);
+                  }
+                });
+      }
+      // If package allowlist is specified, narrow the type matcher to only allowed packages
+      if (typeMatcher != null && packageAllowMatcher != null) {
+        typeMatcher = typeMatcher.and(packageAllowMatcher);
+      }
+      if (typeMatcher != null) {
+        final Class<?> adviceClass = selectAdviceClass(definition);
+        // The union of the group's method matchers is the same for every class the group matches,
+        // so it is built once here instead of once per transformed class.
+        net.bytebuddy.matcher.ElementMatcher.Junction<
+                net.bytebuddy.description.method.MethodDescription>
+            woven = null;
+        for (InterceptorDefinition member : group) {
+          net.bytebuddy.matcher.ElementMatcher.Junction<
+                  net.bytebuddy.description.method.MethodDescription>
+              memberMatcher =
+                  withReturnTypeConstraint(
+                      buildMethodMatcher(member.getPointcut().getMethodMatcher()), member);
+          woven = woven == null ? memberMatcher : woven.or(memberMatcher);
+        }
+        final net.bytebuddy.matcher.ElementMatcher.Junction<
+                net.bytebuddy.description.method.MethodDescription>
+            wovenMatcher = woven == null ? isMethod() : woven;
+        final net.bytebuddy.asm.Advice advice =
+            adviceByClass.computeIfAbsent(adviceClass, net.bytebuddy.asm.Advice::to);
+
+        agentBuilder =
+            agentBuilder
+                .type(typeMatcher)
+                .transform(
+                    (builder, typeDescription, classLoader, module, protectionDomain) -> {
+                      // Let the failure leave this callback. Byte Buddy then calls onError and does
+                      // not make() or install a new class file for this type.
+                      Throwable forced = FORCED_FAILURES.get(typeDescription.getName());
+                      if (forced instanceof Error) {
+                        throw (Error) forced;
+                      }
+                      if (forced instanceof RuntimeException) {
+                        throw (RuntimeException) forced;
+                      }
+                      if (forced != null) {
+                        throw new RuntimeException(forced);
+                      }
+                      if (adviceClass == AsyncArgumentAdvice.class && classLoader == null) {
+                        if (isDebugMode()) {
+                          log.debug(
+                              "Skipping ARGUMENT_REWRITE advice for bootstrap class: {}",
+                              typeDescription.getName());
+                        }
+                        return builder;
+                      }
+                      if (transformationCount.incrementAndGet() > maxTransformations) {
+                        log.warn(
+                            "Max transformations ({}) reached, not transforming: {}",
+                            maxTransformations,
+                            typeDescription.getName());
+                        return builder; // return unmodified builder
+                      }
+                      return builder.visit(advice.on(wovenMatcher));
+                    });
+      }
+    }
+    return agentBuilder;
   }
 
   /**
