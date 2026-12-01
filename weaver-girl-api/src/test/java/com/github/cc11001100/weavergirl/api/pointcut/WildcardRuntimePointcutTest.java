@@ -136,6 +136,20 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void springStyleSpellingsAreAccepted() {
+    PointcutParser parser = PointcutParser.getInstance();
+    // "any class in the subtree, any method" written without the explicit ".*" method segment.
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut subtree =
+        parser.parse("execution(* com.example..*(..))").toPointcut();
+    assertTrue(subtree.matches("com.example.deep.Foo", "bar"));
+    assertFalse(subtree.matches("com.other.Foo", "bar"));
+    // A leading visibility modifier is accepted and ignored for matching.
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut withModifier =
+        parser.parse("execution(public * com.example..*(..))").toPointcut();
+    assertTrue(withModifier.matches("com.example.Foo", "bar"));
+  }
+
+  @Test
   void executionExpandsJavaLangSimpleNamesInParameterTypes() {
     PointcutParser parser = PointcutParser.getInstance();
     com.github.cc11001100.weavergirl.api.pointcut.Pointcut p =

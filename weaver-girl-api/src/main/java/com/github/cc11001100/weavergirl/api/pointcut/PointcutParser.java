@@ -52,6 +52,11 @@ public class PointcutParser {
   /** The shared singleton parser instance. */
   private static final PointcutParser INSTANCE = new PointcutParser();
 
+  /** Method modifiers AspectJ permits before the return type; they do not affect matching here. */
+  private static final java.util.List<String> VISIBILITY_MODIFIERS =
+      java.util.Arrays.asList(
+          "public", "protected", "private", "static", "final", "abstract", "synchronized");
+
   private PointcutParser() {
     // singleton
   }
@@ -282,6 +287,13 @@ public class PointcutParser {
    * @return an EXECUTION PointcutExpression
    */
   /** True for a whole-pattern "any class any method" like {@code *..*} or {@code *} / {@code ..}. */
+  /** True when the pattern already selects classes (ends in "..*" or ".."), so the trailing "*" is
+   * a class wildcard and there is no method segment to split off. */
+  private static boolean endsWithClassWildcard(String pattern) {
+    String s = pattern.trim();
+    return s.endsWith("..*") || s.endsWith("..");
+  }
+
   private static boolean isBareAnyWildcard(String qualified) {
     String s = qualified == null ? "" : qualified.trim();
     return s.equals("*..*") || s.equals("..") || s.equals("*") || s.equals("*.*");
@@ -342,6 +354,19 @@ public class PointcutParser {
               + ")");
     }
 
+    // AspectJ allows a leading visibility modifier ("public * X.m(..)"). It does not affect
+    // matching here (methods are matched by name/signature), so drop it and read the return type
+    // that follows. A single space is still required: "X.m(..)" with no return type stays malformed.
+    int modSp = -1;
+    for (String modifier : VISIBILITY_MODIFIERS) {
+      if (beforeParams.startsWith(modifier + " ") && beforeParams.indexOf(' ', modifier.length() + 1) > 0) {
+        modSp = beforeParams.indexOf(' ', modifier.length() + 1);
+        break;
+      }
+    }
+    if (modSp > 0) {
+      spaceIdx = modSp;
+    }
     String returnType = beforeParams.substring(0, spaceIdx).trim();
     String qualifiedMethod = beforeParams.substring(spaceIdx + 1).trim();
 
@@ -356,12 +381,20 @@ public class PointcutParser {
       methodPattern = "*";
     } else {
       int lastDot = lastSeparatorDotNotInDoubleDot(qualifiedMethod);
-      if (lastDot < 0) {
+      // A class pattern that ends in "..*" or ".." already names classes, not a method: the common
+      // AspectJ idiom "com.example..*(..)" (any class in the subtree, any method) has no method
+      // segment after the last dot, so treat the whole thing as the class pattern and any method.
+      String trimmed = qualifiedMethod.trim();
+      if (endsWithClassWildcard(trimmed)) {
+        classPattern = trimmed;
+        methodPattern = "*";
+      } else if (lastDot < 0) {
         throw new IllegalArgumentException(
             "Invalid execution expression — expected 'class.method': execution(" + content + ")");
+      } else {
+        classPattern = qualifiedMethod.substring(0, lastDot);
+        methodPattern = qualifiedMethod.substring(lastDot + 1);
       }
-      classPattern = qualifiedMethod.substring(0, lastDot);
-      methodPattern = qualifiedMethod.substring(lastDot + 1);
     }
 
     return PointcutExpression.execution(returnType, classPattern, methodPattern, paramPattern);
