@@ -28,7 +28,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * built by hand are not forced into the W3C format: an invalid {@code traceparent} would make the
  * whole trace unusable at the collector.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public final class Tracer {
 

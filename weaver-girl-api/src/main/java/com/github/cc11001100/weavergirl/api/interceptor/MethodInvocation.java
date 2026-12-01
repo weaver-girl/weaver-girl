@@ -233,7 +233,7 @@ public class MethodInvocation {
    * @param value the attachment value (may be null)
    * @see #getAttachment(String)
    * @see #removeAttachment(String)
-   * @since 1.4.0
+   * @since 1.0.0
    */
   public void setAttachment(String key, Object value) {
     if (this.attachments == null) {
@@ -248,7 +248,7 @@ public class MethodInvocation {
    * @param key the attachment key
    * @return the attachment value, or {@code null} if not found
    * @see #setAttachment(String, Object)
-   * @since 1.4.0
+   * @since 1.0.0
    */
   public Object getAttachment(String key) {
     return this.attachments != null ? this.attachments.get(key) : null;
@@ -262,7 +262,7 @@ public class MethodInvocation {
    * @param <T> the expected type
    * @return the attachment value cast to the expected type, or {@code null} if not found
    * @throws ClassCastException if the value is not of the expected type
-   * @since 1.4.0
+   * @since 1.0.0
    */
   @SuppressWarnings("unchecked")
   public <T> T getAttachment(String key, Class<T> type) {
@@ -275,7 +275,7 @@ public class MethodInvocation {
    *
    * @param key the attachment key
    * @return the previous value associated with the key, or {@code null}
-   * @since 1.4.0
+   * @since 1.0.0
    */
   public Object removeAttachment(String key) {
     return this.attachments != null ? this.attachments.remove(key) : null;
@@ -286,7 +286,7 @@ public class MethodInvocation {
    *
    * @param key the attachment key
    * @return true if an attachment with this key exists
-   * @since 1.4.0
+   * @since 1.0.0
    */
   public boolean hasAttachment(String key) {
     return this.attachments != null && this.attachments.containsKey(key);
@@ -304,7 +304,7 @@ public class MethodInvocation {
    *
    * @return the live attachment map, or {@code null} if no attachment was ever stored
    * @see #restoreAttachments(Map)
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public Map<String, Object> drainAttachments() {
     Map<String, Object> carried = this.attachments;
@@ -318,7 +318,7 @@ public class MethodInvocation {
    *
    * @param carried the attachment map to restore, or {@code null} for a no-op
    * @see #drainAttachments()
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public void restoreAttachments(Map<String, Object> carried) {
     if (carried == null || carried.isEmpty()) {
@@ -609,7 +609,7 @@ public class MethodInvocation {
    *
    * <p>This is an internal framework method; interceptors should not call it directly.
    *
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public void setProceedable(boolean proceedable) {
     this.proceedable = proceedable;
@@ -622,7 +622,7 @@ public class MethodInvocation {
    * runaway around chains.
    *
    * @return true if proceeding is allowed
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public boolean isProceedable() {
     return proceedable && proceedDepth < MAX_PROCEED_DEPTH;
@@ -635,7 +635,7 @@ public class MethodInvocation {
    * actually invoked proceed, as opposed to merely having proceedable state set.
    *
    * @return true if proceed has been called at least once
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public boolean isProceedCalled() {
     return proceedCalled;
@@ -668,7 +668,7 @@ public class MethodInvocation {
    * exceeded, or if the chain has already been exhausted.
    *
    * @throws IllegalStateException if the invocation cannot proceed
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public void proceed() {
     if (!isProceedable()) {
@@ -688,7 +688,7 @@ public class MethodInvocation {
    * @param callerClass the class that called the intercepted method, may be null
    * @param callerMethodName the name of the calling method, may be null
    * @param callerLineNumber the source line number of the call site, or -1 if unknown
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public void setCaller(Class<?> callerClass, String callerMethodName, int callerLineNumber) {
     this.callerClass = callerClass;
@@ -703,7 +703,7 @@ public class MethodInvocation {
    * caller class could not be determined (e.g., the call originated from JNI or the JDK internals).
    *
    * @return the caller class, or null if unknown
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public Class<?> getCallerClass() {
     return callerClass;
@@ -713,7 +713,7 @@ public class MethodInvocation {
    * Returns the name of the method that invoked the intercepted method.
    *
    * @return the caller method name, or null if unknown
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public String getCallerMethodName() {
     return callerMethodName;
@@ -723,7 +723,7 @@ public class MethodInvocation {
    * Returns the source line number at which the intercepted method was called.
    *
    * @return the line number, or -1 if unknown
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public int getCallerLineNumber() {
     return callerLineNumber;
@@ -733,7 +733,7 @@ public class MethodInvocation {
    * Returns whether caller information is available.
    *
    * @return true if at least the caller class is known
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public boolean hasCaller() {
     return callerClass != null;
@@ -745,7 +745,7 @@ public class MethodInvocation {
    * to the invocation. Interceptors should not call this.
    *
    * @param snapshot the return snapshot, or null
-   * @since 1.7.0
+   * @since 1.0.0
    */
   public void setReturnSnapshot(
       com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot snapshot) {
@@ -759,7 +759,7 @@ public class MethodInvocation {
    * threw an exception or if the interceptor chain did not reach the return-value recording path.
    *
    * @return the return snapshot, or null
-   * @since 1.7.0
+   * @since 1.0.0
    */
   public com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot getReturnSnapshot() {
     return returnSnapshot;

@@ -31,7 +31,7 @@ import java.util.function.Supplier;
  *
  * @see ContextExecutor
  * @see ContextPropagators
- * @since 1.9.0
+ * @since 1.0.0
  */
 public final class ContextCompletableFuture {
 
@@ -117,7 +117,7 @@ public final class ContextCompletableFuture {
    * @param future the source future
    * @param function function to apply
    * @return a new future with the function's result
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> CompletableFuture<U> thenApply(
       CompletableFuture<T> future, Function<? super T, ? extends U> function) {
@@ -136,7 +136,7 @@ public final class ContextCompletableFuture {
    * @param function function to apply
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future with the function's result
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> CompletableFuture<U> thenApplyAsync(
       CompletableFuture<T> future,
@@ -155,7 +155,7 @@ public final class ContextCompletableFuture {
    * @param future the source future
    * @param action action to run
    * @return a new future completing with null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T> CompletableFuture<Void> thenAccept(
       CompletableFuture<T> future, Consumer<? super T> action) {
@@ -173,7 +173,7 @@ public final class ContextCompletableFuture {
    * @param action action to run
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future completing with null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T> CompletableFuture<Void> thenAcceptAsync(
       CompletableFuture<T> future,
@@ -190,7 +190,7 @@ public final class ContextCompletableFuture {
    * @param future the source future
    * @param action action to run
    * @return a new future completing with null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static CompletableFuture<Void> thenRun(
       CompletableFuture<?> future, Runnable action) {
@@ -207,7 +207,7 @@ public final class ContextCompletableFuture {
    * @param action action to run
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future completing with null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static CompletableFuture<Void> thenRunAsync(
       CompletableFuture<?> future, Runnable action, Executor executor) {
@@ -225,7 +225,7 @@ public final class ContextCompletableFuture {
    * @param future the source future
    * @param function function producing the dependent future
    * @return a new future composed from the dependent future
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> CompletableFuture<U> thenCompose(
       CompletableFuture<T> future,
@@ -245,7 +245,7 @@ public final class ContextCompletableFuture {
    * @param function function producing the dependent future
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future composed from the dependent future
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> CompletableFuture<U> thenComposeAsync(
       CompletableFuture<T> future,
@@ -268,7 +268,7 @@ public final class ContextCompletableFuture {
    * @param function function to apply if the future completed exceptionally
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future completing with the function's result
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T> CompletableFuture<T> exceptionallyAsync(
       CompletableFuture<T> future,
@@ -296,7 +296,7 @@ public final class ContextCompletableFuture {
    * @param function function to apply with the result or exception
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future completing with the function's result
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> CompletableFuture<U> handleAsync(
       CompletableFuture<T> future,
@@ -319,7 +319,7 @@ public final class ContextCompletableFuture {
    * @param action action to run with the result or exception
    * @param executor executor for the async stage; null uses {@link ForkJoinPool#commonPool()}
    * @return a new future completing with the same result or exception
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T> CompletableFuture<T> whenCompleteAsync(
       CompletableFuture<T> future,

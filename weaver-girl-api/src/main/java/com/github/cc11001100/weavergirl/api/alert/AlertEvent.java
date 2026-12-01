@@ -3,7 +3,7 @@ package com.github.cc11001100.weavergirl.api.alert;
 /**
  * An alert that has been triggered by a rule.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public class AlertEvent {
 

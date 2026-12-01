@@ -3,7 +3,7 @@ package com.github.cc11001100.weavergirl.api.alert;
 /**
  * Receives alert notifications.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 @FunctionalInterface
 public interface AlertChannel {

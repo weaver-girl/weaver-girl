@@ -66,7 +66,7 @@ public class ThreadContext {
    * Store all values in the current thread's context.
    *
    * @param values values to add; must not be null
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public static void putAll(Map<String, Object> values) {
     CONTEXT.get().putAll(values);
@@ -118,7 +118,7 @@ public class ThreadContext {
    *
    * @param key the context key
    * @return true if the key exists, including keys mapped to null
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public static boolean containsKey(String key) {
     return CONTEXT.get().containsKey(key);
@@ -167,7 +167,7 @@ public class ThreadContext {
    * Capture the current thread's context as a {@link ContextSnapshot}.
    *
    * @return immutable context snapshot
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public static ContextSnapshot snapshot() {
     return ContextSnapshot.capture();

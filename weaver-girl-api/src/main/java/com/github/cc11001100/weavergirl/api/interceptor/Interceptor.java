@@ -98,7 +98,7 @@ public interface Interceptor {
    *
    * @param invocation context object containing the target class, method name, arguments, and
    *     controls for proceeding or short-circuiting
-   * @since 1.6.0
+   * @since 1.0.0
    */
   default void around(MethodInvocation invocation) {}
 
@@ -107,7 +107,7 @@ public interface Interceptor {
    * interceptors for the around-advice chain without reflection.
    *
    * @return true if around advice is implemented
-   * @since 1.6.0
+   * @since 1.0.0
    */
   default boolean hasAround() {
     return false;
@@ -121,7 +121,7 @@ public interface Interceptor {
    *
    * <p>This callback is optional. The default implementation is a no-op.
    *
-   * @since 1.7.0
+   * @since 1.0.0
    */
   default void initialize() {}
 
@@ -136,7 +136,7 @@ public interface Interceptor {
    * <p>This callback is optional. The default implementation is a no-op. Implementations must not
    * throw exceptions; if cleanup fails, log the error internally.
    *
-   * @since 1.7.0
+   * @since 1.0.0
    */
   default void destroy() {}
 
@@ -148,7 +148,7 @@ public interface Interceptor {
    * happen no matter what.
    *
    * @param invocation context object containing the final return value or exception state
-   * @since 1.8.0
+   * @since 1.0.0
    */
   default void afterFinally(MethodInvocation invocation) {}
 }

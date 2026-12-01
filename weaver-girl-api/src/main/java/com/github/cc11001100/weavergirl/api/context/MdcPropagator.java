@@ -27,7 +27,7 @@ import java.util.Map;
  * so this propagator works whether or not SLF4J is on the runtime classpath. When SLF4J is absent,
  * capture returns an empty snapshot and restore/cleanup are no-ops.
  *
- * @since 1.8.0
+ * @since 1.0.0
  */
 public class MdcPropagator implements ContextPropagator {
 

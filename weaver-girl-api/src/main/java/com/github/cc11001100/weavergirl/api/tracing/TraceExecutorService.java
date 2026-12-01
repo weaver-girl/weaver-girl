@@ -11,7 +11,7 @@ import java.util.concurrent.*;
  *     ThreadContext and Tracer span (and any registered {@link
  *     com.github.cc11001100.weavergirl.api.context.ContextPropagator}). This class only propagates
  *     the Tracer span.
- * @since 1.1.0
+ * @since 1.0.0
  */
 @Deprecated
 public class TraceExecutorService implements ExecutorService {

@@ -35,7 +35,7 @@ import java.util.Map;
  * config.rollback(3); // revert to snapshot version 3
  * </pre>
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public interface DynamicConfigManager {
 

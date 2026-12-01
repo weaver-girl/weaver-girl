@@ -78,7 +78,7 @@ import java.util.function.Function;
  * @see ContextRunnable
  * @see com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation#setAttachment(String,
  *     Object)
- * @since 1.6.0
+ * @since 1.0.0
  */
 public final class GlobalContext {
 
@@ -229,7 +229,7 @@ public final class GlobalContext {
    * are not reflected.
    *
    * @return an unmodifiable copy of the current global context
-   * @since 1.7.0
+   * @since 1.0.0
    */
   @SuppressWarnings("unchecked")
   public static java.util.Map<String, Object> snapshot() {

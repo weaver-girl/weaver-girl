@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Fixed-rate sampling: sample every Nth invocation.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class FixedSamplingStrategy implements SamplingStrategy {
 

@@ -42,7 +42,7 @@ import java.lang.annotation.*;
  * @see com.github.cc11001100.weavergirl.api.interceptor.CatchInterceptor
  * @see com.github.cc11001100.weavergirl.api.interceptor.CatchInvocation
  * @see com.github.cc11001100.weavergirl.api.interceptor.CatchPointcut
- * @since 1.7.0
+ * @since 1.0.0
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)

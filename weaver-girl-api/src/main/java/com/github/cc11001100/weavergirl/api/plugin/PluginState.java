@@ -11,7 +11,7 @@ package com.github.cc11001100.weavergirl.api.plugin;
  *   DISABLED → UNLOADED
  * </pre>
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public enum PluginState {
 

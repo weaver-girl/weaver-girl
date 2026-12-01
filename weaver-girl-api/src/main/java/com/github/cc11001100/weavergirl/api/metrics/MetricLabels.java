@@ -5,7 +5,7 @@ import java.util.*;
 /**
  * Convenience builder for metric labels/tags.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class MetricLabels {
   private final LinkedHashMap<String, String> labels = new LinkedHashMap<>();

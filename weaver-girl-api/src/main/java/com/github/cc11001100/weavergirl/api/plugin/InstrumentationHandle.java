@@ -60,7 +60,7 @@ import java.lang.instrument.Instrumentation;
  * }
  * </pre>
  *
- * @since 1.0.1
+ * @since 1.0.0
  */
 public interface InstrumentationHandle {
 
@@ -86,14 +86,14 @@ public interface InstrumentationHandle {
    *     registered transformer over already-loaded classes, and whose
    *     {@link Retransformation#close close} method withdraws it early
    * @throws IllegalStateException when the agent has no instrumentation handle to register on
-   * @since 1.0.1
+   * @since 1.0.0
    */
   Retransformation registerTransformer(ClassFileTransformer transformer);
 
   /**
    * A registration made through {@link #registerTransformer}.
    *
-   * @since 1.0.1
+   * @since 1.0.0
    */
   interface Retransformation extends AutoCloseable {
 
@@ -105,14 +105,14 @@ public interface InstrumentationHandle {
      *
      * @param classes the classes to revisit; empty means "every loaded class this plugin may touch"
      * @return the number of classes the JVM retransformed
-     * @since 1.0.1
+     * @since 1.0.0
      */
     int retransform(Class<?>... classes);
 
     /**
      * Withdraw the transformer now. Calling it twice is safe; the agent calls it on unload anyway.
      *
-     * @since 1.0.1
+     * @since 1.0.0
      */
     @Override
     void close();

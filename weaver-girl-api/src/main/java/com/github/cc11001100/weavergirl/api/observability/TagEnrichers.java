@@ -25,7 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * but then the plugin has to unregister it itself.
  *
  * @see TagEnricher
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class TagEnrichers {
 

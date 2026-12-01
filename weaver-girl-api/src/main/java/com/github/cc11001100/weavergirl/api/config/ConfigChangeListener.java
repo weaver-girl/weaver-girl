@@ -18,7 +18,7 @@ package com.github.cc11001100.weavergirl.api.config;
  * <p>Implementations should be thread-safe, as notifications may be delivered from a config watcher
  * thread.
  *
- * @since 1.1.0
+ * @since 1.0.0
  * @see ConfigChangeEvent
  * @see DynamicConfigManager
  */

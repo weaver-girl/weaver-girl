@@ -21,7 +21,7 @@ import java.lang.annotation.Target;
  * @see Before
  * @see After
  * @see OnException
- * @since 1.3.0
+ * @since 1.0.0
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
@@ -39,7 +39,7 @@ public @interface AfterReturning {
    * matches the method by name only.
    *
    * @return parameter type names, or empty array to match by name only
-   * @since 1.4.0
+   * @since 1.0.0
    */
   String[] parameterTypes() default {};
 }

@@ -25,7 +25,7 @@ public @interface After {
    * matches the method by name only.
    *
    * @return parameter type names, or empty array to match by name only
-   * @since 1.4.0
+   * @since 1.0.0
    */
   String[] parameterTypes() default {};
 }

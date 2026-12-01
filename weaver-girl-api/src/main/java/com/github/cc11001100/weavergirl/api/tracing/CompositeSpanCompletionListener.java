@@ -7,7 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * Composite SpanCompletionListener that delegates to multiple listeners. Each listener is called in
  * order; exceptions in one listener do not prevent subsequent listeners from being notified.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public class CompositeSpanCompletionListener implements SpanCompletionListener {
 

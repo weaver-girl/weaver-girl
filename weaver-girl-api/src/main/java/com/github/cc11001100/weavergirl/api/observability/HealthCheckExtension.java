@@ -39,7 +39,7 @@ package com.github.cc11001100.weavergirl.api.observability;
  * </pre>
  *
  * @see HealthChecks
- * @since 1.2.0
+ * @since 1.0.0
  */
 public interface HealthCheckExtension {
 

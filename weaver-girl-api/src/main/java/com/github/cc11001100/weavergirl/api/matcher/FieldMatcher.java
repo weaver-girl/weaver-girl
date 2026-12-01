@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  *
  * @see MethodMatcher
  * @see com.github.cc11001100.weavergirl.api.pointcut.Pointcut
- * @since 1.7.0
+ * @since 1.0.0
  */
 public class FieldMatcher {
 

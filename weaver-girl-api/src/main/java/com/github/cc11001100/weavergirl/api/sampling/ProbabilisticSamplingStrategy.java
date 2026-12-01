@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Probabilistic sampling: sample with a given probability.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class ProbabilisticSamplingStrategy implements SamplingStrategy {
 

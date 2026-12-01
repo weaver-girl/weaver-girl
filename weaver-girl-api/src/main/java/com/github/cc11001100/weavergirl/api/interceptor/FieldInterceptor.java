@@ -46,7 +46,7 @@ import com.github.cc11001100.weavergirl.api.pointcut.FieldPointcut;
  * com.github.cc11001100.weavergirl.api.context.ThreadContext} or other thread-local mechanisms if
  * needed.
  *
- * @since 1.7.0
+ * @since 1.0.0
  */
 public interface FieldInterceptor {
 
@@ -63,7 +63,7 @@ public interface FieldInterceptor {
    * @param originalValue the value read from the field
    * @see FieldInvocation#getReturnValue()
    * @see FieldInvocation#setReturnValue(Object)
-   * @since 1.7.0
+   * @since 1.0.0
    */
   default void onFieldGet(FieldInvocation invocation, Object originalValue) {}
 
@@ -80,7 +80,7 @@ public interface FieldInterceptor {
    * @param originalValue the value being written (may be null)
    * @see FieldInvocation#getWriteValue()
    * @see FieldInvocation#skipWrite()
-   * @since 1.7.0
+   * @since 1.0.0
    */
   default void onFieldSet(FieldInvocation invocation, Object target, Object originalValue) {}
 
@@ -92,7 +92,7 @@ public interface FieldInterceptor {
    * access.
    *
    * @return the list of field pointcuts
-   * @since 1.7.0
+   * @since 1.0.0
    */
   FieldPointcut[] fieldPointcuts();
 
@@ -104,7 +104,7 @@ public interface FieldInterceptor {
    * registration order is used.
    *
    * @return the priority value, or {@code 0} for default priority
-   * @since 1.7.0
+   * @since 1.0.0
    */
   default int getPriority() {
     return 0;

@@ -5,7 +5,7 @@ import java.util.*;
 /**
  * A snapshot of aggregated metrics over a time window.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public class MetricSnapshot {
 

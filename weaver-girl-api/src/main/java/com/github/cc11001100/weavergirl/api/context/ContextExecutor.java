@@ -15,7 +15,7 @@ import java.util.concurrent.ScheduledExecutorService;
  *
  * @see ContextExecutorService
  * @see ContextPropagators
- * @since 1.6.0
+ * @since 1.0.0
  */
 public class ContextExecutor implements Executor {
 
@@ -78,7 +78,7 @@ public class ContextExecutor implements Executor {
    * a platform thread wrapped with context propagation.
    *
    * @param task task to run; must not be null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static void startVirtualThread(Runnable task) {
     Objects.requireNonNull(task, "task");

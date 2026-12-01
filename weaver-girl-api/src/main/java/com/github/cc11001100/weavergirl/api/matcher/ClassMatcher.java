@@ -173,7 +173,7 @@ public class ClassMatcher {
    * Creates a matcher that matches every class.
    *
    * @return a new ClassMatcher with {@link MatchType#ANY}
-   * @since 1.7.0
+   * @since 1.0.0
    */
   public static ClassMatcher any() {
     return new ClassMatcher(MatchType.ANY, "*");

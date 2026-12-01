@@ -33,7 +33,7 @@ import java.lang.reflect.AnnotatedElement;
  *
  * @see AnnotationHandlerRegistry
  * @see InterceptorRegistry
- * @since 1.1.0
+ * @since 1.0.0
  */
 public interface AnnotationHandler {
 

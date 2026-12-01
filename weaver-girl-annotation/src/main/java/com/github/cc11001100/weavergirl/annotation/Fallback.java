@@ -25,7 +25,7 @@ import java.lang.annotation.Target;
  *
  * @see CircuitBreaker
  * @see Timeout
- * @since 1.5.0
+ * @since 1.0.0
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)

@@ -3,7 +3,7 @@ package com.github.cc11001100.weavergirl.api.tracing;
 /**
  * Immutable snapshot of tracing state for cross-thread propagation.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public final class TracingSnapshot {
 

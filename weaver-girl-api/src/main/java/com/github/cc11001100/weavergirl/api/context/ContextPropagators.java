@@ -20,7 +20,7 @@ import java.util.function.Function;
  * @see ContextScope
  * @see ContextRunnable
  * @see ContextCallable
- * @since 1.6.0
+ * @since 1.0.0
  */
 public final class ContextPropagators {
 
@@ -136,7 +136,7 @@ public final class ContextPropagators {
    * @param <T> input type
    * @param <R> result type
    * @return context-propagating function
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, R> Function<T, R> wrap(Function<T, R> function) {
     return wrap(function, capture());
@@ -150,7 +150,7 @@ public final class ContextPropagators {
    * @param <T> input type
    * @param <R> result type
    * @return context-propagating function
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, R> Function<T, R> wrap(Function<T, R> function, ContextSnapshot snapshot) {
     if (function instanceof ContextPropagatingFunction) {
@@ -165,7 +165,7 @@ public final class ContextPropagators {
    * @param consumer delegate consumer
    * @param <T> input type
    * @return context-propagating consumer
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T> Consumer<T> wrap(Consumer<T> consumer) {
     return wrap(consumer, capture());
@@ -178,7 +178,7 @@ public final class ContextPropagators {
    * @param snapshot snapshot to activate while running
    * @param <T> input type
    * @return context-propagating consumer
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T> Consumer<T> wrap(Consumer<T> consumer, ContextSnapshot snapshot) {
     if (consumer instanceof ContextPropagatingConsumer) {
@@ -231,7 +231,7 @@ public final class ContextPropagators {
    * @param <U> second input type
    * @param <R> result type
    * @return context-propagating bi-function
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U, R> BiFunction<T, U, R> wrap(BiFunction<T, U, R> function) {
     return wrap(function, capture());
@@ -246,7 +246,7 @@ public final class ContextPropagators {
    * @param <U> second input type
    * @param <R> result type
    * @return context-propagating bi-function
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U, R> BiFunction<T, U, R> wrap(BiFunction<T, U, R> function, ContextSnapshot snapshot) {
     if (function instanceof ContextPropagatingBiFunction) {
@@ -262,7 +262,7 @@ public final class ContextPropagators {
    * @param <T> first input type
    * @param <U> second input type
    * @return context-propagating bi-consumer
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> BiConsumer<T, U> wrap(BiConsumer<T, U> consumer) {
     return wrap(consumer, capture());
@@ -276,7 +276,7 @@ public final class ContextPropagators {
    * @param <T> first input type
    * @param <U> second input type
    * @return context-propagating bi-consumer
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static <T, U> BiConsumer<T, U> wrap(BiConsumer<T, U> consumer, ContextSnapshot snapshot) {
     if (consumer instanceof ContextPropagatingBiConsumer) {

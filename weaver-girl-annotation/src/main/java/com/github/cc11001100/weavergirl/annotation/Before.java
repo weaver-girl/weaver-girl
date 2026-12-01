@@ -39,7 +39,7 @@ public @interface Before {
    * <p>Example: {@code {"java.lang.String", "int"}} matches {@code void save(String s, int count)}
    *
    * @return parameter type names, or empty array to match by name only
-   * @since 1.4.0
+   * @since 1.0.0
    */
   String[] parameterTypes() default {};
 }

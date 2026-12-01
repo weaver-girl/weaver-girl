@@ -13,7 +13,7 @@ package com.github.cc11001100.weavergirl.api.observability;
  * {@code name} label is what the extension reports through its own {@code name()} method.
  *
  * @see ExtensionPerformanceTracker
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class ExtensionStats {
 

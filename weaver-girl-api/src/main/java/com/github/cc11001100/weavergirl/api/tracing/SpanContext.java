@@ -8,7 +8,7 @@ import java.util.*;
  * <p>Carries trace ID, span ID, parent span ID, and baggage items across thread and process
  * boundaries.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class SpanContext {
 

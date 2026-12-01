@@ -3,7 +3,7 @@ package com.github.cc11001100.weavergirl.annotation;
 /**
  * Span kind enumeration for {@link Trace} annotation.
  *
- * @since 1.5.0
+ * @since 1.0.0
  */
 public enum SpanKind {
   /** Default span kind — no particular role. */

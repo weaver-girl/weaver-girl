@@ -20,7 +20,7 @@ import java.util.concurrent.TimeoutException;
  *
  * @see ContextExecutor
  * @see ContextPropagatorss
- * @since 1.6.0
+ * @since 1.0.0
  */
 public class ContextExecutorService extends ContextExecutor implements ExecutorService {
 

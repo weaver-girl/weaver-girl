@@ -18,7 +18,7 @@ import java.util.Map;
  * point is the smallest unit the collector renders, a processor sees every sample of every
  * {@code MetricSource} and decides about that sample alone.
  *
- * @since 1.3.0
+ * @since 1.0.0
  */
 public final class MetricPoint {
 

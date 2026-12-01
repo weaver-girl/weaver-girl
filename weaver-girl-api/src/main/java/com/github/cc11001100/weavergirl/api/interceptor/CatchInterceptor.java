@@ -44,7 +44,7 @@ import com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut;
  * com.github.cc11001100.weavergirl.api.context.ThreadContext} or other thread-local mechanisms if
  * needed.
  *
- * @since 1.8.0
+ * @since 1.0.0
  */
 public interface CatchInterceptor {
 
@@ -58,7 +58,7 @@ public interface CatchInterceptor {
    * <p>This is a no-op default; override only the callbacks you need.
    *
    * @param invocation context object describing the catch block and caught exception
-   * @since 1.8.0
+   * @since 1.0.0
    */
   default void onCatch(CatchInvocation invocation) {}
 
@@ -70,7 +70,7 @@ public interface CatchInterceptor {
    * catch blocks.
    *
    * @return the list of catch pointcuts
-   * @since 1.8.0
+   * @since 1.0.0
    */
   CatchPointcut[] catchPointcuts();
 
@@ -82,7 +82,7 @@ public interface CatchInterceptor {
    * registration order is used.
    *
    * @return the priority value, or {@code 0} for default priority
-   * @since 1.8.0
+   * @since 1.0.0
    */
   default int getPriority() {
     return 0;

@@ -26,7 +26,7 @@ import java.lang.annotation.Target;
  *
  * @see Before
  * @see WeaveClass
- * @since 1.4.0
+ * @since 1.0.0
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)

@@ -25,7 +25,7 @@ import java.util.Optional;
  * pm.getAllPluginInfo().forEach(System.out::println);
  * </pre>
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public interface PluginManager {
 

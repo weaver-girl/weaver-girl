@@ -12,7 +12,7 @@ import java.util.Map;
  * restores the worker thread's prior context symmetrically.
  *
  * @see ThreadContext
- * @since 1.7.0
+ * @since 1.0.0
  */
 public class ThreadContextPropagator implements ContextPropagator {
 

@@ -28,7 +28,7 @@ package com.github.cc11001100.weavergirl.api.context;
  * @see ContextPropagatorRegistry
  * @see ContextSnapshot
  * @see ContextScope
- * @since 1.7.0
+ * @since 1.0.0
  */
 public interface ContextPropagator {
 
@@ -91,7 +91,7 @@ public interface ContextPropagator {
    * </ul>
    *
    * @return priority value, lower = higher priority
-   * @since 1.8.0
+   * @since 1.0.0
    */
   default int priority() {
     return 0;

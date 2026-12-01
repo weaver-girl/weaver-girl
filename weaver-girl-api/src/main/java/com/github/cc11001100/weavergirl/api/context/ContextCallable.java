@@ -57,7 +57,7 @@ public class ContextCallable<V> implements Callable<V> {
    *
    * @param delegate the Callable to wrap; must not be null
    * @param snapshot the context snapshot to activate while calling
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public ContextCallable(Callable<V> delegate, ContextSnapshot snapshot) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");

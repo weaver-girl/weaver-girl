@@ -171,7 +171,7 @@ public class MethodMatcher {
    * time.
    *
    * @return a new MethodMatcher with {@link MatchType#CONSTRUCTOR}
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public static MethodMatcher byConstructor() {
     return new MethodMatcher(MatchType.CONSTRUCTOR, "<init>");
@@ -186,7 +186,7 @@ public class MethodMatcher {
    * @param parameterTypes comma-separated fully-qualified parameter type names (e.g., {@code
    *     "java.lang.String,int"}); empty for no-arg constructor
    * @return a new MethodMatcher with {@link MatchType#CONSTRUCTOR}
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public static MethodMatcher byConstructor(String parameterTypes) {
     ValidationUtils.requireNonNull(parameterTypes, "parameterTypes");
@@ -228,7 +228,7 @@ public class MethodMatcher {
    * @param annotationClassName the fully-qualified annotation class name present on parameter types
    * @param argumentIndexes zero-based argument indexes to match
    * @return a new MethodMatcher with {@link MatchType#ARGS}
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public static MethodMatcher byArgumentAnnotation(String annotationClassName, int... argumentIndexes) {
     ValidationUtils.requireNonEmpty(annotationClassName, "annotationClassName");
@@ -268,7 +268,7 @@ public class MethodMatcher {
    * Returns the argument annotation class name for {@link MatchType#ARGS} matchers.
    *
    * @return the annotation class name, or null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public String getArgumentAnnotationClassName() {
     return argumentAnnotationClassName;
@@ -278,7 +278,7 @@ public class MethodMatcher {
    * Returns the argument indexes for {@link MatchType#ARGS} matchers.
    *
    * @return the argument indexes, or null
-   * @since 1.9.0
+   * @since 1.0.0
    */
   public int[] getArgumentIndexes() {
     return argumentIndexes;

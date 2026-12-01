@@ -40,7 +40,7 @@ import org.slf4j.LoggerFactory;
  * you know contain interceptor classes, not the entire classpath. For large codebases, prefer
  * explicit registration via {@link AnnotationPluginLoader#loadAnnotatedInterceptors}.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public class AnnotatedClassScanner {
 

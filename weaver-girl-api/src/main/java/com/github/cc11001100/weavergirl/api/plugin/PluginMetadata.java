@@ -22,7 +22,7 @@ import java.util.*;
  * plugin.sha256=&lt;expected-sha256-of-jar&gt;
  * </pre>
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class PluginMetadata {
 

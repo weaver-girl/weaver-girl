@@ -38,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * </pre>
  *
  * @see AnnotationHandler
- * @since 1.1.0
+ * @since 1.0.0
  */
 public final class AnnotationHandlerRegistry {
 

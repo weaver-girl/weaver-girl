@@ -28,7 +28,7 @@ import java.lang.annotation.Target;
  *
  * @see CacheResult
  * @see CacheEvict
- * @since 1.9.0
+ * @since 1.0.0
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)

@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Registry for tracking plugin health status.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class PluginHealthRegistry {
 

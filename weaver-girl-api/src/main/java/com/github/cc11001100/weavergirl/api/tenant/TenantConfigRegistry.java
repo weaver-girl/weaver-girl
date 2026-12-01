@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Thread-safe registry that maps tenant IDs to their specific configuration. Plugins can query
  * this to apply per-tenant behavior.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public final class TenantConfigRegistry {
 

@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * the final say on whether the invocation is intercepted. A plugin registers its own strategy and
  * activates it; the agent's implementation withdraws it again when the plugin is unloaded.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public final class SamplingStrategyRegistry {
 

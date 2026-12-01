@@ -7,7 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Registry for managing data exporters.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class ExporterRegistry {
 

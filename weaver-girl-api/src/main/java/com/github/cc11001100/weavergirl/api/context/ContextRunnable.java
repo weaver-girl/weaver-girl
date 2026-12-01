@@ -56,7 +56,7 @@ public class ContextRunnable implements Runnable {
    *
    * @param delegate the Runnable to wrap; must not be null
    * @param snapshot the context snapshot to activate while running
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public ContextRunnable(Runnable delegate, ContextSnapshot snapshot) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");

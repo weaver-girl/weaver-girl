@@ -7,7 +7,7 @@ import java.util.Map;
 /**
  * Represents a link to another span, used for batch/async operations.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class SpanLink {
 

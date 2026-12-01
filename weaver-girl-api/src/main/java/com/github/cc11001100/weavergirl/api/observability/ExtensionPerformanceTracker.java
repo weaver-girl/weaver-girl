@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.LongAdder;
  * extension has been called, so a scrape stays empty on a process that has no extensions.
  *
  * @see ExtensionStats
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class ExtensionPerformanceTracker {
 

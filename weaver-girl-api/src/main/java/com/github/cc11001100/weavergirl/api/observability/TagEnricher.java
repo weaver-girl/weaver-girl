@@ -73,7 +73,7 @@ import java.util.Map;
  *   <li>Throwing from {@code enrichTags} is caught and the span is left unchanged.
  * </ul>
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public interface TagEnricher {
 
@@ -107,7 +107,7 @@ public interface TagEnricher {
    * deciding.
    *
    * @return the priority value, default 0
-   * @since 1.2.0
+   * @since 1.0.0
    */
   default int priority() {
     return 0;

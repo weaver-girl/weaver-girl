@@ -3,7 +3,7 @@ package com.github.cc11001100.weavergirl.api.plugin;
 /**
  * Metadata about a loaded plugin, including its state, registered interceptors, and performance metrics.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class PluginInfo {
 
@@ -31,7 +31,7 @@ public class PluginInfo {
    * @param errorCount total number of interceptor errors
    * @param avgDurationMs average callback duration in milliseconds
    * @param lastInvocationAt timestamp of last interceptor invocation
-   * @since 1.2.0
+   * @since 1.0.0
    */
   public PluginInfo(
       String name,

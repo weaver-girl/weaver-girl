@@ -6,7 +6,7 @@ package com.github.cc11001100.weavergirl.api.config;
  * <p>Uses the initialize-on-demand holder idiom for thread-safe lazy initialization. The core
  * module provides the actual implementation via {@link #setInstance(DynamicConfigManager)}.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public final class DynamicConfigManagerHolder {
 

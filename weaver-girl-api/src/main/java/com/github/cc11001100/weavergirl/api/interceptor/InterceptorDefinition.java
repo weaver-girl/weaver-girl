@@ -127,7 +127,7 @@ public class InterceptorDefinition {
    * @param interceptor the interceptor to invoke when the pointcut matches
    * @param priority execution priority; lower values = higher priority (executed first)
    * @param adviceMode which inlined advice class to use; see {@link AdviceMode}
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public InterceptorDefinition(
       String name,
@@ -147,7 +147,7 @@ public class InterceptorDefinition {
    * @param priority execution priority; lower values = higher priority (executed first)
    * @param adviceMode which inlined advice class to use; see {@link AdviceMode}
    * @param hasAround whether this interceptor implements around advice
-   * @since 1.6.0
+   * @since 1.0.0
    */
   public InterceptorDefinition(
       String name,
@@ -170,7 +170,7 @@ public class InterceptorDefinition {
    * @param hasAround whether this interceptor implements around advice
    * @param fieldMatcher the field matcher for FIELD advice mode, or null
    * @param catchExceptionTypeName the exception type name for CATCH advice mode, or null
-   * @since 1.7.0
+   * @since 1.0.0
    */
   public InterceptorDefinition(
       String name,
@@ -254,7 +254,7 @@ public class InterceptorDefinition {
    *
    * @param enabled true to track the call site
    * @return a definition with the requested tracking setting
-   * @since 1.0.1
+   * @since 1.0.0
    */
   public InterceptorDefinition withCallSiteTracking(boolean enabled) {
     this.callSiteTracking = enabled;
@@ -265,7 +265,7 @@ public class InterceptorDefinition {
    * Returns whether the advice should populate the call-site fields for this definition.
    *
    * @return true when call-site tracking was requested
-   * @since 1.0.1
+   * @since 1.0.0
    */
   public boolean isCallSiteTracking() {
     return callSiteTracking;
@@ -372,7 +372,7 @@ public class InterceptorDefinition {
    * this definition.
    *
    * @return the advice mode, never null
-   * @since 1.5.0
+   * @since 1.0.0
    */
   public AdviceMode getAdviceMode() {
     return adviceMode;

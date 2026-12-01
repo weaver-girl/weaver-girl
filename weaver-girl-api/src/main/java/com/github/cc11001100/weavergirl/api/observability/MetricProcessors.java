@@ -30,7 +30,7 @@ import java.util.logging.Logger;
  *
  * @see MetricProcessor
  * @see MetricPoint
- * @since 1.3.0
+ * @since 1.0.0
  */
 public final class MetricProcessors {
 

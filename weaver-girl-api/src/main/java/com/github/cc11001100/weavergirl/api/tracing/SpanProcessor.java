@@ -67,7 +67,7 @@ public interface SpanProcessor {
    * </ul>
    *
    * @return the priority value, default 0
-   * @since 1.2.0
+   * @since 1.0.0
    */
   default int priority() {
     return 0;

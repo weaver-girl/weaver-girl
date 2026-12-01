@@ -20,7 +20,7 @@ import java.util.Map;
  * @see ContextScope
  * @see ContextPropagatorRegistry
  * @see ContextPropagators
- * @since 1.6.0
+ * @since 1.0.0
  */
 public final class ContextSnapshot {
 

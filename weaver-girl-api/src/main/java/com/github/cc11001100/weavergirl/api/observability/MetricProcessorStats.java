@@ -6,7 +6,7 @@ package com.github.cc11001100.weavergirl.api.observability;
  * <p>A processor that drops every sample looks exactly like a source that stopped reporting unless
  * the drop count is observable, which is why the registry counts these.
  *
- * @since 1.3.0
+ * @since 1.0.0
  */
 public final class MetricProcessorStats {
 

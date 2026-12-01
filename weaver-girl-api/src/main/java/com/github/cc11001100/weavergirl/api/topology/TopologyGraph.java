@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Thread-safe. Services are deduplicated by name. Edges are aggregated by
  * source+target+protocol.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class TopologyGraph {
 

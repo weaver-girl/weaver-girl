@@ -24,7 +24,7 @@ import java.util.Map;
  * interceptors execute in priority order, the highest-priority interceptor that runs last determines
  * the final behavior.
  *
- * @since 1.8.0
+ * @since 1.0.0
  */
 public class CatchInvocation {
 

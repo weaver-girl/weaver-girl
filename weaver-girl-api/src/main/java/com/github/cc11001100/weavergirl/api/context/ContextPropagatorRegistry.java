@@ -32,7 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * @see ContextPropagator
  * @see ContextSnapshot
- * @since 1.7.0
+ * @since 1.0.0
  */
 public final class ContextPropagatorRegistry {
 

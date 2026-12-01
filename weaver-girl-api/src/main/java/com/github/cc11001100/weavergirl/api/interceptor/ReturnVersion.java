@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * }</pre>
  *
  * @see ReturnSnapshot
- * @since 1.7.0
+ * @since 1.0.0
  */
 public class ReturnVersion {
 

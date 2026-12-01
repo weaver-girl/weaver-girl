@@ -19,7 +19,7 @@ import java.util.*;
  * System.out.println("p99=" + snap.getPercentile(0.99));
  * </pre>
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public class TimeWindowAggregator {
 

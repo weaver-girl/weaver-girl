@@ -6,7 +6,7 @@ package com.github.cc11001100.weavergirl.api.event;
  * <p>A transformer that drops every event looks exactly like a plugin that stopped publishing
  * unless the drop count is observable, which is why the registry counts these.
  *
- * @since 1.3.0
+ * @since 1.0.0
  */
 public final class EventTransformerStats {
 

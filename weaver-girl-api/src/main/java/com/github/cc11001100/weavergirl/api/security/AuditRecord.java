@@ -7,7 +7,7 @@ import java.util.Map;
 /**
  * A security audit record for tracking sensitive operations.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class AuditRecord {
 

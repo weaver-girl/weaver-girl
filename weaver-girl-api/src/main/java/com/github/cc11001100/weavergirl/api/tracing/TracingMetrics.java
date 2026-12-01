@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.LongAdder;
  * {@link SpanProcessors#getStats()}, and per-extension timing in {@link
  * com.github.cc11001100.weavergirl.api.observability.ExtensionPerformanceTracker}.
  *
- * @since 1.3.0
+ * @since 1.0.0
  */
 public final class TracingMetrics {
 

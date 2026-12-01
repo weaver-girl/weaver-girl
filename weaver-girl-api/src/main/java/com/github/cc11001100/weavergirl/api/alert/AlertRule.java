@@ -11,7 +11,7 @@ package com.github.cc11001100.weavergirl.api.alert;
  *   <li>{@code circuit_open} — fires when circuit breaker opens
  * </ul>
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public class AlertRule {
 

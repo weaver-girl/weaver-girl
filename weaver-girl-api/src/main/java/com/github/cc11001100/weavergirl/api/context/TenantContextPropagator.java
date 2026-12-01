@@ -17,7 +17,7 @@ import com.github.cc11001100.weavergirl.api.tenant.TenantSnapshot;
  *
  * @see TenantContext
  * @see TenantSnapshot
- * @since 1.8.0
+ * @since 1.0.0
  */
 public class TenantContextPropagator implements ContextPropagator {
 

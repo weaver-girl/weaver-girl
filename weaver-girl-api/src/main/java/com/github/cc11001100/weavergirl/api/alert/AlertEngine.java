@@ -7,7 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Central alerting engine that evaluates rules and notifies channels.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class AlertEngine {
 

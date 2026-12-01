@@ -16,7 +16,7 @@ package com.github.cc11001100.weavergirl.api.observability;
  * so the processor is withdrawn when the plugin is unloaded; registering here directly is possible
  * but then the plugin must unregister it itself.
  *
- * @since 1.3.0
+ * @since 1.0.0
  */
 public interface MetricProcessor {
 

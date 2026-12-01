@@ -504,7 +504,7 @@ public abstract class AbstractPlugin implements WeaverPlugin {
      *
      * @param callback the around callback
      * @return this builder for chaining
-     * @since 1.6.0
+     * @since 1.0.0
      */
     public InterceptorDefinitionBuilder around(final AroundCallback callback) {
       this.aroundCallback = callback;
@@ -520,7 +520,7 @@ public abstract class AbstractPlugin implements WeaverPlugin {
      *
      * @param enabled true to capture the call site on every invocation of this hook
      * @return this builder for chaining
-     * @since 1.0.1
+     * @since 1.0.0
      */
     public InterceptorDefinitionBuilder trackCallSite(boolean enabled) {
       this.callSiteTracking = enabled;
@@ -906,7 +906,7 @@ public abstract class AbstractPlugin implements WeaverPlugin {
   /**
    * Functional interface for around-advice callbacks.
    *
-   * @since 1.6.0
+   * @since 1.0.0
    */
   @FunctionalInterface
   public interface AroundCallback {

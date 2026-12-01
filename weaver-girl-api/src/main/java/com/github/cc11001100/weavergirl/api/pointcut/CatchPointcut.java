@@ -25,7 +25,7 @@ import java.util.Objects;
  *     IOException.class);</pre>
  *
  * @see CatchInterceptor
- * @since 1.8.0
+ * @since 1.0.0
  */
 public class CatchPointcut {
 

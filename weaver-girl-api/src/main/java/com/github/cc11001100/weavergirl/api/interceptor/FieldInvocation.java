@@ -28,7 +28,7 @@ import java.util.Map;
  * FieldInvocation} is confined to one thread. Therefore, no synchronization is needed when
  * accessing or mutating a {@code FieldInvocation} within a field-interceptor callback.
  *
- * @since 1.7.0
+ * @since 1.0.0
  */
 public class FieldInvocation {
 

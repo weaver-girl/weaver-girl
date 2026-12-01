@@ -23,7 +23,7 @@ import java.lang.annotation.Target;
  * }
  * </pre>
  *
- * @since 1.5.0
+ * @since 1.0.0
  */
 @Target(ElementType.PARAMETER)
 @Retention(RetentionPolicy.RUNTIME)

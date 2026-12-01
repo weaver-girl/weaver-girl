@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.LongAdder;
  * These metrics are used by PluginManager to populate PluginInfo and by PrometheusExporter
  * to expose plugin-level performance metrics.
  *
- * @since 1.2.0
+ * @since 1.0.0
  */
 public final class PluginPerformanceTracker {
 

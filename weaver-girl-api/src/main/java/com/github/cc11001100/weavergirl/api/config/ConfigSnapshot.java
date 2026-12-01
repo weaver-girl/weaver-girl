@@ -10,7 +10,7 @@ import java.util.Map;
  * <p>Used for rollback support — the {@link DynamicConfigManager} stores snapshots that can be
  * restored to revert configuration changes.
  *
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class ConfigSnapshot {
 
