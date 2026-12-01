@@ -620,7 +620,15 @@ public class WeaverTransformer {
    *
    * @return the number of classes retransformed after the rebuild
    */
-  public int reinstallAndRetransform() {
+  /**
+   * Reinstall the transformer chain and retransform loaded classes. Synchronized: the method resets
+   * {@code resettable}, nulls it, installs a new chain and swaps the field back — a non-atomic
+   * sequence. A config reload and a dynamic refresh (or two reload hooks) can fire on different
+   * threads at once, and interleaving those steps would either double-install a chain or leave an
+   * installed transformer unreferenced and never reset. Reinstalling is not a hot path, so a monitor
+   * is the right cost.
+   */
+  public synchronized int reinstallAndRetransform() {
     if (instrumentation == null) {
       return 0;
     }
