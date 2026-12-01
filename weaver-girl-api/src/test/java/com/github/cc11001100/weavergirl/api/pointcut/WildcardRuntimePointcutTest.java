@@ -102,6 +102,22 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void executionParameterSignatureIsHonored() {
+    PointcutParser parser = PointcutParser.getInstance();
+    // (..) means any parameters: name-only match.
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut anyParams =
+        parser.parse("execution(* com.example.S.process(..))").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.EXACT_NAME,
+        anyParams.getMethodMatcher().getMatchType());
+    // A concrete parameter list narrows to that signature, not every overload of the name.
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut intOnly =
+        parser.parse("execution(* com.example.S.process(int))").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.SIGNATURE,
+        intOnly.getMethodMatcher().getMatchType());
+    assertEquals("process(int)", intOnly.getMethodMatcher().getPattern());
+  }
+
+  @Test
   void getAndSetMapToFieldMatchers() {
     PointcutParser parser = PointcutParser.getInstance();
     com.github.cc11001100.weavergirl.api.pointcut.Pointcut get =

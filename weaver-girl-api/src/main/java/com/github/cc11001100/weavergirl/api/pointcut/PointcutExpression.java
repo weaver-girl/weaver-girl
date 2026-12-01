@@ -1294,6 +1294,15 @@ public class PointcutExpression {
   }
 
   private MethodMatcher buildMethodMatcher() {
+    // execution(ret Class.method(params)): the parameter signature is part of the selector. ".."
+    // (or empty) means any parameters; a concrete list must narrow to that signature, or a
+    // process(int) expression would also weave a process(String) overload.
+    if (paramPattern != null && !paramPattern.trim().isEmpty() && !paramPattern.trim().equals("..")) {
+      String methodName = methodPattern == null ? "" : methodPattern;
+      if (!containsWildcard(methodName)) {
+        return MethodMatcher.bySignature(methodName, paramPattern.trim());
+      }
+    }
     return buildMethodMatcher(methodPattern);
   }
 

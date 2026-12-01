@@ -110,13 +110,14 @@ class PointcutParserTest {
 
   @Test
   void toPointcut_exactClassAndMethod() {
-    PointcutExpression expr = parser.parse("execution(void com.example.Service.process(String))");
+    PointcutExpression expr = parser.parse("execution(void com.example.Service.process(java.lang.String))");
     Pointcut pointcut = expr.toPointcut();
 
     assertEquals(ClassMatcher.MatchType.EXACT_NAME, pointcut.getClassMatcher().getMatchType());
     assertEquals("com.example.Service", pointcut.getClassMatcher().getPattern());
-    assertEquals(MethodMatcher.MatchType.EXACT_NAME, pointcut.getMethodMatcher().getMatchType());
-    assertEquals("process", pointcut.getMethodMatcher().getPattern());
+    // A concrete parameter list in execution(...) narrows to that signature, not every overload.
+    assertEquals(MethodMatcher.MatchType.SIGNATURE, pointcut.getMethodMatcher().getMatchType());
+    assertEquals("process(java.lang.String)", pointcut.getMethodMatcher().getPattern());
 
     assertTrue(pointcut.matches("com.example.Service", "process"));
     assertFalse(pointcut.matches("com.example.Other", "process"));
