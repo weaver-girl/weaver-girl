@@ -108,6 +108,7 @@
         <spotbugs.version>4.10.5.0</spotbugs.version>
         <checkstyle.version>3.6.0</checkstyle.version>
         <jacoco.coverage.minimum>0.80</jacoco.coverage.minimum>
+        <jacoco.branch.minimum>0.70</jacoco.branch.minimum>
     </properties>
 
     <dependencyManagement>
@@ -1166,6 +1167,10 @@
                             <goal>check</goal>
                         </goals>
                         <configuration>
+                            <!-- Both floors live here, not in the quality-gate profile: a plain
+                                 `mvn verify` must enforce the same rule as CI, otherwise a
+                                 branch-poor change passes locally and only fails in the gate.
+                                 Modules exempt from the ratio check set <jacoco.skip>true</jacoco.skip>. -->
                             <rules>
                                 <rule>
                                     <element>BUNDLE</element>
@@ -1174,6 +1179,11 @@
                                             <counter>INSTRUCTION</counter>
                                             <value>COVEREDRATIO</value>
                                             <minimum>${jacoco.coverage.minimum}</minimum>
+                                        </limit>
+                                        <limit>
+                                            <counter>BRANCH</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>${jacoco.branch.minimum}</minimum>
                                         </limit>
                                     </limits>
                                 </rule>
@@ -1270,47 +1280,14 @@
         </plugins>
     </build>
 
-    <!-- P30.5: Quality profile for CI -->
+    <!-- P30.5: Quality profile for CI. The jacoco/spotbugs/checkstyle/japicmp rules are bound in
+         the default <build>, so they run on a plain `verify` too; this profile exists so CI and
+         the release scripts can name the gate explicitly and so a future profile-only rule can be
+         added in one place. It intentionally carries no duplicate execution (that drifted before:
+         the branch floor lived only here and a plain `mvn verify` skipped it). -->
     <profiles>
         <profile>
             <id>quality-gate</id>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.jacoco</groupId>
-                        <artifactId>jacoco-maven-plugin</artifactId>
-                        <version>${jacoco.version}</version>
-                        <executions>
-                            <execution>
-                                <id>check</id>
-                                <phase>verify</phase>
-                                <goals>
-                                    <goal>check</goal>
-                                </goals>
-                                <configuration>
-                                    <rules>
-                                        <rule>
-                                            <element>BUNDLE</element>
-                                            <limits>
-                                                <limit>
-                                                    <counter>INSTRUCTION</counter>
-                                                    <value>COVEREDRATIO</value>
-                                                    <minimum>0.80</minimum>
-                                                </limit>
-                                                <limit>
-                                                    <counter>BRANCH</counter>
-                                                    <value>COVEREDRATIO</value>
-                                                    <minimum>0.70</minimum>
-                                                </limit>
-                                            </limits>
-                                        </rule>
-                                    </rules>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                </plugins>
-            </build>
         </profile>
 
         <!-- The JMH runner lives in weaver-girl-core's pom (profile `bench`): it must run in
