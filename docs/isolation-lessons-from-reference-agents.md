@@ -91,3 +91,19 @@ candidate plugin, not core.
 
 - `weaver-girl-core/.../plugin/PluginClassLoader.java`, `weaver-girl-agent/.../AgentClassLoader.java`
 - `docs/classloader-architecture.md` (the four scopes and the bridge invariant)
+
+### 4. Re-entrancy: a hook intercepting its own nested calls
+
+A hook base must stop an interceptor callback from triggering the same weave again. An interceptor
+that logs by calling into a Map the JDBC plugin weaves, or a constructor hook that touches a woven
+field, would otherwise re-enter and recurse to `StackOverflowError`. SkyWalking and OpenTelemetry
+both keep the interceptor callbacks on a bootstrap side that the advice never re-enters; ours relied
+only on `proceedDepth`, which bounds one invocation's `@Around` recursion, not the "callback calls
+another intercepted method" case.
+
+**Fixed**: `InterceptorHolder` holds a ThreadLocal in-callback flag. Every advice's enter path
+(method, constructor, static-init, field, catch) returns the no-op marker when it is set, and every
+interceptor callback runs inside enter/exitCallback. The check is one ThreadLocal read on the
+common not-in-a-callback path. `InterceptAdviceTest` pins that a nested call inside a callback is
+not intercepted and the same call outside it is.
+
