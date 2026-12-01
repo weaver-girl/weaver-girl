@@ -296,20 +296,9 @@ public class WeaverTransformer {
 
     // Group definitions that select the same classes and weave with the same advice. The advice
     // dispatches to every matching interceptor itself, so weaving it once per method is enough and
-    // weaving it again runs the method body and every callback once per copy. Definitions differ in
-    // which methods they select, so the copies collapse into one visit whose matcher is the union.
-    //
-    // The group key includes the advice class, not just the advice mode: a constructor pointcut and
-    // a method pointcut can share a class matcher and mode, yet they need different advice classes
-    // (ByteBuddy cannot bind both @Advice.Origin Method and Constructor in one class).
-    java.util.Map<String, java.util.List<InterceptorDefinition>> weaveGroups =
-        new java.util.LinkedHashMap<>();
-    for (InterceptorDefinition definition : registry.getAllDefinitions()) {
-      ClassMatcher classMatcher = definition.getPointcut().getClassMatcher();
-      String groupKey = classMatcher.getMatchType() + ":" + classMatcher.getPattern()
-          + ":" + selectAdviceClass(definition).getName();
-      weaveGroups.computeIfAbsent(groupKey, k -> new java.util.ArrayList<>()).add(definition);
-    }
+    // weaving it again runs the method body and every callback once per copy. Grouping here instead
+    // of per-class keeps the per-class transform cost flat when thousands of groups exist.
+    java.util.Map<String, java.util.List<InterceptorDefinition>> weaveGroups = buildWeaveGroups();
 
     // Advice.to() parses and validates the advice class. Doing that once per advice class instead of
     // once per woven class keeps the per-class transform cost flat when thousands of groups exist.
@@ -805,6 +794,32 @@ public class WeaverTransformer {
       }
     }
     return false;
+  }
+
+  /**
+   * Group the registry's definitions so one visit weaves many: definitions that share a class matcher
+   * and advice class collapse into a single transformer whose method matcher is their union.
+   *
+   * <p>The key includes the advice class, not just the advice mode: a constructor pointcut and a
+   * method pointcut can share a class matcher and mode, yet need different advice classes (ByteBuddy
+   * cannot bind both {@code @Advice.Origin Method} and {@code Constructor} in one class).
+   *
+   * @return the grouped definitions, keyed by {@code matchType:pattern:adviceClass}
+   */
+  private java.util.Map<String, java.util.List<InterceptorDefinition>> buildWeaveGroups() {
+    java.util.Map<String, java.util.List<InterceptorDefinition>> weaveGroups =
+        new java.util.LinkedHashMap<>();
+    for (InterceptorDefinition definition : registry.getAllDefinitions()) {
+      ClassMatcher classMatcher = definition.getPointcut().getClassMatcher();
+      String groupKey =
+          classMatcher.getMatchType()
+              + ":"
+              + classMatcher.getPattern()
+              + ":"
+              + selectAdviceClass(definition).getName();
+      weaveGroups.computeIfAbsent(groupKey, k -> new java.util.ArrayList<>()).add(definition);
+    }
+    return weaveGroups;
   }
 
   /**
