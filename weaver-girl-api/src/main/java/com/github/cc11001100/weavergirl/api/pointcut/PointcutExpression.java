@@ -29,7 +29,9 @@ public class PointcutExpression {
     /** {@code this(typePattern)} — matches the runtime type of the proxy (the invoked object here). */
     THIS,
     /** {@code cflowbelow(expr)} — matches only within a matching caller (never the join point itself). */
-    CFLOW_BELOW
+    CFLOW_BELOW,
+    /** {@code withincode(class.method)} — matches join points executed inside that method. */
+    WITHIN_CODE
   }
 
   /**
@@ -591,6 +593,38 @@ public class PointcutExpression {
         null);
   }
 
+  /**
+   * {@code withincode(class.method)} — matches a join point executed inside the given method (that
+   * method is on the current call stack, including the join point's own frame).
+   *
+   * @param inner an expression matching the enclosing method, e.g. {@code execution(* Class.method(..))}
+   * @return the expression
+   */
+  public static PointcutExpression withincode(PointcutExpression expression) {
+    return new PointcutExpression(
+        Type.WITHIN_CODE,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        expression,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        expression,
+        null);
+  }
+
   public static PointcutExpression ifCondition(String condition) {
     return new PointcutExpression(
         Type.IF,
@@ -748,6 +782,8 @@ public class PointcutExpression {
       case CFLOW:
       case CFLOW_BELOW:
         return evaluateCflow(className, methodName);
+      case WITHIN_CODE:
+        return evaluateWithinCode(className, methodName);
       case IF:
         return evaluateIf(arguments, returnValue, throwable);
       case ARGS:
@@ -864,6 +900,18 @@ public class PointcutExpression {
       return false;
     }
     return ctx.matchesExcludingTop(inner, className, methodName);
+  }
+
+  private boolean evaluateWithinCode(String className, String methodName) {
+    PointcutExpression inner = cflowExpression;
+    if (inner == null) {
+      return true;
+    }
+    CflowContext ctx = CflowContext.current();
+    if (ctx == null) {
+      return false;
+    }
+    return ctx.matches(inner, className, methodName);
   }
 
   private boolean evaluateIf(Object[] arguments, Object returnValue, Throwable throwable) {
@@ -1079,7 +1127,8 @@ public class PointcutExpression {
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
       case CFLOW:
       case CFLOW_BELOW:
-        // cflow/cflowbelow are runtime conditions, not static class/method matchers.
+      case WITHIN_CODE:
+        // cflow/cflowbelow/withincode are runtime conditions, not static class/method matchers.
         // Return an always-matching pointcut and let the runtime evaluator decide.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case IF:
@@ -1138,6 +1187,7 @@ public class PointcutExpression {
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
       case CFLOW:
       case CFLOW_BELOW:
+      case WITHIN_CODE:
       case IF:
       case ARGS:
       case TARGET:

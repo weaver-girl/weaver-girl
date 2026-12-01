@@ -78,6 +78,19 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void withincodeParsesAndMatchesTheEnclosingFrame() {
+    PointcutParser parser = PointcutParser.getInstance();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut p =
+        parser.parse("withincode(com.example.Caller.call)").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.MatchType.ANY,
+        p.getClassMatcher().getMatchType());
+    // No cflow context on this thread: no enclosing frame, so it does not match.
+    assertFalse(p.matchRuntime("com.example.Target", "call", null, new Object[0], null, null));
+    assertThrows(IllegalArgumentException.class,
+        () -> parser.parse("withincode()"));
+  }
+
+  @Test
   void parsingRejectsEmptyPatterns() {
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("args()"));
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("target()"));

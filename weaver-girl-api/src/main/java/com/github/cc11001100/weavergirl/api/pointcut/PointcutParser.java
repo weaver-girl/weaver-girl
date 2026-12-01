@@ -202,6 +202,17 @@ public class PointcutParser {
       String content = expr.substring("handler(".length(), expr.length() - 1).trim();
       return PointcutExpression.handler(content);
     }
+    if (expr.startsWith("withincode(") && expr.endsWith(")")) {
+      String content = expr.substring("withincode(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException(
+            "Invalid withincode expression — expected class.method: " + expr);
+      }
+      // withincode(Class.method) names the enclosing method; wrap it as an execution expression
+      // so the same matcher logic applies.
+      PointcutExpression inner = parseInternal("execution(* " + content + "(..))");
+      return PointcutExpression.withincode(inner);
+    }
     if (expr.startsWith("cflowbelow(") && expr.endsWith(")")) {
       String content = expr.substring("cflowbelow(".length(), expr.length() - 1).trim();
       PointcutExpression inner = parseInternal(content);
