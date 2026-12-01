@@ -8,6 +8,7 @@ import static net.bytebuddy.matcher.ElementMatchers.isBridge;
 import static net.bytebuddy.matcher.ElementMatchers.isConstructor;
 import static net.bytebuddy.matcher.ElementMatchers.isInterface;
 import static net.bytebuddy.matcher.ElementMatchers.isMethod;
+import static net.bytebuddy.matcher.ElementMatchers.returns;
 import static net.bytebuddy.matcher.ElementMatchers.isNative;
 import static net.bytebuddy.matcher.ElementMatchers.isSynthetic;
 import static net.bytebuddy.matcher.ElementMatchers.isTypeInitializer;
@@ -416,7 +417,8 @@ public class WeaverTransformer {
         for (InterceptorDefinition member : group) {
           net.bytebuddy.matcher.ElementMatcher.Junction<
                   net.bytebuddy.description.method.MethodDescription>
-              memberMatcher = buildMethodMatcher(member.getPointcut().getMethodMatcher());
+              memberMatcher = withReturnTypeConstraint(
+                  buildMethodMatcher(member.getPointcut().getMethodMatcher()), member);
           woven = woven == null ? memberMatcher : woven.or(memberMatcher);
         }
         final net.bytebuddy.matcher.ElementMatcher.Junction<
@@ -921,6 +923,35 @@ public class WeaverTransformer {
         log.warn("Unsupported class match type: {}", classMatcher.getMatchType());
         return null;
     }
+  }
+
+  /**
+   * Adds the declared return-type constraint of an {@code execution(retType ...)} expression.
+   *
+   * <p>The method matcher built from the execution expression selects by class, method name and
+   * parameter signature only; AspectJ also filters on the declared return type. The return type is
+   * carried on the expression ({@code execution(String Foo.bar(..))} must not weave a {@code
+   * Foo.bar()} that returns {@code int}); this narrows the ByteBuddy matcher to match it. A {@code
+   * *} (or blank) return type and any non-execution expression add nothing.
+   */
+  private static net.bytebuddy.matcher.ElementMatcher.Junction<
+          net.bytebuddy.description.method.MethodDescription>
+      withReturnTypeConstraint(
+          net.bytebuddy.matcher.ElementMatcher.Junction<
+                  net.bytebuddy.description.method.MethodDescription> matcher,
+          com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition definition) {
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut pointcut = definition.getPointcut();
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression expression = pointcut.getExpression();
+    if (expression == null
+        || expression.getType()
+            != com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.EXECUTION) {
+      return matcher;
+    }
+    String returnType = expression.getReturnType();
+    if (returnType == null || returnType.isEmpty() || returnType.equals("*")) {
+      return matcher;
+    }
+    return matcher.and(returns(named(returnType)));
   }
 
   private net.bytebuddy.matcher.ElementMatcher.Junction<

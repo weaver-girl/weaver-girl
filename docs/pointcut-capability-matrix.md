@@ -12,7 +12,7 @@ were missing before this review.
 
 | Pointcut | Meaning | Status |
 |---|---|---|
-| `execution(ret Class.method(params))` | method body | supported |
+| `execution(ret Class.method(params))` | method body; `ret` is matched (`*` = any return type) | supported (`ret` filter added 2026-12-01) |
 | `call(ret Class.method(params))` | call site — alias of execution here (no call-site weaving) | supported (documented alias) |
 | `within(pkg..)` | class in a package subtree | supported (`..` and `*`) |
 
@@ -45,11 +45,10 @@ were missing before this review.
   behaviour use `withincode(...)`, which includes the enclosing frame.
 - **`get(...)`/`set(...)`** are expressed through the annotation/`FieldPointcut` API rather than the
   expression string. `execution`/`withincode`/`args`/`target`/`this` cover the method vocabulary.
-- **Return type in `execution(...)`** is retained for display fidelity and matching is by class/method
-  name and parameter signature only, not the declared return type. `execution(* X.m(..))` and
-  `execution(String X.m(..))` select the same join point here; AspectJ would filter by return type.
-  A hook that needs it reads the return value via {@code MethodInvocation.getReturnValue()} or
-  {@code getReturnType()} inside the advice.
+- **Return type in `execution(...)`** now participates in matching: `execution(String X.m(..))` narrows
+  the woven methods to those returning `String` (the transformer adds `returns(...)` from the
+  expression), while `execution(* X.m(..))` matches any return type. `ReturnTypeWeavingTest` proves a
+  same-named `int` method is not woven.
 - **`bean(...)`** (AspectJ's Spring-specific bean pointcut) is not applicable — there is no bean
   container here; use `@within`/`within` for Spring beans.
 
