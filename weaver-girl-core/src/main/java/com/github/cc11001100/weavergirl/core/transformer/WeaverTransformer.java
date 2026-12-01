@@ -231,21 +231,8 @@ public class WeaverTransformer {
     }
 
     // If onlyInterceptPackages is specified, only match classes in those packages
-    List<String> allowedPackages =
-        weaverConfig != null ? weaverConfig.getOnlyInterceptPackages() : null;
-    net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> packageAllowMatcher = null;
-    if (allowedPackages != null && !allowedPackages.isEmpty()) {
-      for (String pkg : allowedPackages) {
-        String prefix = pkg.endsWith(".") ? pkg : pkg + ".";
-        net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> pkgMatcher =
-            nameStartsWith(prefix);
-        packageAllowMatcher =
-            (packageAllowMatcher == null) ? pkgMatcher : packageAllowMatcher.or(pkgMatcher);
-      }
-      if (packageAllowMatcher != null) {
-        log.info("Instrumentation scope limited to packages: {}", allowedPackages);
-      }
-    }
+    net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> packageAllowMatcher =
+        buildPackageAllowMatcher();
 
     TypeExistenceChecker checker = new TypeExistenceChecker(instrumentation);
 
@@ -653,6 +640,31 @@ public class WeaverTransformer {
       }
     }
     return false;
+  }
+
+  /**
+   * A matcher that accepts only the configured {@code onlyInterceptPackages}, or {@code null} when
+   * no allowlist is set (meaning "all packages"). Split out of {@code install()}.
+   */
+  private net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription>
+      buildPackageAllowMatcher() {
+    List<String> allowedPackages =
+        weaverConfig != null ? weaverConfig.getOnlyInterceptPackages() : null;
+    if (allowedPackages == null || allowedPackages.isEmpty()) {
+      return null;
+    }
+    net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> packageAllowMatcher = null;
+    for (String pkg : allowedPackages) {
+      String prefix = pkg.endsWith(".") ? pkg : pkg + ".";
+      net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> pkgMatcher =
+          nameStartsWith(prefix);
+      packageAllowMatcher =
+          (packageAllowMatcher == null) ? pkgMatcher : packageAllowMatcher.or(pkgMatcher);
+    }
+    if (packageAllowMatcher != null) {
+      log.info("Instrumentation scope limited to packages: {}", allowedPackages);
+    }
+    return packageAllowMatcher;
   }
 
   /**
