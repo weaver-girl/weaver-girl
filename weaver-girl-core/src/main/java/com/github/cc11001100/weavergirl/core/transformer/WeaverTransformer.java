@@ -212,52 +212,7 @@ public class WeaverTransformer {
                 new AgentBuilder.InjectionStrategy.UsingInstrumentation(
                     instrumentation, new java.io.File(System.getProperty("java.io.tmpdir"))))
             .with(
-                new AgentBuilder.Listener.Adapter() {
-                  @Override
-                  public void onTransformation(
-                      TypeDescription typeDescription,
-                      ClassLoader classLoader,
-                      JavaModule module,
-                      boolean loaded,
-                      DynamicType dynamicType) {
-                    AgentStatus.getInstance().incrementTransformationCount();
-                    AgentStatus.getInstance().addTransformedClass(typeDescription.getName());
-                    wovenClasses.add(typeDescription.getName());
-                    log.info("Transformed class: {}", typeDescription.getName());
-                    if (isDebugMode()) {
-                      List<String> matchedNames =
-                          registry.getInterceptorsForClass(typeDescription.getName()).stream()
-                              .map(InterceptorDefinition::getName)
-                              .collect(Collectors.toList());
-                      log.debug(
-                          "  Interceptors matching {}: {}",
-                          typeDescription.getName(),
-                          matchedNames);
-                    }
-                  }
-
-                  @Override
-                  public void onIgnored(
-                      TypeDescription typeDescription,
-                      ClassLoader classLoader,
-                      JavaModule module,
-                      boolean loaded) {
-                    if (isDebugMode()) {
-                      log.debug(
-                          "Ignored class (no matching interceptor): {}", typeDescription.getName());
-                    }
-                  }
-
-                  @Override
-                  public void onError(
-                      String typeName,
-                      ClassLoader classLoader,
-                      JavaModule module,
-                      boolean loaded,
-                      Throwable throwable) {
-                    noteTransformFailure(typeName, throwable);
-                  }
-                });
+                buildListener());
 
     // The transformer must be retransform-capable so agentmain can revisit classes loaded
     // before attach. The eager scan of every loaded class stays opt-in; otherwise discovery
@@ -794,6 +749,56 @@ public class WeaverTransformer {
       }
     }
     return false;
+  }
+
+  /**
+   * The AgentBuilder listener that records each transformed class (status counters, the woven-class
+   * set, a log line), and logs ignored classes and transform errors. Split out of {@code install()}.
+   */
+  private AgentBuilder.Listener.Adapter buildListener() {
+    return new AgentBuilder.Listener.Adapter() {
+      @Override
+      public void onTransformation(
+          TypeDescription typeDescription,
+          ClassLoader classLoader,
+          JavaModule module,
+          boolean loaded,
+          DynamicType dynamicType) {
+        AgentStatus.getInstance().incrementTransformationCount();
+        AgentStatus.getInstance().addTransformedClass(typeDescription.getName());
+        wovenClasses.add(typeDescription.getName());
+        log.info("Transformed class: {}", typeDescription.getName());
+        if (isDebugMode()) {
+          List<String> matchedNames =
+              registry.getInterceptorsForClass(typeDescription.getName()).stream()
+                  .map(InterceptorDefinition::getName)
+                  .collect(Collectors.toList());
+          log.debug(
+              "  Interceptors matching {}: {}", typeDescription.getName(), matchedNames);
+        }
+      }
+
+      @Override
+      public void onIgnored(
+          TypeDescription typeDescription,
+          ClassLoader classLoader,
+          JavaModule module,
+          boolean loaded) {
+        if (isDebugMode()) {
+          log.debug("Ignored class (no matching interceptor): {}", typeDescription.getName());
+        }
+      }
+
+      @Override
+      public void onError(
+          String typeName,
+          ClassLoader classLoader,
+          JavaModule module,
+          boolean loaded,
+          Throwable throwable) {
+        noteTransformFailure(typeName, throwable);
+      }
+    };
   }
 
   /**

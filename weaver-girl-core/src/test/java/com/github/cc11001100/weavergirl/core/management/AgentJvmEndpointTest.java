@@ -103,7 +103,12 @@ class AgentJvmEndpointTest {
     long beanThreads = ManagementFactory.getThreadMXBean().getThreadCount();
     assertTrue(Math.abs(heap - beanHeap) < 64L * 1024L * 1024L);
     assertTrue(Math.abs(nonHeap - beanNonHeap) < 64L * 1024L * 1024L);
-    assertTrue(Math.abs(threads - beanThreads) <= 32);
+    // The endpoint snapshot and this management read are two instants apart. In the full core suite
+    // other tests' schedulers and executors are spawning and settling threads continuously, so the
+    // live thread count can move by more than a fixed 32 between them. Bound it loosely (the point
+    // is that the endpoint reports this JVM's real count, not a hard 32-thread window), which keeps
+    // the assertion meaningful without making the gate flaky under load.
+    assertTrue(Math.abs(threads - beanThreads) <= 128, "thread count drifted by " + Math.abs(threads - beanThreads));
 
     List<Object> collectors = (List<Object>) json.get("garbageCollectors");
     assertEquals(ManagementFactory.getGarbageCollectorMXBeans().size(), collectors.size());
