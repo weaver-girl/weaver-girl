@@ -59,6 +59,44 @@ class InterceptAdviceTest {
   }
 
   @Test
+  void onMethodEnter_insideAnInterceptorCallback_returnsNothingToAvoidRecursion() throws Exception {
+    // An interceptor whose callback calls another intercepted method would recurse forever without
+    // a re-entrancy guard. The advice checks InterceptorHolder.isInCallback() first and returns
+    // NOTHING, so the nested call runs unobstructed.
+    java.util.concurrent.atomic.AtomicInteger invocations =
+        new java.util.concurrent.atomic.AtomicInteger();
+    registry.register(
+        new InterceptorDefinition(
+            "reentry-probe",
+            new Pointcut(
+                ClassMatcher.byName(SampleClass.class.getName()), MethodMatcher.byName("greet")),
+            new Interceptor() {
+              @Override
+              public void before(MethodInvocation invocation) {
+                invocations.incrementAndGet();
+              }
+            }));
+
+    Method method = SampleClass.class.getMethod("greet");
+    InterceptorHolder.enterCallback();
+    try {
+      Object result =
+          InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+      assertSame(InterceptAdvice.NOTHING, result,
+          "a call made from inside an interceptor callback must not be intercepted again");
+      assertEquals(0, invocations.get(), "the interceptor must not run for a callback's nested call");
+    } finally {
+      InterceptorHolder.exitCallback();
+    }
+
+    // Outside the callback the same call is intercepted normally.
+    Object outside =
+        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+    assertNotSame(InterceptAdvice.NOTHING, outside, "the guard must clear when the callback ends");
+    assertEquals(1, invocations.get());
+  }
+
+  @Test
   void onMethodEnter_twoCallbackAround_doesNotSkipTheTargetMethod() throws Exception {
     // Plugins register timing as around(before, after). That form used to leave proceed()
     // uncalled, so ByteBuddy skipOn dropped the original body (Jetty handle → 404,

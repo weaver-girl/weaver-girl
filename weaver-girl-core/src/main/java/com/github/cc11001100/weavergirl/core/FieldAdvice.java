@@ -70,6 +70,10 @@ public class FieldAdvice {
       if (!InterceptorHolder.isInterceptionEnabled()) {
         return null;
       }
+      // Re-entrancy guard: a callback touching another woven field must not re-enter.
+      if (InterceptorHolder.isInCallback()) {
+        return null;
+      }
       Field field = resolveFieldForAccessor(targetClass, methodName);
       if (field == null) {
         // Not an accessor of a woven field; nothing to intercept at this join point.
@@ -354,6 +358,14 @@ public class FieldAdvice {
       }
 
       if (invocation == null) {
+        return;
+      }
+      // Re-entrancy guard: this exit runs inside an interceptor callback; do not dispatch again.
+      if (InterceptorHolder.isInCallback()) {
+        try {
+          FieldInvocationPool.release(invocation);
+        } catch (Throwable ignored) {
+        }
         return;
       }
 

@@ -99,6 +99,12 @@ public class InterceptAdvice {
       if (!InterceptorHolder.isInterceptionEnabled()) {
         return NOTHING;
       }
+      // Re-entrancy guard: a hook calling another intercepted method on this thread must not be
+      // intercepted again, or a hook that touches a woven type recurses until StackOverflowError.
+      // Checked before dispatch so the nested call pays one ThreadLocal read and nothing else.
+      if (InterceptorHolder.isInCallback()) {
+        return NOTHING;
+      }
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
       if (registry == null) {
         return NOTHING;
@@ -170,11 +176,14 @@ public class InterceptAdvice {
             // Invoke @Before / non-around callbacks before any @Around advice.
             long hookStart = HookTelemetry.startNanos();
             try {
+              InterceptorHolder.enterCallback();
               def.getInterceptor().before(invocation);
               HookTelemetry.record(def.getName(), true, hookStart);
             } catch (Throwable e) {
               InterceptorHolder.logInterceptorError(def.getName(), "before", e);
               HookTelemetry.record(def.getName(), false, hookStart);
+            } finally {
+              InterceptorHolder.exitCallback();
             }
           }
         }
@@ -203,7 +212,12 @@ public class InterceptAdvice {
           // Mark invocation as proceedable before invoking around advice
           invocation.setProceedable(true);
           int depthBefore = invocation.getProceedDepth();
-          def.getInterceptor().around(invocation);
+          InterceptorHolder.enterCallback();
+          try {
+            def.getInterceptor().around(invocation);
+          } finally {
+            InterceptorHolder.exitCallback();
+          }
           if (invocation.getProceedDepth() == depthBefore) {
             proceedAllowed = false;
             invocation.setSkipMethod(true);
@@ -343,6 +357,7 @@ public class InterceptAdvice {
             continue; // circuit breaker is open
           }
           long hookStart = HookTelemetry.startNanos();
+          InterceptorHolder.enterCallback();
           try {
             Interceptor interceptor = def.getInterceptor();
             if (throwable != null) {
@@ -380,6 +395,8 @@ public class InterceptAdvice {
             InterceptorHolder.logInterceptorError(
                 def.getName(), throwable != null ? "onException" : "after", e);
             HookTelemetry.record(def.getName(), false, hookStart);
+          } finally {
+            InterceptorHolder.exitCallback();
           }
         }
       }

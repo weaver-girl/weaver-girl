@@ -46,6 +46,10 @@ public class ConstructorAdvice {
       if (!InterceptorHolder.isInterceptionEnabled()) {
         return null;
       }
+      // Re-entrancy guard: a callback that constructs another woven type must not re-enter.
+      if (InterceptorHolder.isInCallback()) {
+        return null;
+      }
       InterceptorHolder.incrementInterceptorInvocationCount();
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
       if (registry == null) {
@@ -181,6 +185,7 @@ public class ConstructorAdvice {
             continue; // circuit breaker is open
           }
           long hookStart = HookTelemetry.startNanos();
+          InterceptorHolder.enterCallback();
           try {
             Interceptor interceptor = def.getInterceptor();
             interceptor.after(context);
@@ -188,6 +193,8 @@ public class ConstructorAdvice {
           } catch (Throwable e) {
             InterceptorHolder.logInterceptorError(def.getName(), "after", e);
             HookTelemetry.record(def.getName(), false, hookStart);
+          } finally {
+            InterceptorHolder.exitCallback();
           }
         }
       }

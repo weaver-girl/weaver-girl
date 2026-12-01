@@ -512,6 +512,35 @@ public class InterceptorHolder {
    * @return true if global interception is enabled. Consulted by {@code InterceptAdvice} on every
    *     enter/exit as a single volatile read.
    */
+  /**
+   * Re-entrancy guard: true while an interceptor callback (before/around/after/onException) is
+   * running on this thread. A hook that calls another intercepted method (for example an interceptor
+   * that logs by calling into a Map the JDBC plugin also weaves) would otherwise recurse until the
+   * stack overflows. The inlined advice reads this at the top of the enter and, when set, skips
+   * interception entirely so the nested call runs unobstructed.
+   *
+   * <p>A plain ThreadLocal&lt;Boolean&gt; rather than a depth counter: the common case is "not in a
+   * callback" and a single get on a ThreadLocal that was never set returns null cheaply. Nested
+   * callbacks (a callback that itself triggers another callback in the same thread) are covered
+   * because the value stays true for the whole outermost call.
+   */
+  private static final ThreadLocal<Boolean> IN_CALLBACK = new ThreadLocal<>();
+
+  /** True when this thread is inside an interceptor callback; the advice must not re-enter. */
+  public static boolean isInCallback() {
+    return Boolean.TRUE.equals(IN_CALLBACK.get());
+  }
+
+  /** Mark that this thread is entering an interceptor callback (call {@link #exitCallback} after). */
+  public static void enterCallback() {
+    IN_CALLBACK.set(Boolean.TRUE);
+  }
+
+  /** Mark that the interceptor callback on this thread has finished. */
+  public static void exitCallback() {
+    IN_CALLBACK.remove();
+  }
+
   public static boolean isInterceptionEnabled() {
     return GlobalInterceptionSwitch.isEnabled();
   }
