@@ -60,6 +60,24 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void cflowbelowParsesAndMatchesLikeCflow() {
+    PointcutParser parser = PointcutParser.getInstance();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut viaBelow =
+        parser.parse("cflowbelow(execution(* com.example.Caller.call(..)))").toPointcut();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut viaCflow =
+        parser.parse("cflow(execution(* com.example.Caller.call(..)))").toPointcut();
+    // Both are runtime conditions on an always-matching static matcher.
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.MatchType.ANY,
+        viaBelow.getClassMatcher().getMatchType());
+    // With no cflow context on the thread, neither matches a real caller, so both report false.
+    assertFalse(viaBelow.matchRuntime("com.example.Target", "call", null, new Object[0], null, null));
+    assertEquals(
+        viaCflow.matchRuntime("com.example.Target", "call", null, new Object[0], null, null),
+        viaBelow.matchRuntime("com.example.Target", "call", null, new Object[0], null, null),
+        "cflow and cflowbelow evaluate the same caller check");
+  }
+
+  @Test
   void parsingRejectsEmptyPatterns() {
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("args()"));
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("target()"));

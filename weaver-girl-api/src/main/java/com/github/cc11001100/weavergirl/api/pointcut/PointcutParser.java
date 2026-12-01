@@ -202,6 +202,11 @@ public class PointcutParser {
       String content = expr.substring("handler(".length(), expr.length() - 1).trim();
       return PointcutExpression.handler(content);
     }
+    if (expr.startsWith("cflowbelow(") && expr.endsWith(")")) {
+      String content = expr.substring("cflowbelow(".length(), expr.length() - 1).trim();
+      PointcutExpression inner = parseInternal(content);
+      return PointcutExpression.cflowBelow(inner);
+    }
     if (expr.startsWith("cflow(") && expr.endsWith(")")) {
       String content = expr.substring("cflow(".length(), expr.length() - 1).trim();
       PointcutExpression inner = parseInternal(content);

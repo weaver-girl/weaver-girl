@@ -27,7 +27,9 @@ public class PointcutExpression {
     /** {@code target(typePattern)} — matches the runtime type of the invoked object. */
     TARGET,
     /** {@code this(typePattern)} — matches the runtime type of the proxy (the invoked object here). */
-    THIS
+    THIS,
+    /** {@code cflowbelow(expr)} — matches only within a matching caller (never the join point itself). */
+    CFLOW_BELOW
   }
 
   /**
@@ -555,6 +557,40 @@ public class PointcutExpression {
         null);
   }
 
+  /**
+   * {@code cflowbelow(expr)} — matches join points executed within the control flow of a matching
+   * caller, excluding the matching join point itself. This is AspectJ's strict form; the framework's
+   * cflow() evaluates the same caller check (also excluding the join point itself), so both parse and
+   * behave alike here rather than differing.
+   *
+   * @param inner the control-flow pointcut
+   * @return the expression
+   */
+  public static PointcutExpression cflowBelow(PointcutExpression expression) {
+    return new PointcutExpression(
+        Type.CFLOW_BELOW,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        expression,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        expression,
+        null);
+  }
+
   public static PointcutExpression ifCondition(String condition) {
     return new PointcutExpression(
         Type.IF,
@@ -710,6 +746,7 @@ public class PointcutExpression {
       Object target) {
     switch (type) {
       case CFLOW:
+      case CFLOW_BELOW:
         return evaluateCflow(className, methodName);
       case IF:
         return evaluateIf(arguments, returnValue, throwable);
@@ -1041,7 +1078,8 @@ public class PointcutExpression {
         // not consulted.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
       case CFLOW:
-        // cflow is a runtime condition, not a static class/method matcher.
+      case CFLOW_BELOW:
+        // cflow/cflowbelow are runtime conditions, not static class/method matchers.
         // Return an always-matching pointcut and let the runtime evaluator decide.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case IF:
@@ -1099,6 +1137,7 @@ public class PointcutExpression {
         // not consulted.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
       case CFLOW:
+      case CFLOW_BELOW:
       case IF:
       case ARGS:
       case TARGET:
