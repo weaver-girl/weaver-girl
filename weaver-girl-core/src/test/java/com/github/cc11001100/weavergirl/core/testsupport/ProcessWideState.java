@@ -3,6 +3,7 @@ package com.github.cc11001100.weavergirl.core.testsupport;
 import com.github.cc11001100.weavergirl.api.config.PerformanceSwitches;
 import com.github.cc11001100.weavergirl.core.InterceptorHolder;
 import com.github.cc11001100.weavergirl.core.graceful.GracefulDegradationManager;
+import com.github.cc11001100.weavergirl.core.management.AgentDiagnostics;
 import com.github.cc11001100.weavergirl.core.sampling.SamplingController;
 import com.github.cc11001100.weavergirl.core.sampling.SamplingMonitor;
 import com.github.cc11001100.weavergirl.core.status.AgentStatus;
@@ -62,5 +63,10 @@ public final class ProcessWideState {
     // so stop them here and clear the counters they read.
     SamplingMonitor.stopAllForTest();
     AgentStatus.getInstance().reset();
+    // AgentDiagnostics keeps a process-wide memory history, hotspot table and fault log. A test that
+    // records a snapshot — directly or by rendering the report — makes the next memory-trend test see
+    // two snapshots and report a slope instead of zero. This was the one full-suite failure CI kept
+    // reproducing; reset it here so the isolation holds for every test, not one class at a time.
+    AgentDiagnostics.getInstance().resetForTest();
   }
 }

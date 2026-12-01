@@ -177,6 +177,27 @@ public class AgentDiagnostics {
     }
   }
 
+  /**
+   * Drop the recorded memory history, interceptor hotspots and faults.
+   *
+   * <p>Diagnostics is a process-wide singleton, so a test that records a snapshot (directly or by
+   * calling {@link #generateReport()}) or a fault leaves it for every later test in the same fork.
+   * The memory-trend test in particular assumes one snapshot defines no trend; a snapshot recorded
+   * by an earlier test makes it observe two and report a slope. Tests that assert on their own
+   * recorded values still work because they record after the reset.
+   */
+  public void resetForTest() {
+    synchronized (memoryHistory) {
+      memoryHistory.clear();
+    }
+    synchronized (hotspots) {
+      hotspots.clear();
+    }
+    synchronized (faultLog) {
+      faultLog.clear();
+    }
+  }
+
   /** Check if any faults have been recorded. */
   public boolean hasFaults() {
     synchronized (faultLog) {
