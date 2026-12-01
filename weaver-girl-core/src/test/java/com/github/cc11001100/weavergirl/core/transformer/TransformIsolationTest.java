@@ -220,7 +220,10 @@ class TransformIsolationTest {
   }
 
   private static void assertIgnoredPrefixesSurviveShade() throws Exception {
-    InputStream in = WeaverTransformer.class.getResourceAsStream("WeaverTransformer.class");
+    // The prefix is built at runtime in TransformIgnorePolicy (WeaverTransformer delegates), so the
+    // contiguous "net.bytebuddy." must not appear as a constant in that class's constant pool — otherwise
+    // the shade relocation would rewrite it into the agent's shaded package.
+    InputStream in = TransformIgnorePolicy.class.getResourceAsStream("TransformIgnorePolicy.class");
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     byte[] buf = new byte[4096];
     int n;

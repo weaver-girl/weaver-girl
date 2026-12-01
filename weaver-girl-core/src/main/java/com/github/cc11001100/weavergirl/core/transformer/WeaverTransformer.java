@@ -57,7 +57,7 @@ import org.slf4j.LoggerFactory;
 public class WeaverTransformer {
 
   /** The framework's own namespace. Application classes may share it; see {@link #isNeverRewritten}. */
-  static final String AGENT_PACKAGE_PREFIX = "com.github.cc11001100.weavergirl.";
+  static final String AGENT_PACKAGE_PREFIX = TransformIgnorePolicy.AGENT_PACKAGE_PREFIX;
 
   /** Test hook: transform of this class name throws instead of rewriting bytecode. */
   private static final ConcurrentHashMap<String, Throwable> FORCED_FAILURES =
@@ -73,79 +73,28 @@ public class WeaverTransformer {
     FORCED_FAILURES.clear();
   }
 
-  /**
-   * Prefixes are concatenated so the shade relocation of {@code net.bytebuddy} cannot rewrite the
-   * host-class check into the agent's shaded package.
-   */
+  // The screening policy lives in TransformIgnorePolicy; these keep the names callers and tests use.
+
   static String byteBuddyPrefix() {
-    // Not a compile-time constant, so shade cannot rewrite the host package name.
-    return new StringBuilder("net.").append("bytebuddy.").toString();
+    return TransformIgnorePolicy.byteBuddyPrefix();
   }
 
   static String shadedByteBuddyPrefix() {
-    return new StringBuilder("shaded.").append(byteBuddyPrefix()).toString();
+    return TransformIgnorePolicy.shadedByteBuddyPrefix();
   }
 
   static String asmPrefix() {
-    return new StringBuilder("org.").append("objectweb.").append("asm.").toString();
+    return TransformIgnorePolicy.asmPrefix();
   }
 
-  /**
-   * Byte Buddy, ASM, the agent entry, and the shade prefix are never rewritten. Classes under
-   * {@code weavergirl.core} stay eligible when {@link #setIgnoreAgentClasses(boolean)} is false,
-   * because tests and application types live in that tree.
-   *
-   * <p>This is the unconditional part of the exclusion. The package-by-package framework list lives
-   * in {@link #ignoredTypes}, so the two paths that screen classes — the installed matcher and
-   * {@link #retransformLoadedClasses()} — cannot drift apart.
-   */
   static boolean isNeverRewritten(String className) {
-    if (className == null) {
-      return false;
-    }
-    return className.startsWith(byteBuddyPrefix())
-        || className.startsWith(shadedByteBuddyPrefix())
-        || className.startsWith(asmPrefix())
-        || className.startsWith("com.github.cc11001100.weavergirl.shade.")
-        || className.startsWith("com.github.cc11001100.weavergirl.agent.")
-        // JDK core packages: no plugin targets a class here, and weaving a JDK core class (e.g.
-        // a Throwable or regex internal reached by an interface matcher's reflection fallback) can
-        // trigger a ClassCircularityError while java.lang.invoke is still initialising. Skipped
-        // unconditionally, on both the install matcher and the retransform path.
-        || className.startsWith("java.lang.")
-        || className.startsWith("java.util.regex.");
+    return TransformIgnorePolicy.isNeverRewritten(className);
   }
 
   /** Matcher installed by {@link #install(Instrumentation, boolean)}. */
   static net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> ignoredTypes(
       boolean ignoreAgentClasses, List<String> excludedClassPatterns) {
-    net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> excludeMatcher =
-        nameStartsWith("sun.")
-            .or(nameStartsWith("jdk.internal."))
-            .or(nameStartsWith("com.sun."))
-            .or(
-                new net.bytebuddy.matcher.ElementMatcher.Junction.AbstractBase<TypeDescription>() {
-                  @Override
-                  public boolean matches(TypeDescription target) {
-                    return isNeverRewritten(target == null ? null : target.getName());
-                  }
-                });
-    if (ignoreAgentClasses) {
-      excludeMatcher =
-          excludeMatcher
-              .or(nameStartsWith(AGENT_PACKAGE_PREFIX + "core."))
-              .or(nameStartsWith(AGENT_PACKAGE_PREFIX + "agent."))
-              .or(nameStartsWith(AGENT_PACKAGE_PREFIX + "plugins."))
-              .or(nameStartsWith(AGENT_PACKAGE_PREFIX + "runtime."))
-              .or(nameStartsWith(AGENT_PACKAGE_PREFIX + "api."))
-              .or(nameStartsWith(AGENT_PACKAGE_PREFIX + "annotation."));
-    }
-    if (excludedClassPatterns != null) {
-      for (String pattern : excludedClassPatterns) {
-        excludeMatcher = excludeMatcher.or(nameMatches(pattern));
-      }
-    }
-    return excludeMatcher;
+    return TransformIgnorePolicy.ignoredTypes(ignoreAgentClasses, excludedClassPatterns);
   }
 
   private static final Logger log = LoggerFactory.getLogger(WeaverTransformer.class);
