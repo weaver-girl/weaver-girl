@@ -827,10 +827,64 @@ class DefaultInterceptorRegistryTest {
         "loader must record the fully-qualified aspect class name");
   }
 
+  /**
+   * A reload hook that blocks until another thread registers must not deadlock the registration:
+   * if the hook ran inside the registry's monitor, the second register would wait forever for a lock
+   * the hook's thread is holding. With hooks outside the lock the second register completes in
+   * milliseconds. The hook waits for a long bound and the joiner waits a short one, so a real
+   * deadlock is caught quickly instead of being masked by a graceful timeout.
+   */
+  @Test
+  void aReloadHookThatWaitsForAnotherRegistrationDoesNotDeadlock() throws Exception {
+    java.util.concurrent.CountDownLatch hookEntered = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch secondDone = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicBoolean firstHookRuns = new java.util.concurrent.atomic.AtomicBoolean(true);
+    registry.addReloadHook(
+        () -> {
+          // Only the first registration's hook blocks; the second must be free to proceed, or the
+          // test would deadlock itself regardless of where the hook runs.
+          if (!firstHookRuns.compareAndSet(true, false)) {
+            return;
+          }
+          hookEntered.countDown();
+          try {
+            secondDone.await(30, java.util.concurrent.TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        });
+
+    // Thread A registers and its hook blocks waiting for thread B's registration. If the hook ran
+    // inside the registry monitor, B's register could never acquire the lock -> A never released ->
+    // permanent deadlock. The fix runs the hook outside the lock, so B completes and releases A.
+    Thread first =
+        new Thread(() -> registry.register(createDefinition("first", "com.example.A", "m")));
+    Thread second =
+        new Thread(
+            () -> {
+              try {
+                hookEntered.await(5, java.util.concurrent.TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+              }
+              registry.register(createDefinition("second", "com.example.B", "m"));
+              secondDone.countDown();
+            });
+    first.setDaemon(true);
+    second.setDaemon(true);
+    first.start();
+    second.start();
+    first.join(5_000);
+    second.join(5_000);
+    assertFalse(first.isAlive(), "the blocked hook must be released by the second registration");
+    assertFalse(second.isAlive(), "the second registration must not deadlock on the hook's lock");
+    assertEquals(2, registry.getAllDefinitions().size());
+  }
+
   private InterceptorDefinition createDefinition(String name, String className, String methodName) {
     return createDefinition(name, className, methodName, 0);
   }
-
   private InterceptorDefinition createDefinition(
       String name, String className, String methodName, int priority) {
     Pointcut pointcut =

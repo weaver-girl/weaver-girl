@@ -115,7 +115,49 @@ public class FieldAdvice {
    * IllegalAccessError} across the package boundary and be silently swallowed by the advice's
    * catch-all (the woven field hook "just never fires").
    */
+  /**
+   * Resolve the field an accessor reads/writes, cached per target class.
+   *
+   * <p>The uncached resolution does a substring, a decapitalize, an array allocation and a
+   * {@code getDeclaredField} walk up the superclass chain — every field access paid for all of that.
+   * A {@link ClassValue} keyed by the target class holds a method-name → Field map (it is
+   * GC-friendly: the map goes away with the class), so a woven field access pays one map lookup.
+   * A miss (a non-accessor name, or a field that does not exist) is cached as the empty value too,
+   * so an unmatched accessor does not retry reflection on every call.
+   *
+   * @param targetClass the class whose accessor is running
+   * @param methodName the accessor method name
+   * @return the field, or null when the name is not an accessor or the field is absent
+   */
   public static Field resolveFieldForAccessor(Class<?> targetClass, String methodName) {
+    if (targetClass == null || methodName == null || methodName.isEmpty()) {
+      return null;
+    }
+    java.util.Optional<Field> cached =
+        FIELD_CACHE.get(targetClass).get(methodName);
+    if (cached != null) {
+      return cached.orElse(null);
+    }
+    Field resolved = resolveFieldUncached(targetClass, methodName);
+    FIELD_CACHE.get(targetClass).put(methodName, java.util.Optional.ofNullable(resolved));
+    return resolved;
+  }
+
+  /**
+   * Per-class cache of accessor-name → field. {@code ClassValue} is unloaded with the class, so a
+   * redeployed application does not leak the old class's fields through this cache.
+   */
+  private static final ClassValue<java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Field>>>
+      FIELD_CACHE =
+          new ClassValue<java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Field>>>() {
+            @Override
+            protected java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Field>> computeValue(
+                Class<?> type) {
+              return new java.util.concurrent.ConcurrentHashMap<>();
+            }
+          };
+
+  static Field resolveFieldUncached(Class<?> targetClass, String methodName) {
     if (methodName == null || methodName.isEmpty()) {
       return null;
     }

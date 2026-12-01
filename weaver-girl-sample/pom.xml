@@ -245,6 +245,12 @@
             <groupId>io.github.cc11001100</groupId>
             <artifactId>weaver-girl-api</artifactId>
         </dependency>
+        <!-- The sample's annotation-driven interceptor uses @WeaveClass/@Before/@Order, so it depends
+             on the annotation module directly (api no longer carries it transitively). -->
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-annotation</artifactId>
+        </dependency>
         <!-- Runtime needs core for integration testing -->
         <dependency>
             <groupId>io.github.cc11001100</groupId>

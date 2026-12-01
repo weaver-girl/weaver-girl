@@ -62,7 +62,13 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     reloadHooks.remove(hook);
   }
 
-  /** Invoke all registered reload hooks. Must be called inside the synchronized block. */
+  /**
+   * Invoke all registered reload hooks.
+   *
+   * <p>Must NOT be called while holding this registry's monitor: each hook is plugin code that may
+   * block on another thread that is itself waiting for the registry lock — the startup deadlock this
+   * used to cause. Callers run it after releasing the lock, once the definition is already visible.
+   */
   private void fireReloadHooks() {
     for (Runnable hook : reloadHooks) {
       try {
@@ -633,25 +639,30 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       // of thousands of pointcuts quadratic.
       precedenceDirty = true;
       bumpGeneration();
-      fireReloadHooks();
-      // Invoke lifecycle hook
-      boolean initOk = true;
-      try {
-        definition.getInterceptor().initialize();
-      } catch (Throwable t) {
-        initOk = false;
-        log.warn("Interceptor {} initialize() failed: {}", definition.getName(), t.getMessage());
-      }
-      try {
-        InterceptorEventPublisher.getInstance()
-            .publish(
-                LifecycleEvents.registry(
-                    LifecycleEvents.PHASE_REGISTER, definition.getName(), initOk,
-                    "targetClass=" + definition.getPointcut().getClassMatcher().getPattern()
-                        + ";success=" + initOk));
-      } catch (Throwable t) {
-        log.debug("Lifecycle event publish failed: {}", t.getMessage());
-      }
+    }
+    // User code runs OUTSIDE the lock. initialize(), the reload hooks and the lifecycle event can
+    // reach plugin code that blocks on another thread waiting for this registry's monitor — inside
+    // the lock that is a startup deadlock, and it also stretched the critical section during a bulk
+    // plugin load. The definition is already visible (added to the CopyOnWriteArrayList above and
+    // the generation bumped), so a reader sees it before its initialize() has run, which is the
+    // intended order: interception is available, and a failed initialize only downgrades initOk.
+    fireReloadHooks();
+    boolean initOk = true;
+    try {
+      definition.getInterceptor().initialize();
+    } catch (Throwable t) {
+      initOk = false;
+      log.warn("Interceptor {} initialize() failed: {}", definition.getName(), t.getMessage());
+    }
+    try {
+      InterceptorEventPublisher.getInstance()
+          .publish(
+              LifecycleEvents.registry(
+                  LifecycleEvents.PHASE_REGISTER, definition.getName(), initOk,
+                  "targetClass=" + definition.getPointcut().getClassMatcher().getPattern()
+                      + ";success=" + initOk));
+    } catch (Throwable t) {
+      log.debug("Lifecycle event publish failed: {}", t.getMessage());
     }
     log.info("Registered interceptor: {}", definition.getName());
   }
@@ -779,8 +790,9 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       classIndex = new ConcurrentHashMap<>();
       indexDirty = true;
       bumpGeneration();
-      fireReloadHooks();
     }
+    // Out of the lock, same reason as register(): the hooks are plugin code that may block.
+    fireReloadHooks();
     precedenceMap.clear();
     precedenceUnresolvable.clear();
     aspectPrecedence.clear();
