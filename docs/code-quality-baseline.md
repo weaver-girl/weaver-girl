@@ -80,11 +80,18 @@ grep -rn "import com.github.cc11001100.weavergirl.core" weaver-girl-api/src/main
 | `05fdbe92` | registry user code moved out of the lock (deadlock); FieldAdvice `ClassValue` field cache |
 | `b0526d30` | `PluginHealthMonitor` extracted from `DefaultPluginManager` |
 | `d27e4729` | 126 plugin poms deduplicated (~5k lines); `TransformIgnorePolicy` extracted |
+| `44f865f5` | `TaintBridgeBootstrap` extracted from `TaintInstrumentation` |
+| `8a2f5aae` | `PluginCallStackTracker` extracted from `DefaultInterceptorRegistry` |
+| `3ecbb618` | `buildWeaveGroups()` extracted from `WeaverTransformer.install()` |
+| `0a2e8fb4` | `buildListener()` extracted; thread-count test flake fixed (32→128) |
+| `b5488e23` | `registerGroupTransformers()` extracted from `install()` |
+| `f238d9ea` | `buildPackageAllowMatcher()` extracted — `install()` down from 243 to ~88 lines |
 
-Next, in risk order: `TaintInstrumentation` (5 transformer classes + ~40 advice holders, FQN-preserving
-move into new files), `DefaultInterceptorRegistry` → `PluginCallStackTracker`, then
-`WeaverTransformer.install()` decomposition. api-side (`PointcutExpression`/`AbstractPlugin`) stays
-package-private-only.
+Remaining, in risk order: `TaintInstrumentation`'s 5 transformers + ~40 advice holders (a move changes
+the nested-class FQNs, so the tests that assert `$Name`/public-inner must be rewritten with the move);
+`PluginLoader` jar bookkeeping (`PluginJarRegistry`); api-side internal extraction
+(`PointcutExpression` runtime evaluator/cflow/compiler) — package-private only, and blocked until the
+working tree's uncommitted `bean()` change in that file is committed separately.
 
 ## Re-measure
 
