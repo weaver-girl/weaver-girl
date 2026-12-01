@@ -323,6 +323,22 @@ class DefaultInterceptorRegistryTest {
   }
 
   @Test
+  void equalPriorityDefinitions_orderDeterministicallyByName() {
+    // Plugins register in parallel, so two same-priority definitions arrive in a nondeterministic
+    // order. The dispatch order must still be reproducible: priority, then definition name. Register
+    // them out of name order and assert the result is name-sorted regardless.
+    registry.register(createDefinition("zeta", "com.example.Svc", "run", 5));
+    registry.register(createDefinition("alpha", "com.example.Svc", "run", 5));
+    registry.register(createDefinition("mike", "com.example.Svc", "run", 5));
+
+    List<InterceptorDefinition> result = registry.getInterceptorsForClass("com.example.Svc");
+    assertEquals(3, result.size());
+    assertEquals("alpha", result.get(0).getName());
+    assertEquals("mike", result.get(1).getName());
+    assertEquals("zeta", result.get(2).getName());
+  }
+
+  @Test
   void precedenceMap_priorityStillAppliesWhenNoAspectInMap() {
     InterceptorDefinition low = createDefinition("low", "com.example.Svc", "run", 10);
     InterceptorDefinition high = createDefinition("high", "com.example.Svc", "run", 1);

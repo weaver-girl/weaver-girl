@@ -656,6 +656,23 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     log.info("Registered interceptor: {}", definition.getName());
   }
 
+  /**
+   * Dispatch order for definitions that share a priority: lower priority first, then definition
+   * name. The name tiebreak matters because plugins register in parallel ({@code
+   * loadPluginsParallel}), so two plugins at the same priority register in a nondeterministic
+   * order; without a stable tiebreak their interceptors would run in a different order on each
+   * start, which makes "before A then B" behaviour unreproducible. Listing order in
+   * {@code CopyOnWriteArrayList} is kept by {@code List.sort} only when no comparator is given, so
+   * an explicit name tiebreak is what makes the order deterministic across runs and JVMs.
+   */
+  static int compareForDispatch(InterceptorDefinition a, InterceptorDefinition b) {
+    int cmp = Integer.compare(a.getPriority(), b.getPriority());
+    if (cmp != 0) {
+      return cmp;
+    }
+    return a.getName().compareTo(b.getName());
+  }
+
   @Override
   public List<InterceptorDefinition> getInterceptorsForClass(String className) {
     ValidationUtils.requireNonEmpty(className, "className");
@@ -689,8 +706,9 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       }
     }
 
-    // Sort by priority first, then apply @DeclarePrecedence ordering
-    result.sort(Comparator.comparingInt(InterceptorDefinition::getPriority));
+    // Sort by priority first, then apply @DeclarePrecedence ordering. Both comparators fall back to
+    // the definition name so equal rank is deterministic (see compareForDispatch).
+    result.sort(DefaultInterceptorRegistry::compareForDispatch);
     if (!precedenceMap.isEmpty()) {
       result.sort((a, b) -> {
         Integer pA = precedenceMap.get(a.getAspectClassName());
@@ -699,7 +717,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
         if (cmp != 0) {
           return cmp;
         }
-        return Integer.compare(a.getPriority(), b.getPriority());
+        return compareForDispatch(a, b);
       });
     }
     return result;
@@ -881,7 +899,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     }
     // Sort each list by priority first, then apply @DeclarePrecedence ordering
     for (List<InterceptorDefinition> list : newIndex.values()) {
-      list.sort(Comparator.comparingInt(InterceptorDefinition::getPriority));
+      list.sort(DefaultInterceptorRegistry::compareForDispatch);
       if (!precedenceMap.isEmpty()) {
         list.sort((a, b) -> {
           Integer pA = precedenceMap.get(a.getAspectClassName());
@@ -890,7 +908,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
           if (cmp != 0) {
             return cmp;
           }
-          return Integer.compare(a.getPriority(), b.getPriority());
+          return compareForDispatch(a, b);
         });
       }
     }
