@@ -202,6 +202,28 @@ public class PointcutParser {
       String content = expr.substring("handler(".length(), expr.length() - 1).trim();
       return PointcutExpression.handler(content);
     }
+    if (expr.startsWith("get(") && expr.endsWith(")")) {
+      String content = expr.substring("get(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException("Invalid get expression — expected field name: " + expr);
+      }
+      return PointcutExpression.getField(content);
+    }
+    if (expr.startsWith("set(") && expr.endsWith(")")) {
+      String content = expr.substring("set(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException("Invalid set expression — expected field name: " + expr);
+      }
+      return PointcutExpression.setField(content);
+    }
+    if (expr.startsWith("@this(") && expr.endsWith(")")) {
+      String content = expr.substring("@this(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException(
+            "Invalid @this expression — expected annotation class name: " + expr);
+      }
+      return PointcutExpression.atThis(content);
+    }
     if (expr.startsWith("withincode(") && expr.endsWith(")")) {
       String content = expr.substring("withincode(".length(), expr.length() - 1).trim();
       if (content.isEmpty()) {

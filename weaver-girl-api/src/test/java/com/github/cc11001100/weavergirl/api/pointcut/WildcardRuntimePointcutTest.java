@@ -91,6 +91,33 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void atThisParsesLikeAtTarget() {
+    PointcutParser parser = PointcutParser.getInstance();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut p =
+        parser.parse("@this(com.example.Marker)").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.MatchType.ANNOTATION,
+        p.getClassMatcher().getMatchType());
+    assertEquals("com.example.Marker", p.getClassMatcher().getPattern());
+    assertThrows(IllegalArgumentException.class, () -> parser.parse("@this()"));
+  }
+
+  @Test
+  void getAndSetMapToFieldMatchers() {
+    PointcutParser parser = PointcutParser.getInstance();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut get =
+        parser.parse("get(password)").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.CFIELD_GET,
+        get.getMethodMatcher().getMatchType());
+    assertEquals("password", get.getMethodMatcher().getPattern());
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut set =
+        parser.parse("set(password)").toPointcut();
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.CFIELD_SET,
+        set.getMethodMatcher().getMatchType());
+    assertThrows(IllegalArgumentException.class, () -> parser.parse("get()"));
+    assertThrows(IllegalArgumentException.class, () -> parser.parse("set()"));
+  }
+
+  @Test
   void parsingRejectsEmptyPatterns() {
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("args()"));
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("target()"));

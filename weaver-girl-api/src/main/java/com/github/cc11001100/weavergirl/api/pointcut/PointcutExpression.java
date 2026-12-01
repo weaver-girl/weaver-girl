@@ -31,7 +31,13 @@ public class PointcutExpression {
     /** {@code cflowbelow(expr)} — matches only within a matching caller (never the join point itself). */
     CFLOW_BELOW,
     /** {@code withincode(class.method)} — matches join points executed inside that method. */
-    WITHIN_CODE
+    WITHIN_CODE,
+    /** {@code @this(Ann)} — matches when the receiving object's type is annotated (runtime). */
+    AT_THIS,
+    /** {@code get(field)} — matches a field read (used with a FieldInterceptor). */
+    GET_FIELD,
+    /** {@code set(field)} — matches a field write (used with a FieldInterceptor). */
+    SET_FIELD
   }
 
   /**
@@ -371,6 +377,63 @@ public class PointcutExpression {
         null,
         null);
   }
+
+  /**
+   * {@code @this(annotationClassName)} — matches when the runtime receiving object's type carries
+   * the annotation. In this framework there is no separate proxy, so this is evaluated like
+   * {@code @target};
+   *
+   * @param annotationClassName the annotation type's fully-qualified name
+   * @return the expression
+   */
+  public static PointcutExpression atThis(String annotationClassName) {
+    return new PointcutExpression(
+        Type.AT_THIS,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        annotationClassName,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null);
+  }
+  /**
+   * {@code get(field)} — a field read (route through a FieldInterceptor).
+   *
+   * @param fieldName the field name
+   * @return the expression
+   */
+  public static PointcutExpression getField(String fieldName) {
+    return new PointcutExpression(
+        Type.GET_FIELD, null, null, fieldName, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null);
+  }
+
+  /**
+   * {@code set(field)} — a field write (route through a FieldInterceptor).
+   *
+   * @param fieldName the field name
+   * @return the expression
+   */
+  public static PointcutExpression setField(String fieldName) {
+    return new PointcutExpression(
+        Type.SET_FIELD, null, null, fieldName, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null);
+  }
+
 
   public static PointcutExpression and(PointcutExpression left, PointcutExpression right) {
     return new PointcutExpression(
@@ -1112,8 +1175,13 @@ public class PointcutExpression {
             MethodMatcher.byArgumentAnnotation(annotationClassName, argumentIndexes),
             this);
       case AT_TARGET:
+      case AT_THIS:
         return new Pointcut(
             ClassMatcher.byAnnotation(targetAnnotationClassName), MethodMatcher.any(), this);
+      case GET_FIELD:
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.byFieldGet(methodPattern), this);
+      case SET_FIELD:
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.byFieldSet(methodPattern), this);
       case CALL:
         // call() is an alias for execution() in this framework (see the call() factory javadoc):
         // there is no call-site weaving, so we build the same exact/pattern matchers as
@@ -1172,8 +1240,13 @@ public class PointcutExpression {
             MethodMatcher.byArgumentAnnotation(annotationClassName, argumentIndexes),
             this);
       case AT_TARGET:
+      case AT_THIS:
         return new Pointcut(
             ClassMatcher.byAnnotation(targetAnnotationClassName), MethodMatcher.any(), this);
+      case GET_FIELD:
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.byFieldGet(methodPattern), this);
+      case SET_FIELD:
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.byFieldSet(methodPattern), this);
       case CALL:
         // call() is an alias for execution() in this framework (see the call() factory javadoc):
         // there is no call-site weaving, so we build the same exact/pattern matchers as
