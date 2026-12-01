@@ -5,13 +5,7 @@ import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 import com.github.cc11001100.weavergirl.api.taint.TaintBridge;
 import com.github.cc11001100.weavergirl.api.taint.TaintPropagation;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.lang.instrument.Instrumentation;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
-import java.util.jar.JarOutputStream;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.matcher.ElementMatchers;
@@ -29,118 +23,31 @@ public final class TaintInstrumentation {
 
   private static final Logger log = LoggerFactory.getLogger(TaintInstrumentation.class);
 
-  private static final String BRIDGE = "com.github.cc11001100.weavergirl.api.taint.TaintBridge";
-
-  private static final String[] BRIDGE_RESOURCES = {
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Range.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Scope.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SnapshotData.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SinkObserver.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedRunnable.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedCallable.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintPropagation.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintConcat.class"
-  };
-
-  private static volatile boolean installed;
-  private static volatile boolean jdkInstrumented;
-  private static volatile boolean concatInstrumented;
-  private static volatile boolean executorInstrumented;
-  private static volatile Throwable installFailure;
-
-  /** The bridge jar appended to the bootstrap loader; kept open for the JVM's lifetime. */
-  private static volatile JarFile bridgeJar;
-
   private TaintInstrumentation() {}
 
+  // The bootstrap (bridge jar + status flags) lives in TaintBridgeBootstrap; these are the same-name
+  // delegates the rest of the agent and its tests call.
+
   public static boolean isJdkInstrumented() {
-    return jdkInstrumented;
+    return TaintBridgeBootstrap.isJdkInstrumented();
   }
 
   /** Whether Java 9+ {@code invokedynamic} concatenation was hooked. */
   public static boolean isConcatInstrumented() {
-    return concatInstrumented;
+    return TaintBridgeBootstrap.isConcatInstrumented();
   }
 
   /** Whether the JDK executor task wrapping (taint across thread pools) was installed. */
   public static boolean isExecutorInstrumented() {
-    return executorInstrumented;
+    return TaintBridgeBootstrap.isExecutorInstrumented();
   }
 
   public static Throwable installFailure() {
-    return installFailure;
+    return TaintBridgeBootstrap.installFailure();
   }
 
-  public static synchronized void install(Instrumentation instrumentation) {
-    if (installed || instrumentation == null) {
-      return;
-    }
-    try {
-      if (!alreadyLoaded(instrumentation, BRIDGE)) {
-        appendBridge(instrumentation);
-      }
-      Class<?> bridge = Class.forName(BRIDGE);
-      if (bridge.getClassLoader() == null) {
-        instrumentJdk(instrumentation);
-        jdkInstrumented = true;
-        executorInstrumented = true;
-        // Only when the bridge sits on the bootstrap loader can every application class resolve
-        // TaintConcat, so the concat rewrite is tied to the same condition.
-        instrumentation.addTransformer(TaintConcatTransformer.INSTANCE, true);
-        concatInstrumented = true;
-      } else {
-        log.info(
-            "Taint bridge already loaded by {}; JDK string and process advice skipped",
-            bridge.getClassLoader());
-      }
-      installed = true;
-    } catch (Throwable t) {
-      installFailure = t;
-      log.warn("Taint instrumentation failed: {}", t.toString());
-    }
-  }
-
-  private static boolean alreadyLoaded(Instrumentation instrumentation, String name) {
-    for (Class<?> type : instrumentation.getAllLoadedClasses()) {
-      if (name.equals(type.getName())) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static void appendBridge(Instrumentation instrumentation) throws Exception {
-    File jar = File.createTempFile("weaver-taint-bridge-", ".jar");
-    jar.deleteOnExit();
-    ClassLoader loader = TaintInstrumentation.class.getClassLoader();
-    JarOutputStream output = new JarOutputStream(new FileOutputStream(jar));
-    try {
-      byte[] buffer = new byte[4096];
-      for (String resource : BRIDGE_RESOURCES) {
-        InputStream input = loader.getResourceAsStream(resource);
-        if (input == null) {
-          throw new IllegalStateException("Missing taint bridge class: " + resource);
-        }
-        try {
-          output.putNextEntry(new JarEntry(resource));
-          int read;
-          while ((read = input.read(buffer)) != -1) {
-            output.write(buffer, 0, read);
-          }
-          output.closeEntry();
-        } finally {
-          input.close();
-        }
-      }
-    } finally {
-      output.close();
-    }
-    // Keep a strong reference rather than inlining it: the bootstrap loader reads the jar during
-    // later class loading, so it must outlive the install. Closing it raises "ZipFile closed" on
-    // some JVMs.
-    bridgeJar = new JarFile(jar);
-    instrumentation.appendToBootstrapClassLoaderSearch(bridgeJar);
+  public static void install(Instrumentation instrumentation) {
+    TaintBridgeBootstrap.install(instrumentation, () -> instrumentJdk(instrumentation));
   }
 
   private static void instrumentJdk(Instrumentation instrumentation) {

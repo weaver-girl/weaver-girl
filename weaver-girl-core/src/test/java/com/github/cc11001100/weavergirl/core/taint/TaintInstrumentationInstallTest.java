@@ -32,17 +32,17 @@ class TaintInstrumentationInstallTest {
   private void resetStaticState() {
     try {
       java.lang.reflect.Field installedField =
-          TaintInstrumentation.class.getDeclaredField("installed");
+          TaintBridgeBootstrap.class.getDeclaredField("installed");
       installedField.setAccessible(true);
       installedField.set(null, false);
 
       java.lang.reflect.Field jdkInstrumentedField =
-          TaintInstrumentation.class.getDeclaredField("jdkInstrumented");
+          TaintBridgeBootstrap.class.getDeclaredField("jdkInstrumented");
       jdkInstrumentedField.setAccessible(true);
       jdkInstrumentedField.set(null, false);
 
       java.lang.reflect.Field installFailureField =
-          TaintInstrumentation.class.getDeclaredField("installFailure");
+          TaintBridgeBootstrap.class.getDeclaredField("installFailure");
       installFailureField.setAccessible(true);
       installFailureField.set(null, null);
     } catch (Exception e) {

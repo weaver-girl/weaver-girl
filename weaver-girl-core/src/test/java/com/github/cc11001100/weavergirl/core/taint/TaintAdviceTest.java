@@ -127,7 +127,7 @@ class TaintAdviceTest {
   void aBridgeClassThatIsAlreadyLoadedIsRecognized() throws Exception {
     Instrumentation instrumentation = ByteBuddyAgent.install();
     Method alreadyLoaded =
-        TaintInstrumentation.class.getDeclaredMethod(
+        TaintBridgeBootstrap.class.getDeclaredMethod(
             "alreadyLoaded", Instrumentation.class, String.class);
     alreadyLoaded.setAccessible(true);
     assertTrue((Boolean) alreadyLoaded.invoke(null, instrumentation, "java.lang.String"));
