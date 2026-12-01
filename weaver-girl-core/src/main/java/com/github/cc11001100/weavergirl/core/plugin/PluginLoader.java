@@ -737,11 +737,14 @@ public class PluginLoader {
       WeaverPlugin plugin = loadedPlugins.get(i);
       try {
         plugin.destroy();
-        com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry.untrack(plugin);
         log.info("Plugin {} destroyed", plugin.name());
       } catch (Exception e) {
         log.error("Failed to destroy plugin {}: {}", plugin.name(), e.getMessage(), e);
       } finally {
+        // Untrack and withdraw even when destroy() throws: a plugin whose destroy failed must not
+        // keep its loader pinned by the ownership maps, or shutdown would leak it for the rest of
+        // the JVM's (admittedly short) life and a half-torn plugin would still be credited.
+        com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry.untrack(plugin);
         withdrawServices(plugin);
       }
     }
