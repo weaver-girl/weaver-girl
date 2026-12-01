@@ -102,6 +102,24 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void executionAnyClassAnyMethodWildcardMatches() {
+    PointcutParser parser = PointcutParser.getInstance();
+    // The most common AspectJ/Spring spelling: any class, any method.
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut all =
+        parser.parse("execution(* *..*(..))").toPointcut();
+    assertTrue(all.matches("com.example.Foo", "bar"),
+        "execution(* *..*(..)) must match any class and method");
+    assertTrue(all.matches("com.example.deep.pkg.Service", "doWork"));
+
+    // The substring ".." belongs to the class wildcard, not the class/method separator:
+    // execution(* com.example..*.*(..)) is "any class in com.example.* subtree, any method".
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut subtree =
+        parser.parse("execution(* com.example..*.*(..))").toPointcut();
+    assertTrue(subtree.matches("com.example.deep.Foo", "bar"));
+    assertFalse(subtree.matches("com.other.Foo", "bar"));
+  }
+
+  @Test
   void executionParameterSignatureIsHonored() {
     PointcutParser parser = PointcutParser.getInstance();
     // (..) means any parameters: name-only match.

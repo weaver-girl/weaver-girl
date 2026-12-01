@@ -281,6 +281,41 @@ public class PointcutParser {
    * @param content the inner content (e.g., {@code "* com.example.Service.process(..)"})
    * @return an EXECUTION PointcutExpression
    */
+  /** True for a whole-pattern "any class any method" like {@code *..*} or {@code *} / {@code ..}. */
+  private static boolean isBareAnyWildcard(String qualified) {
+    String s = qualified == null ? "" : qualified.trim();
+    return s.equals("*..*") || s.equals("..") || s.equals("*") || s.equals("*.*");
+  }
+
+  /**
+   * The dot separating class and method, skipping dots that are part of a {@code ..} wildcard.
+   * Scanning from the end, a dot whose neighbour is also a dot is the second/first half of {@code
+   * ..} and is not the separator; the first single dot after that is. This makes {@code
+   * com.example..*.*} split at the last dot (class {@code com.example..*}, method {@code *}) while
+   * never splitting inside {@code ..}.
+   */
+  private static int lastSeparatorDotNotInDoubleDot(String qualified) {
+    for (int dot = qualified.length() - 1; dot >= 0; dot--) {
+      if (qualified.charAt(dot) != '.') {
+        continue;
+      }
+      boolean prevDot = dot > 0 && qualified.charAt(dot - 1) == '.';
+      boolean nextDot = dot + 1 < qualified.length() && qualified.charAt(dot + 1) == '.';
+      if (prevDot) {
+        // this dot is the right half of "..": skip both halves
+        dot--;
+        continue;
+      }
+      if (nextDot) {
+        // left half of "..": skip the whole wildcard and continue before it
+        dot--;
+        continue;
+      }
+      return dot;
+    }
+    return -1;
+  }
+
   private PointcutExpression parseExecution(String content) {
     content = content.trim();
 
@@ -310,15 +345,24 @@ public class PointcutParser {
     String returnType = beforeParams.substring(0, spaceIdx).trim();
     String qualifiedMethod = beforeParams.substring(spaceIdx + 1).trim();
 
-    // Split classPattern from methodPattern at the last '.'
-    int lastDot = qualifiedMethod.lastIndexOf('.');
-    if (lastDot < 0) {
-      throw new IllegalArgumentException(
-          "Invalid execution expression — expected 'class.method': execution(" + content + ")");
+    // Split classPattern from methodPattern at the separator dot. AspectJ writes the separator as
+    // the only dot that is not part of a ".." wildcard: "com.example..*.*" splits at the last dot.
+    // A common mis-write, "*..*", has no method segment; treated below as "any class, any method"
+    // rather than parsing the ".." dot as the separator (which yields a bogus "*. " class pattern).
+    String classPattern;
+    String methodPattern;
+    if (isBareAnyWildcard(qualifiedMethod)) {
+      classPattern = "*..*";
+      methodPattern = "*";
+    } else {
+      int lastDot = lastSeparatorDotNotInDoubleDot(qualifiedMethod);
+      if (lastDot < 0) {
+        throw new IllegalArgumentException(
+            "Invalid execution expression — expected 'class.method': execution(" + content + ")");
+      }
+      classPattern = qualifiedMethod.substring(0, lastDot);
+      methodPattern = qualifiedMethod.substring(lastDot + 1);
     }
-
-    String classPattern = qualifiedMethod.substring(0, lastDot);
-    String methodPattern = qualifiedMethod.substring(lastDot + 1);
 
     return PointcutExpression.execution(returnType, classPattern, methodPattern, paramPattern);
   }
