@@ -43,10 +43,18 @@
              (weaver-girl-bridge-micrometer, weaver-girl-bridge-aopalliance) so the engine jar
              carries neither dependency. -->
 
-        <!-- Internal — core depends on api (api transitively depends on annotation) -->
+        <!-- Internal — core depends on api. -->
         <dependency>
             <groupId>io.github.cc11001100</groupId>
             <artifactId>weaver-girl-api</artifactId>
+        </dependency>
+
+        <!-- Core main code uses @DeclarePrecedence (DefaultInterceptorRegistry), so this is a real
+             compile dependency — declared explicitly rather than relied on transitively through api
+             (api no longer depends on annotation). -->
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-annotation</artifactId>
         </dependency>
 
         <!-- Annotation runtime (loader/scanner live here now): needed by core tests

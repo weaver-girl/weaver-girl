@@ -50,6 +50,51 @@ class ExporterRegistryTest {
     assertNull(ExporterRegistry.get(null));
   }
 
+  /**
+   * The instance-based unregister only removes the object it was handed. A later instance registered
+   * under the same name survives, its active state survives, and a null or name-less exporter is
+   * rejected — all the branches a name-based removal never reaches.
+   */
+  @Test
+  void unregisterByInstanceRemovesOnlyThatExactInstance() {
+    DataExporter original =
+        new DataExporter() {
+          public String name() { return "dup"; }
+          public void export(InterceptorEvent event) {}
+        };
+    DataExporter replacement =
+        new DataExporter() {
+          public String name() { return "dup"; }
+          public void export(InterceptorEvent event) {}
+        };
+
+    assertFalse(ExporterRegistry.unregister((DataExporter) null), "null exporter is rejected");
+    DataExporter nameless =
+        new DataExporter() {
+          public String name() { return null; }
+          public void export(InterceptorEvent event) {}
+        };
+    assertFalse(ExporterRegistry.unregister(nameless), "an exporter with no name is rejected");
+
+    ExporterRegistry.register(original);
+    ExporterRegistry.activate("dup");
+    assertTrue(ExporterRegistry.unregister(original), "the exact registered instance is removed");
+    assertNull(ExporterRegistry.get("dup"));
+    assertTrue(ExporterRegistry.getActiveExporterNames().isEmpty(), "deactivation follows removal");
+
+    // Re-register under the same name, then try to unregister a *different* instance.
+    ExporterRegistry.register(replacement);
+    ExporterRegistry.activate("dup");
+    assertFalse(
+        ExporterRegistry.unregister(original),
+        "an older instance must not remove the current one");
+    assertSame(replacement, ExporterRegistry.get("dup"));
+    assertTrue(ExporterRegistry.getActiveExporterNames().contains("dup"));
+
+    // A second unregister of an already-gone instance is a no-op.
+    assertFalse(ExporterRegistry.unregister(original));
+  }
+
   @Test
   void exporterFailuresDoNotEscapeAndShutdownClearsState() {
     DataExporter bad =

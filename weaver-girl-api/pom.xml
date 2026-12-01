@@ -42,11 +42,9 @@
     </build>
 
     <dependencies>
-        <!-- api layer only depends on annotation, NOT on ByteBuddy/SnakeYAML -->
-        <dependency>
-            <groupId>io.github.cc11001100</groupId>
-            <artifactId>weaver-girl-annotation</artifactId>
-        </dependency>
+        <!-- No dependency on weaver-girl-annotation: the api does not reference it (jdeps confirms
+             zero references, and the module-info declares only java.instrument/jdk.httpserver). The
+             annotation module is a separate contract that plugins depend on directly. -->
 
         <dependency>
             <groupId>org.junit.jupiter</groupId>

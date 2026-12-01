@@ -129,10 +129,57 @@ class InterceptorHolderTest {
     assertEquals(1, InterceptorHolder.getInterceptorsForClassSnapshot("java.lang.String").size());
   }
 
+  /**
+   * Tracks-call-site answers false with no registry or a null class name, follows the definitions
+   * for a foreign registry (which has no cached plan), and delegates to the cached plan for the
+   * default registry. Only a definition that opted in makes it true.
+   */
+  @Test
+  void tracksCallSiteFollowsTheDefinitionsThatOptedIn() {
+    assertFalse(InterceptorHolder.tracksCallSite(null), "no class name cannot track");
+    assertFalse(InterceptorHolder.tracksCallSite("java.lang.String"), "no registry cannot track");
+
+    DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();
+    registry.register(definition("plain", ClassMatcher.byName("java.lang.String"), 0));
+    InterceptorHolder.setRegistry(registry);
+    assertFalse(InterceptorHolder.tracksCallSite("java.lang.String"), "a plain hook does not track");
+    assertFalse(
+        InterceptorHolder.tracksCallSite("java.lang.Integer"),
+        "a class no hook matches has an empty plan, which does not track");
+
+    registry.register(
+        definition("caller", ClassMatcher.byName("java.lang.String"), 0).withCallSiteTracking(true));
+    InterceptorHolder.invalidateSnapshot();
+    assertTrue(InterceptorHolder.tracksCallSite("java.lang.String"), "an opted-in hook tracks");
+
+    // A foreign registry has no cached plan, so every matching definition is inspected directly.
+    InterceptorHolder.setRegistry(
+        new InterceptorRegistry() {
+          @Override
+          public void register(InterceptorDefinition definition) {}
+
+          @Override
+          public boolean unregister(String name) {
+            return false;
+          }
+
+          @Override
+          public List<InterceptorDefinition> getInterceptorsForClass(String className) {
+            return Collections.singletonList(
+                definition("foreign", ClassMatcher.byName(className), 0).withCallSiteTracking(true));
+          }
+
+          @Override
+          public List<InterceptorDefinition> getAllDefinitions() {
+            return Collections.emptyList();
+          }
+        });
+    assertTrue(InterceptorHolder.tracksCallSite("java.lang.String"), "foreign registry inspects directly");
+  }
+
   /** The retransform callback is installed, read back, and cleared. */
   @Test
-  void theRetransformHookRoundTrips() {
-    assertNull(InterceptorHolder.getRetransformHook());
+  void theRetransformHookRoundTrips() {    assertNull(InterceptorHolder.getRetransformHook());
     Runnable hook = () -> {};
     InterceptorHolder.setRetransformHook(hook);
     assertSame(hook, InterceptorHolder.getRetransformHook());

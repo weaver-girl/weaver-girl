@@ -3,6 +3,8 @@ module com.github.cc11001100.weavergirl.core {
     requires java.management;
     requires jdk.httpserver;
     requires com.github.cc11001100.weavergirl.api;
+    // DefaultInterceptorRegistry uses @DeclarePrecedence, a real main-code reference.
+    requires com.github.cc11001100.weavergirl.annotation;
     requires net.bytebuddy;
     requires org.slf4j;
     requires org.yaml.snakeyaml;

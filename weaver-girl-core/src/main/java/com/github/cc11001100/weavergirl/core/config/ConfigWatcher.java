@@ -29,6 +29,8 @@ public class ConfigWatcher {
   private volatile long lastReloadTime = 0;
   private static final long DEBOUNCE_MILLIS = 2000;
   private Thread watcherThread;
+  /** Held so {@link #stop()} can close it; a WatchService that is only interrupted leaks the fd. */
+  private volatile WatchService watchService;
   private Runnable afterReloadCallback;
 
   public ConfigWatcher(String configPath, InterceptorRegistry registry) {
@@ -66,6 +68,7 @@ public class ConfigWatcher {
               try {
                 Path dir = file.getAbsoluteFile().toPath().getParent();
                 WatchService watchService = FileSystems.getDefault().newWatchService();
+                this.watchService = watchService;
                 dir.register(watchService, StandardWatchEventKinds.ENTRY_MODIFY);
 
                 log.info("Watching config file for changes: {}", configPath);
@@ -111,6 +114,8 @@ public class ConfigWatcher {
                   }
                   key.reset();
                 }
+              } catch (java.nio.file.ClosedWatchServiceException closed) {
+                // stop() closed the service; the loop is done.
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
               } catch (Exception e) {
@@ -126,6 +131,14 @@ public class ConfigWatcher {
   /** Stop watching the config file. */
   public void stop() {
     if (running.compareAndSet(true, false)) {
+      WatchService service = this.watchService;
+      if (service != null) {
+        try {
+          service.close(); // makes the blocked take() throw ClosedWatchServiceException
+        } catch (java.io.IOException ignoredClose) {
+          // nothing to do; the loop exits regardless
+        }
+      }
       if (watcherThread != null) {
         watcherThread.interrupt();
       }

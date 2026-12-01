@@ -52,6 +52,27 @@ class ConfigWatcherTest {
     public void before(MethodInvocation invocation) {}
   }
 
+  /**
+   * Stopping the watcher must close its WatchService, not just interrupt the thread: a WatchService
+   * that is only interrupted keeps its inotify descriptor, so every start/stop cycle leaked one fd.
+   */
+  @Test
+  void stopClosesTheWatchService() throws Exception {
+    ConfigWatcher watcher = new ConfigWatcher(configFile.getAbsolutePath(), registry);
+    watcher.start();
+    // Give the watcher thread a moment to register the WatchService.
+    Thread.sleep(200);
+
+    java.lang.reflect.Field field = ConfigWatcher.class.getDeclaredField("watchService");
+    field.setAccessible(true);
+    java.nio.file.WatchService service = (java.nio.file.WatchService) field.get(watcher);
+    assertNotNull(service, "a started watcher holds a WatchService");
+
+    watcher.stop();
+    // A closed WatchService is unusable: take() throws ClosedWatchServiceException immediately.
+    assertThrows(java.nio.file.ClosedWatchServiceException.class, service::poll);
+  }
+
   private void writeConfig(String content) throws IOException {
     try (FileWriter writer = new FileWriter(configFile)) {
       writer.write(content);
