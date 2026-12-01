@@ -107,3 +107,33 @@ interceptor callback runs inside enter/exitCallback. The check is one ThreadLoca
 common not-in-a-callback path. `InterceptAdviceTest` pins that a nested call inside a callback is
 not intercepted and the same call outside it is.
 
+## 5. Symbol compatibility between a plugin and the instrumented library (muzzle)
+
+OpenTelemetry ships **muzzle**: a Gradle plugin collects, at build time, every class/method/field a
+plugin's advice references on the target library, and a runtime matcher checks those symbols exist
+on the actual application class loader; a mismatch discards the whole instrumentation instead of
+applying it and failing later. SkyWalking solves the same class of problem with per-plugin
+version scoping in the plugin YAML.
+
+What we have is weaker on this axis, and it is the one thing the reference code does better:
+
+- Our plugins match by **name** and then call into the target **reflectively**
+  (`request.getClass().getMethod("url")`, `inv.getTarget().getClass().getMethod("request")` and ~90
+  such call sites). A library upgrade that renames a method, or a type that lacks it, makes the
+  handler reflect-fail. We catch `Exception` at each site, so it degrades to "extracted nothing"
+  rather than crashing — but the plugin then **silently does less** (no URL/status attributes) with
+  no signal that it is stale.
+- `PluginCompatibilityChecker` checks the plugin's *agent* contract version, not its *target library*
+  symbol references. Nothing records "this plugin expects `Request.url()` to exist".
+
+A full muzzle is a build-system plugin (OTel's is Gradle-specific) and out of scope for a Maven
+hook base of 126 name-matched plugins. Two cost-effective steps taken instead:
+
+- **`api.util.ReflectionSupport`**: cached `Class#getMethod` (a per-(type,name,params) map) and a
+  total `invokeQuietly`, so the ~90 reflective sites stop paying a hierarchy walk per intercepted
+  call and stop needing their own try/catch. It is not a compatibility check; it makes the runtime
+  lookup cheap and non-throwing.
+- The gap recorded here, not papered over: a future build-time reference collector (a Maven
+  analogue of muzzle, or a test that loads each plugin against each supported library version) is
+  the honest fix for "plugin silently degrades after a library bump".
+
