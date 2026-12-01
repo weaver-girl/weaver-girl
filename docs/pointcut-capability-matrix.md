@@ -12,7 +12,7 @@ were missing before this review.
 
 | Pointcut | Meaning | Status |
 |---|---|---|
-| `execution(ret Class.method(params))` | method body; `ret` is matched (`*` = any return type) | supported (`ret` filter added 2026-12-01) |
+| `execution(ret Class.method(params))` | method body; `ret` matched (`*` = any); a concrete `params` list narrows to that signature, `(..)` means any | supported (`ret` + `params` filtering added 2026-12-01) |
 | `call(ret Class.method(params))` | call site — alias of execution here (no call-site weaving) | supported (documented alias) |
 | `within(pkg..)` | class in a package subtree | supported (`..` and `*`) |
 
@@ -68,3 +68,14 @@ pointcut strings: every method-join-point designator the two expose (execution, 
 if, composition, type hierarchy, wildcards) is here. The gaps are the field-initialization and
 bean-container corners, which are covered by the annotation API or are not applicable to a
 name-matched hook base. The matrix above is the honest statement — not an unqualified "superset".
+
+## Matching semantics verified end to end (2026-12-01)
+
+- `execution(String X.m(..))` weaves only `String`-returning `m`; a same-named `int` method is not
+  woven (`ReturnTypeWeavingTest`).
+- `execution(* X.m(int))` produces a SIGNATURE matcher, not a name-only one; `(..)` stays name-only
+  (`WildcardRuntimePointcutTest`).
+- Bare `java.lang` type names in a parameter list (`String`, `Integer`, ...) are expanded to their
+  fully-qualified form so the transformer's binary-name match finds them; other bare names are left
+  as-is and fail to match rather than being guessed.
+
