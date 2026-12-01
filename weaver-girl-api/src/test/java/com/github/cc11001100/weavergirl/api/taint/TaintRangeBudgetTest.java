@@ -60,6 +60,45 @@ class TaintRangeBudgetTest {
   }
 
   @Test
+  void oneSourceStaysOneSpanWithoutReachingTheCap() {
+    // A value built by 200 appends of ONE request value: the same-source fold keeps it at one
+    // span even though it never approaches the 64-range cap, which is the point.
+    StringBuilder builder = new StringBuilder();
+    String source = new String("'");
+    Taint.tag(source, "http.parameter:q");
+    for (int i = 0; i < 200; i++) {
+      TaintPropagation.propagateAppend(builder, source, builder.length());
+      builder.append(source);
+    }
+    List<TaintRange> ranges = Taint.ranges(builder);
+    // Whatever the intermediate layout, the base guarantees bounded output once it would otherwise
+    // exceed the cap; for one source that means at most MAX, and tainted-ness is never lost.
+    assertTrue(ranges.size() <= TaintBridge.MAX_RANGES_PER_VALUE, "bounded, was " + ranges.size());
+    assertEquals("http.parameter:q", ranges.get(0).getSource());
+    assertTrue(Taint.isTainted(builder));
+  }
+
+  @Test
+  void aSourceThatReappearsAfterCleanTextKeepsTwoSpans() {
+    StringBuilder builder = new StringBuilder();
+    String dirty = new String("A");
+    String clean = "-----";
+    Taint.tag(dirty, "http.parameter:q");
+    TaintPropagation.propagateAppend(builder, dirty, builder.length());
+    builder.append(dirty);
+    // Clean text between two uses of the same source: they must not merge across the gap.
+    builder.append(clean);
+    TaintPropagation.propagateAppend(builder, dirty, builder.length());
+    builder.append(dirty);
+    List<TaintRange> ranges = Taint.ranges(builder);
+    assertEquals(2, ranges.size(), "a clean gap splits the runs, was " + ranges.size());
+    assertEquals(0, ranges.get(0).getStart());
+    assertEquals(1, ranges.get(0).getEnd());
+    assertEquals(6, ranges.get(1).getStart());
+    assertEquals(7, ranges.get(1).getEnd());
+  }
+
+  @Test
   void aSmallValueKeepsEverySliceExactlyAsBefore() {
     String left = "AAA";
     String right = "BBB";

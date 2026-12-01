@@ -2,6 +2,7 @@ package com.github.cc11001100.weavergirl.api.taint;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -383,12 +384,57 @@ public final class TaintBridge {
     ArrayList<Range> existing = top.marks.get(value);
     if (existing == null) {
       top.marks.put(value, ranges);
-    } else {
-      existing.addAll(ranges);
-      if (existing.size() > MAX_RANGES_PER_VALUE) {
-        top.marks.put(value, coalesce(existing));
+      return;
+    }
+    // Merge the new ranges into the existing list BEFORE folding: folding must see both, or a new
+    // range lands after the fold and a later fold never touches it.
+    existing.addAll(ranges);
+    // Same-source folding: a source that grows in touching runs folds into one span as it is
+    // appended, so a long value built from one request value never accumulates one span per append.
+    ArrayList<Range> folded = foldSameSource(existing);
+    // Many distinct sources can still exceed the hard cap; then keep the widest spans only.
+    if (folded.size() > MAX_RANGES_PER_VALUE) {
+      folded = coalesce(folded);
+    }
+    top.marks.put(value, folded);
+  }
+
+  /**
+   * Collapse touching or overlapping ranges of one source into one span without sorting the whole
+   * list: walk the ranges and merge into a small source-indexed table. Below ~2 ranges there is
+   * nothing to do. This is the "fingerprint the source" half of bounded amplification — a long
+   * string assembled from one request value keeps one span per source instead of one per append.
+   */
+  static ArrayList<Range> foldSameSource(ArrayList<Range> ranges) {
+    ArrayList<Range> out = new ArrayList<Range>(ranges.size());
+    // A tiny open-addressed table from source to the index of its current run in `out`.
+    HashMap<String, Integer> bySource = new HashMap<String, Integer>();
+    for (int i = 0; i < ranges.size(); i++) {
+      Range range = ranges.get(i);
+      if (range.source == null || range.start >= range.end) {
+        continue;
+      }
+      Integer at = bySource.get(range.source);
+      if (at == null) {
+        bySource.put(range.source, out.size());
+        out.add(range);
+        continue;
+      }
+      int index = at.intValue();
+      Range current = out.get(index);
+      // Merge only into the most recent run of this source. Ranges are produced in append order,
+      // so a source that recurs later gets a new run; that keeps the fold from claiming a span it
+      // does not cover (the gap between runs stays clean).
+      if (range.start <= current.end) {
+        out.set(index, new Range(current.start, Math.max(current.end, range.end), current.source));
+      } else {
+        // The same source reappears after clean text: start a new run (keep both spans).
+        out.add(range);
+        // Point the table at the new run so later touching ranges merge into it.
+        bySource.put(range.source, out.size() - 1);
       }
     }
+    return out;
   }
 
   /**
