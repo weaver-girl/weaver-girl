@@ -116,7 +116,10 @@ public class PointcutExpression {
     this.handlerExceptionType = handlerExceptionType;
     this.cflowExpression = cflowExpression;
     this.ifCondition = ifCondition;
-    if (type == Type.CFLOW) {
+    // Every expression that reads the cflow stack must turn the stack on: cflow(), cflowbelow() and
+    // withincode() all evaluate against it. Only CFLOW used to set this, so a pointcut that used
+    // cflowbelow(...) or withincode(...) on its own never pushed a frame and could never match.
+    if (type == Type.CFLOW || type == Type.CFLOW_BELOW || type == Type.WITHIN_CODE) {
       cflowTrackingRequired = true;
     }
   }
