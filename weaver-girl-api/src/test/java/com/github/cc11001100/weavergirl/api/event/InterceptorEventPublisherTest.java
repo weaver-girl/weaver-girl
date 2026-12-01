@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.api.event;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,6 +59,44 @@ class InterceptorEventPublisherTest {
       assertEquals(Tracer.getCurrentSpan().getTraceId(), recorded.getAttributes().get("traceId"));
       assertEquals("", recorded.getAttributes().get("detail"));
       assertTrue(captured.toString().contains("listener failed"));
+    } finally {
+      System.setErr(original);
+      publisher.removeListener(broken);
+      publisher.removeListener(recording);
+    }
+  }
+
+  @Test
+  void aListenerThatThrowsAnErrorIsContainedToo() {
+    // publish() runs on the interception hot path; a consumer throwing an Error (OOM, a broken
+    // plugin) must be contained like an Exception, or it propagates into the target application.
+    InterceptorEventPublisher publisher = InterceptorEventPublisher.getInstance();
+    final AtomicInteger seen = new AtomicInteger();
+    InterceptorEventListener broken =
+        new InterceptorEventListener() {
+          @Override
+          public void onEvent(InterceptorEvent event) {
+            throw new StackOverflowError("boom");
+          }
+        };
+    InterceptorEventListener recording =
+        new InterceptorEventListener() {
+          @Override
+          public void onEvent(InterceptorEvent event) {
+            seen.incrementAndGet();
+          }
+        };
+    PrintStream original = System.err;
+    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    System.setErr(new PrintStream(captured));
+    publisher.addListener(broken);
+    publisher.addListener(recording);
+    try {
+      assertDoesNotThrow(
+          () -> publisher.publish(LifecycleEvents.plugin(LifecycleEvents.PHASE_INIT, "demo", true, null)),
+          "an Error from a listener must not propagate out of publish()");
+      assertEquals(1, seen.get(), "the next listener still runs after one throws an Error");
+      assertTrue(captured.toString().contains("boom"));
     } finally {
       System.setErr(original);
       publisher.removeListener(broken);

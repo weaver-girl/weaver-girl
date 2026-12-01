@@ -105,22 +105,36 @@ public class InterceptorEventPublisher {
     event = stampActiveSpan(event);
     // Governance runs first: a transformer can redact or drop the event before any listener,
     // exporter or the history sees it.
-    event = EventTransformers.transform(event);
+    // publish() runs inside interceptor callbacks (the hot path). A transformer, listener or
+    // exporter that throws must not propagate into the target application, and must not be caught
+    // as Exception only: an Error (OOM, StackOverflow, a broken plugin) is exactly what must be
+    // contained here too. Each stage is isolated independently so one failing consumer does not
+    // stop the others.
+    try {
+      event = EventTransformers.transform(event);
+    } catch (Throwable t) {
+      System.err.println("[weaver-girl] Event transformer threw: " + t.getMessage());
+      return;
+    }
     if (event == null) {
       return;
     }
-    recordHistory(event);
+    try {
+      recordHistory(event);
+    } catch (Throwable t) {
+      System.err.println("[weaver-girl] Event history threw: " + t.getMessage());
+    }
     for (InterceptorEventListener listener : listeners) {
       try {
         listener.onEvent(event);
-      } catch (Exception e) {
-        System.err.println("[weaver-girl] Event listener threw exception: " + e.getMessage());
+      } catch (Throwable t) {
+        System.err.println("[weaver-girl] Event listener threw exception: " + t.getMessage());
       }
     }
     try {
       ExporterRegistry.exportEvent(event);
-    } catch (Exception e) {
-      System.err.println("[weaver-girl] ExporterRegistry threw exception: " + e.getMessage());
+    } catch (Throwable t) {
+      System.err.println("[weaver-girl] ExporterRegistry threw exception: " + t.getMessage());
     }
   }
 
