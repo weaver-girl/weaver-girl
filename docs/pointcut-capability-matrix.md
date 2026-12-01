@@ -15,12 +15,15 @@ were missing before this review.
 | `execution(ret Class.method(params))` | method body | supported |
 | `call(ret Class.method(params))` | call site — alias of execution here (no call-site weaving) | supported (documented alias) |
 | `within(pkg..)` | class in a package subtree | supported (`..` and `*`) |
-| `get(...)` / `set(...)` | field read/write | via `@OnFieldGet` / `@OnFieldSet` + `FieldPointcut` (annotations), not the AspectJ expression syntax |
+
 | `handler(Exception)` | catch block | supported (matches `handler` methods today; see the factory javadoc) |
 | `@annotation(Ann)` | annotated method | supported |
 | `@within(Ann)` | class annotated | supported |
 | `@target(Ann)` | target annotated (runtime) | supported |
 | `@args(Ann, i)` | argument annotated (runtime) | supported |
+| `@this(Ann)` | receiving type annotated (runtime) | **added 2026-12-01** |
+| `get(field)` | field read (CFIELD_GET, needs a FieldInterceptor) | **added 2026-12-01** |
+| `set(field)` | field write (CFIELD_SET, needs a FieldInterceptor) | **added 2026-12-01** |
 | `this(typePattern)` | receiving object type (runtime) | **added 2026-12-01** |
 | `target(typePattern)` | invoked object type (runtime) | **added 2026-12-01** |
 | `args(typePattern, ..)` | runtime argument types | **added 2026-12-01** |
@@ -42,8 +45,11 @@ were missing before this review.
   behaviour use `withincode(...)`, which includes the enclosing frame.
 - **`get(...)`/`set(...)`** are expressed through the annotation/`FieldPointcut` API rather than the
   expression string. `execution`/`withincode`/`args`/`target`/`this` cover the method vocabulary.
-- **`@this(...)`** (annotation on the receiving object) is not yet a distinct expression; `@target`
-  covers the common case where target and this are the same object in a hook base.
+- **Return type in `execution(...)`** is retained for display fidelity and matching is by class/method
+  name and parameter signature only, not the declared return type. `execution(* X.m(..))` and
+  `execution(String X.m(..))` select the same join point here; AspectJ would filter by return type.
+  A hook that needs it reads the return value via {@code MethodInvocation.getReturnValue()} or
+  {@code getReturnType()} inside the advice.
 - **`bean(...)`** (AspectJ's Spring-specific bean pointcut) is not applicable — there is no bean
   container here; use `@within`/`within` for Spring beans.
 
