@@ -3,7 +3,6 @@ package com.github.cc11001100.weavergirl.core.plugin;
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
 import com.github.cc11001100.weavergirl.api.event.LifecycleEvents;
-import com.github.cc11001100.weavergirl.api.plugin.PluginHealthRegistry;
 import com.github.cc11001100.weavergirl.api.plugin.PluginInfo;
 import com.github.cc11001100.weavergirl.api.plugin.PluginManager;
 import com.github.cc11001100.weavergirl.api.plugin.PluginManagerHolder;
@@ -13,9 +12,6 @@ import com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,13 +39,9 @@ public class DefaultPluginManager implements PluginManager {
   private final ConcurrentHashMap<WeaverPlugin, PluginEntry> pluginEntries = new ConcurrentHashMap<>();
 
   /**
-   * Background health check scheduler. Periodically evaluates plugin health based on performance metrics.
+   * Background health check scheduler and its evaluation, split into {@link PluginHealthMonitor}.
    */
-  private final ScheduledExecutorService healthCheckScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-    Thread t = new Thread(r, "weaver-girl-plugin-health-checker");
-    t.setDaemon(true);
-    return t;
-  });
+  private PluginHealthMonitor healthMonitor;
 
   /**
    * Health check interval in seconds. Configurable via system property.
@@ -115,7 +107,14 @@ public class DefaultPluginManager implements PluginManager {
     }
 
     // Start periodic health checks
-    startHealthCheckScheduler();
+    this.healthMonitor =
+        new PluginHealthMonitor(
+            pluginEntries::values,
+            healthCheckIntervalSeconds,
+            degradedErrorRateThreshold,
+            unhealthyErrorRateThreshold,
+            degradedDurationThresholdMs);
+    this.healthMonitor.start();
   }
 
   /**
@@ -596,94 +595,12 @@ public class DefaultPluginManager implements PluginManager {
   private static final String[] DEFINITION_KIND_MARKERS = {"field", "catch"};
 
   /**
-   * Start the periodic health check scheduler.
-   */
-  private void startHealthCheckScheduler() {
-    if (healthCheckIntervalSeconds <= 0) {
-      log.info("[PluginManager] Health check scheduler disabled (interval <= 0)");
-      return;
-    }
-    healthCheckScheduler.scheduleAtFixedRate(
-        this::evaluatePluginHealth,
-        healthCheckIntervalSeconds,
-        healthCheckIntervalSeconds,
-        TimeUnit.SECONDS);
-    log.info(
-        "[PluginManager] Health check scheduler started (interval={}s, degradedErrorRate={}, unhealthyErrorRate={}, degradedDurationMs={})",
-        healthCheckIntervalSeconds,
-        degradedErrorRateThreshold,
-        unhealthyErrorRateThreshold,
-        degradedDurationThresholdMs);
-  }
-
-  /**
-   * Evaluate health of all active plugins based on performance metrics.
-   * Plugins with high error rates or slow average duration are marked as degraded or unhealthy.
-   */
-  private void evaluatePluginHealth() {
-    try {
-      for (PluginEntry entry : new ArrayList<>(pluginEntries.values())) {
-        if (entry.state != PluginState.ACTIVE) {
-          continue;
-        }
-        entry.refreshMetrics();
-        com.github.cc11001100.weavergirl.api.plugin.PluginPerformanceTracker.PluginMetricsSnapshot metrics = entry.metrics;
-        if (metrics == null || metrics.getInvocationCount() < 10) {
-          // Not enough data to evaluate; report as healthy
-          PluginHealthRegistry.reportHealthy(entry.plugin.name());
-          continue;
-        }
-
-        double errorRate = metrics.getErrorRate();
-        double avgDuration = metrics.getAvgDurationMs();
-
-        if (errorRate >= unhealthyErrorRateThreshold) {
-          PluginHealthRegistry.reportUnhealthy(
-              entry.plugin.name(),
-              String.format(
-                  "Error rate %.2f%% exceeds threshold %.2f%%",
-                  errorRate * 100,
-                  unhealthyErrorRateThreshold * 100));
-          log.warn(
-              "[PluginManager] Plugin '{}' marked unhealthy: error rate={:.2f}%, avgDuration={}ms",
-              entry.plugin.name(),
-              errorRate * 100,
-              avgDuration);
-        } else if (errorRate >= degradedErrorRateThreshold
-            || avgDuration >= degradedDurationThresholdMs) {
-          PluginHealthRegistry.reportDegraded(
-              entry.plugin.name(),
-              String.format(
-                  "Error rate %.2f%% or avg duration %.2fms exceeds threshold",
-                  errorRate * 100,
-                  avgDuration));
-          log.info(
-              "[PluginManager] Plugin '{}' marked degraded: error rate={:.2f}%, avgDuration={}ms",
-              entry.plugin.name(),
-              errorRate * 100,
-              avgDuration);
-        } else {
-          PluginHealthRegistry.reportHealthy(entry.plugin.name());
-        }
-      }
-    } catch (Throwable t) {
-      log.error("[PluginManager] Health check evaluation failed: {}", t.getMessage(), t);
-    }
-  }
-
-  /**
    * Stop the health check scheduler. Called during shutdown.
    */
   public void shutdown() {
-    healthCheckScheduler.shutdown();
-    try {
-      if (!healthCheckScheduler.awaitTermination(5, TimeUnit.SECONDS)) {
-        healthCheckScheduler.shutdownNow();
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
+    if (healthMonitor != null) {
+      healthMonitor.stop();
     }
-    log.info("[PluginManager] Health check scheduler stopped");
   }
 
   /** Internal tracking entry for a managed plugin. */
@@ -700,7 +617,8 @@ public class DefaultPluginManager implements PluginManager {
     }
   }
 
-  private static class PluginEntry {
+  /** Package-visible so {@link PluginHealthMonitor} can read state/metrics; still an implementation detail. */
+  static class PluginEntry {
     final WeaverPlugin plugin;
     volatile PluginState state;
     final long loadedAt;
