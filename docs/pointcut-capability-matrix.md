@@ -28,8 +28,8 @@ were missing before this review.
 | `target(typePattern)` | invoked object type (runtime) | **added 2026-12-01** |
 | `args(typePattern, ..)` | runtime argument types | **added 2026-12-01** |
 | `cflow(expr)` | control flow | supported |
-| `cflowbelow(expr)` | control flow below | **added 2026-12-01** |
-| `withincode(Class.method)` | inside a named method | **added 2026-12-01** |
+| `cflowbelow(expr)` | control flow below | **added 2026-12-01**; call-stack tracking fixed 2026-12-02 (used alone it previously never matched) |
+| `withincode(Class.method)` | inside a named method | **added 2026-12-01**; same tracking fix 2026-12-02 |
 | `if(condition)` | runtime boolean | supported (lightweight condition language) |
 | `&&`, `||`, `!`, `( )` | composition | supported |
 | `subclassOf(Class)`, `implementing(Interface)` | type hierarchy | supported |

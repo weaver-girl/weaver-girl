@@ -190,6 +190,37 @@ class CatchAdviceTest {
     assertNull(result, "an interceptor that only observes requests no change, so dispatch stays null");
   }
 
+  /**
+   * The catch callback window must be marked while it runs, so a woven call the callback itself makes
+   * is not caught by this same hook and recurses. The guard is entered around the callback and cleared
+   * afterwards even if the callback throws; before this fix the entry check existed but nothing set the
+   * flag for the callback, so nested calls re-entered.
+   */
+  @Test
+  void dispatch_callbackRunsInsideTheReEntrancyGuard() throws Exception {
+    boolean[] markedInside = {false};
+    boolean[] markedAfter = {true};
+    AbstractCatchInterceptor interceptor =
+        new AbstractCatchInterceptor() {
+          @Override
+          public void onCatch(CatchInvocation invocation) {
+            markedInside[0] = InterceptorHolder.isInCallback();
+          }
+
+          @Override
+          public CatchPointcut[] catchPointcuts() {
+            return new CatchPointcut[] {anyExceptionInSampleClass()};
+          }
+        };
+    registerCatchInterceptor(registry, "guard-test", interceptor);
+
+    CatchAdvice.dispatch(SampleClass.class, method("doWork"), new RuntimeException("boom"), registry);
+
+    assertTrue(markedInside[0], "the callback must run with the re-entrancy guard set");
+    markedAfter[0] = InterceptorHolder.isInCallback();
+    assertFalse(markedAfter[0], "the guard must be cleared after the callback returns");
+  }
+
   @Test
   void dispatch_nonMatchingExceptionType_interceptorNotInvoked() throws Exception {
     boolean[] called = {false};

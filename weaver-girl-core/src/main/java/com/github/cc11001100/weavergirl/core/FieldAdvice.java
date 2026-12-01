@@ -249,6 +249,10 @@ public class FieldAdvice {
               continue;
             }
             long hookStart = HookTelemetry.startNanos();
+            // Mark the callback window so a woven field access made *inside* the callback does not
+            // re-enter: the entry check above only guards the outer call, not what the callback itself
+            // triggers. Without this, a field interceptor that touches another woven field recurses.
+            InterceptorHolder.enterCallback();
             try {
               if (writeValue != null) {
                 // putfield access: invoke onFieldSet
@@ -276,6 +280,8 @@ public class FieldAdvice {
             } catch (Throwable e) {
               InterceptorHolder.logInterceptorError(def.getName(), "field", e);
               HookTelemetry.record(def.getName(), false, hookStart);
+            } finally {
+              InterceptorHolder.exitCallback();
             }
           }
         }

@@ -100,6 +100,12 @@ public class AsyncArgumentAdvice {
       if (!InterceptorHolder.isInterceptionEnabled()) {
         return;
       }
+      // Re-entrancy guard, matching the method/field/catch advices: a rewrite callback that itself
+      // triggers a woven call must not re-enter the rewrite path. The enterCallback() below sets the
+      // flag for the callback window, so this check is what makes it actually stop the nesting.
+      if (InterceptorHolder.isInCallback()) {
+        return;
+      }
       InterceptorHolder.incrementInterceptorInvocationCount();
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
       if (registry == null) {
@@ -135,6 +141,9 @@ public class AsyncArgumentAdvice {
           continue;
         }
         long hookStart = HookTelemetry.startNanos();
+        // ARGUMENT_REWRITE's before callback runs application code too; mark the window so a woven call
+        // it makes does not re-enter this rewrite path.
+        InterceptorHolder.enterCallback();
         try {
           def.getInterceptor().before(invocation);
           HookTelemetry.record(def.getName(), true, hookStart);
@@ -142,6 +151,8 @@ public class AsyncArgumentAdvice {
           invocation.setSkipMethod(false);
           InterceptorHolder.logInterceptorError(def.getName(), "before", e);
           HookTelemetry.record(def.getName(), false, hookStart);
+        } finally {
+          InterceptorHolder.exitCallback();
         }
       }
 

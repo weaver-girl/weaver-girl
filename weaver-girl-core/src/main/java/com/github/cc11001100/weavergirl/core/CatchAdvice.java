@@ -171,12 +171,17 @@ public class CatchAdvice {
             }
             matched = true;
             long hookStart = HookTelemetry.startNanos();
+            // A catch callback that itself triggers a woven call must not be caught by the same hook:
+            // mark the callback window so the entry check above blocks the nested dispatch.
+            InterceptorHolder.enterCallback();
             try {
               catchInterceptor.onCatch(invocation);
               HookTelemetry.record(def.getName(), true, hookStart);
             } catch (Throwable e) {
               InterceptorHolder.logInterceptorError(def.getName(), "catch", e);
               HookTelemetry.record(def.getName(), false, hookStart);
+            } finally {
+              InterceptorHolder.exitCallback();
             }
           }
         }

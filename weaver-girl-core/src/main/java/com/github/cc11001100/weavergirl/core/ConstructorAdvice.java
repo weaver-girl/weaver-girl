@@ -103,12 +103,16 @@ public class ConstructorAdvice {
             continue; // circuit breaker is open
           }
           long hookStart = HookTelemetry.startNanos();
+          // The constructor's before callback can call woven code; mark the window so it does not re-enter.
+          InterceptorHolder.enterCallback();
           try {
             def.getInterceptor().before(invocation);
             HookTelemetry.record(def.getName(), true, hookStart);
           } catch (Throwable e) {
             InterceptorHolder.logInterceptorError(def.getName(), "before", e);
             HookTelemetry.record(def.getName(), false, hookStart);
+          } finally {
+            InterceptorHolder.exitCallback();
           }
         }
       }

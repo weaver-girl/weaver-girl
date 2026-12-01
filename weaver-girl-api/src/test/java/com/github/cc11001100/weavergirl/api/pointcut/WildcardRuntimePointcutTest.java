@@ -146,6 +146,17 @@ class WildcardRuntimePointcutTest {
   }
 
   @Test
+  void beanMatchesByClassNameBecauseThereIsNoContainer() {
+    PointcutParser parser = PointcutParser.getInstance();
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut p =
+        parser.parse("bean(*Service)").toPointcut();
+    assertTrue(p.matches("com.example.UserService", "any"),
+        "bean(*Service) matches a class whose name ends in Service");
+    assertFalse(p.matches("com.example.Repository", "any"));
+    assertThrows(IllegalArgumentException.class, () -> parser.parse("bean()"));
+  }
+
+  @Test
   void atArgsMatchesTheRuntimeArgumentTypeNotTheDeclaredType() {
     // @args(...) is Spring's runtime form: it matches when the actual argument object's class carries
     // the annotation, including a subtype whose declared type had none.
@@ -210,5 +221,32 @@ class WildcardRuntimePointcutTest {
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("args()"));
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("target()"));
     assertThrows(IllegalArgumentException.class, () -> PointcutParser.getInstance().parse("this()"));
+  }
+
+  /**
+   * cflowbelow() and withincode() read the same call stack cflow() does, so building either of them
+   * must turn call-stack tracking on. Only {@code Type.CFLOW} used to do that, which meant a pointcut
+   * that used cflowbelow(...) or withincode(...) alone never got a frame pushed and could never match
+   * a real caller — it parsed, reported "any" class matcher, and silently fired zero times.
+   */
+  @Test
+  void cflowBelowAndWithinCodeRequireCallStackTracking() throws Exception {
+    java.lang.reflect.Field required =
+        PointcutExpression.class.getDeclaredField("cflowTrackingRequired");
+    required.setAccessible(true);
+    // The flag is process-wide; start from false so the assertion is about this expression alone.
+    required.set(null, false);
+    try {
+      PointcutParser.getInstance().parse("cflowbelow(execution(* com.example.Caller.call(..)))");
+      assertTrue(PointcutExpression.isCflowTrackingRequired(), "cflowbelow must track the call stack");
+
+      required.set(null, false);
+      PointcutParser.getInstance().parse("withincode(com.example.Caller.call)");
+      assertTrue(PointcutExpression.isCflowTrackingRequired(), "withincode must track the call stack");
+    } finally {
+      // Leave the process-wide flag as finding the test does not depend on: reset it so later tests
+      // (and any full-suite run) start from the same default.
+      required.set(null, false);
+    }
   }
 }

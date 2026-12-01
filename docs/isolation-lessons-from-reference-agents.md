@@ -107,6 +107,13 @@ interceptor callback runs inside enter/exitCallback. The check is one ThreadLoca
 common not-in-a-callback path. `InterceptAdviceTest` pins that a nested call inside a callback is
 not intercepted and the same call outside it is.
 
+> **Correction (2026-12-02):** this claim was true for the method, constructor and static-init
+> advices but not for field, catch or argument-rewrite. Those had the entering `isInCallback()`
+> check but never set the flag around the callback itself, so a callback that touched another woven
+> call re-entered — the exact recursion the guard exists to stop. All four now wrap the callback in
+> `enterCallback()/finally exitCallback()`, `AsyncArgumentAdvice` gained the missing entry check, and
+> `CatchAdviceTest.dispatch_callbackRunsInsideTheReEntrancyGuard` pins it.
+
 ## 5. Symbol compatibility between a plugin and the instrumented library (muzzle)
 
 OpenTelemetry ships **muzzle**: a Gradle plugin collects, at build time, every class/method/field a

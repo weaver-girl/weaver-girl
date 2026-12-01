@@ -85,6 +85,18 @@ expected: <0.0> but was: <1.9E8 ~ 6.4E8>   （8 次运行数字不同、现象�
    （jdbc/hikari、redis、kafka、okhttp、dubbo、mybatis、mongo、rocketmq、druid、feign）；
    把 `*PluginTest` 从"断言注册"升级为 `PluginTestHarness.weave()` 真织入一个 stand-in 类并断言回调。
 
+### 已在本评估中修掉的引擎硬伤（第 4 路审计发现，均已验证）
+
+- **re-entrancy guard 覆盖缺口** —— `FieldAdvice`/`CatchAdvice`/`AsyncArgumentAdvice`/
+  `ConstructorAdvice` 的入口有 `isInCallback()` 检查，但回调体没有 `enterCallback()`，回调内触发的
+  嵌套被织入调用不会被挡（方法路径有挡、字段/捕获/参数改写没有），是一个无限递归窗口。已统一包上
+  `enterCallback()/…/finally exitCallback()`，加 `CatchAdviceTest.dispatch_callbackRunsInsideTheReEntrancyGuard`
+  回归（无修复必红）。
+- **`cflowbelow`/`withincode` 单独使用恒不命中** —— `cflowTrackingRequired` 只在构造 `Type.CFLOW` 时置位，
+  而 `cflowbelow`/`withincode` 同样依赖该调用栈；单独用它们时前端不推送帧，`evaluateCflow` 恒 false。
+  已在构造时对三者都置位，加 `WildcardRuntimePointcutTest.cflowBelowAndWithinCodeRequireCallStackTracking`
+  回归（无修复必红）。
+
 ### P1 —— 首个补丁窗口
 
 5. **第三方入口收口**：模板改成解析已发布坐标（Central 或 JitPack 二选一），补 `META-INF/weavergirl-capabilities`，
@@ -94,6 +106,17 @@ expected: <0.0> but was: <1.9E8 ~ 6.4E8>   （8 次运行数字不同、现象�
 7. **内置插件版本治理**：126 个 jar 补 `weaver-girl-plugin.properties`（version/apiVersion=项目版本），
    release-gate 检查"每个插件都声明且一致"；`/plugins` 返回 incompatible/failed 原因并出对应指标。
 8. **文档收口**：`docs/` 加索引；过程/审计文档移入 `docs/internal/`；恢复 Javadoc 门禁（doclint 开 html,syntax,reference）。
+
+### 仍未修、须写进 known-limitations 的项（第 4 路审计）
+
+- **`PerInstanceStore` 强引用**：`pertarget()/perthis()` 对 per-request 对象会永久持有；11-19 评估已列，
+  实现仍未改弱引用。`ReturnVersion.LATEST_SNAPSHOT` 每次返回都持最后一个返回值（强引用）。
+- **`DefaultPluginManager.shutdown()` 未接入 agent 关闭流程**：健康检查调度线程在 agent 运行期常驻（daemon，不阻退出）。
+- **`maxTransformations` 是累计计数**：`reinstallAndRetransform` 不重置，长时间运行 + 多次热重载后新类可能被上限拒绝。
+- **性能数字自证不一致**：README/RELEASE 的 88–335 ns 与 11-19 同机探针 663–691 ns 相差约 2 倍（基准自述 forks=0、共享机 ±20–30%）；
+  `verify-benchmarks.sh` 只守 1 条端到端 scenario，且不在 CI。对外应只承诺"相对回归"，不承诺绝对 ns。
+- **"语法兼容 ≠ 语义相同"**：`call` 是 execution 别名、`handler` 匹配名为 handler 的方法、`bean` 按类名、
+  `get/set` 是 accessor、`if()` 未知条件默认放行——点切面矩阵的 `supported` 需配一句"语义差异"注解。
 
 ### P2 —— 1.x 生态
 
