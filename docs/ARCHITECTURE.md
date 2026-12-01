@@ -189,7 +189,7 @@ plugin mirror is nearly free on its own and is only worth turning off alongside 
 
 `WeaverTransformer.install(Instrumentation)` creates a ByteBuddy `AgentBuilder` pipeline that:
 
-1. **Injects helper classes** into the Bootstrap ClassLoader via `BootstrapInjection` -- required so that `InterceptAdvice` and `InterceptorHolder` are visible when instrumenting `java.*`/`javax.*` classes
+1. **Injects helper classes** into the Bootstrap ClassLoader via Byte Buddy's `AgentBuilder.InjectionStrategy.UsingInstrumentation` -- required so that `InterceptAdvice` and `InterceptorHolder` are visible when instrumenting `java.*`/`javax.*` classes. (The earlier hand-written `BootstrapInjection` that appended the whole agent jar was removed: it split Byte Buddy across loaders; the strategy extracts only the needed helpers.)
 2. **Builds an exclusion matcher** that skips:
    - JDK internals (`sun.*`, `jdk.internal.*`, `com.sun.*`)
    - Agent's own packages (`com.github.cc11001100.weavergirl.*`, `com.github.cc11001100.weavergirl.shade.*`)

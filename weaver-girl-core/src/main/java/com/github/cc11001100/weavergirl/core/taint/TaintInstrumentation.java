@@ -138,7 +138,7 @@ public final class TaintInstrumentation {
     }
     // Keep a strong reference rather than inlining it: the bootstrap loader reads the jar during
     // later class loading, so it must outlive the install. Closing it raises "ZipFile closed" on
-    // some JVMs (the same reason BootstrapInjection keeps its JarFile open).
+    // some JVMs.
     bridgeJar = new JarFile(jar);
     instrumentation.appendToBootstrapClassLoaderSearch(bridgeJar);
   }
