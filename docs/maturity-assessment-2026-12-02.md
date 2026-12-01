@@ -109,16 +109,36 @@ expected: <0.0> but was: <1.9E8 ~ 6.4E8>   （8 次运行数字不同、现象�
    release-gate 检查"每个插件都声明且一致"；`/plugins` 返回 incompatible/failed 原因并出对应指标。
 8. **文档收口**：`docs/` 加索引；过程/审计文档移入 `docs/internal/`；恢复 Javadoc 门禁（doclint 开 html,syntax,reference）。
 
-### 仍未修、须写进 known-limitations 的项（第 4 路审计）
+### 本轮已修掉（2026-12-02 第二轮修复）
 
-- **`PerInstanceStore` 强引用**：`pertarget()/perthis()` 对 per-request 对象会永久持有；11-19 评估已列，
-  实现仍未改弱引用。`ReturnVersion.LATEST_SNAPSHOT` 每次返回都持最后一个返回值（强引用）。
-- **`DefaultPluginManager.shutdown()` 未接入 agent 关闭流程**：健康检查调度线程在 agent 运行期常驻（daemon，不阻退出）。
-- **`maxTransformations` 是累计计数**：`reinstallAndRetransform` 不重置，长时间运行 + 多次热重载后新类可能被上限拒绝。
+- ~~**`PerInstanceStore` 强引用**~~ **已修**：改为身份弱引用 key（`IdentityWeakKey` + `ReferenceQueue`），
+  被回收的 target 在下一次写入时清除；`PerInstanceStoreTest.aCollectedTargetIsNotRetained` 证明（旧强引用版本必红）。
+- ~~**`DefaultPluginManager.shutdown()` 未接入**~~ **已修**：`WeaverGirl.shutdown()` 现在调用它，停止健康检查调度线程。
+- ~~**`maxTransformations` 累计不重置**~~ **已修**：`reinstallAndRetransform` 开头重置（每次重装独立计量），
+  `WeaverTransformerInstallTest.reinstallResetsTheTransformationCap` 钉住。
+- ~~**Docker HEALTHCHECK 在 dash 下必坏**~~ **已修**：改 `bash -c`（Temurin 8 有 bash、`/dev/tcp` 可用）；
+  真实 200 服务下 `HEALTHCHECK OK`，旧 sh 版报 `No such file or directory`。
+- ~~**`endpointAuthToken` 不覆盖 health/prometheus/diagnostics**~~ **已修**：新增 `EndpointBinding.authenticate()`
+  包装器，四个端点统一鉴权；`DiagnosticsPluginTest.endpointAuthTokenProtectsTheKillSwitch` 证明未带 token 的
+  `POST /agent/interception` 返回 401 且不能关拦截。
+- ~~**api 的 module-info 缺 `requires`**~~ **已修**：补 `requires java.instrument` 与 `requires jdk.httpserver`，
+  导出 `api.util`。
+- ~~**`@since` 失真**~~ **已修**：`1.1.0..1.10.0` 全部归为 `1.0.0`（它们在 v1.0.0 tag 上就已随包发布）。
+  另把 `getInstrumentation()`/`registerTransformer()` 标为实验性（Javadoc），`suppressProcessStart` 注明为测试钩子。
+- ~~**LICENSE 版权主体**~~ 已改为 `2026 weaver-girl contributors`。
+- ~~**死配置键被文档当生效**~~ `weaver-example.yml`、`troubleshooting.md`、`ARCHITECTURE.md` 改指真实 agent 参数
+  （`samplingRate` / `circuitBreakerThreshold` / `circuitBreakerCooldownMs`）。
+
+### 仍未修（须写进 known-limitations）
+
+- **`ReturnVersion.LATEST_SNAPSHOT`**：按方法签名保留最后一个返回值（有界于方法数、是设计语义），非泄漏；
+  若返回值是大对象且长期不更新，可在 1.x 改为弱引用或可配置保留策略。
 - **性能数字自证不一致**：README/RELEASE 的 88–335 ns 与 11-19 同机探针 663–691 ns 相差约 2 倍（基准自述 forks=0、共享机 ±20–30%）；
   `verify-benchmarks.sh` 只守 1 条端到端 scenario，且不在 CI。对外应只承诺"相对回归"，不承诺绝对 ns。
 - **"语法兼容 ≠ 语义相同"**：`call` 是 execution 别名、`handler` 匹配名为 handler 的方法、`bean` 按类名、
   `get/set` 是 accessor、`if()` 未知条件默认放行——点切面矩阵的 `supported` 需配一句"语义差异"注解。
+- **`@stable/@experimental/@internal` 分级**尚未引入（只有 Javadoc prose 标注）；`japicmp` 不覆盖行为变化与
+  `final` 修饰符变化。
 
 ### P2 —— 1.x 生态
 

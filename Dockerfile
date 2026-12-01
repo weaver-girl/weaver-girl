@@ -21,8 +21,11 @@ ENV JAVA_AGENT_OPTS="-javaagent:/opt/weaver-girl/weaver-girl-agent.jar=metricsPo
 # APP_JAR stays empty on purpose: an application image sets it, and the entry point refuses to
 # start without it instead of failing with "Unable to access jarfile".
 ENV APP_JAR=""
+# bash, not sh: Temurin's /bin/sh is dash, which has no /dev/tcp — under sh the probe fails with
+# "cannot create /dev/tcp/...: Directory nonexistent" and the container is permanently unhealthy.
+# bash is present in eclipse-temurin:8-jre, so use it explicitly.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD sh -c 'exec 3<>/dev/tcp/127.0.0.1/9401 && printf "GET /ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3' || exit 1
+  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/9401 && printf "GET /ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3' || exit 1
 
 RUN addgroup --system weaver 2>/dev/null || addgroup weaver; \
     adduser --system --ingroup weaver weaver 2>/dev/null || adduser -S -G weaver weaver

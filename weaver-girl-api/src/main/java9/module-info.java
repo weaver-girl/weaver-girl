@@ -1,4 +1,9 @@
 module com.github.cc11001100.weavergirl.api {
+    // Public signatures use java.lang.instrument (InstrumentationHandle / PluginContext) and
+    // com.sun.net.httpserver (EndpointBinding); a consumer on the module path must actually be able
+    // to read those modules, so declare them here rather than forcing each consumer to.
+    requires java.instrument;
+    requires jdk.httpserver;
     exports com.github.cc11001100.weavergirl.api;
     exports com.github.cc11001100.weavergirl.api.alert;
     exports com.github.cc11001100.weavergirl.api.annotation;
@@ -23,4 +28,5 @@ module com.github.cc11001100.weavergirl.api {
     exports com.github.cc11001100.weavergirl.api.tenant;
     exports com.github.cc11001100.weavergirl.api.topology;
     exports com.github.cc11001100.weavergirl.api.tracing;
+    exports com.github.cc11001100.weavergirl.api.util;
 }

@@ -270,7 +270,7 @@ public interface PluginContext {
    *
    * @param extension the extension to monitor
    * @see HealthCheckExtension
-   * @since 1.2.0
+   * @since 1.0.0
    */
   default void registerHealthCheckExtension(HealthCheckExtension extension) {
     HealthChecks.register(extension);
@@ -288,7 +288,7 @@ public interface PluginContext {
    *
    * @param enricher the enricher to add
    * @see TagEnricher
-   * @since 1.2.0
+   * @since 1.0.0
    */
   default void registerTagEnricher(TagEnricher enricher) {
     TagEnrichers.register(enricher);
@@ -337,7 +337,7 @@ public interface PluginContext {
    *
    * @param processor the processor to add
    * @see MetricProcessor
-   * @since 1.3.0
+   * @since 1.0.0
    */
   default void registerMetricProcessor(MetricProcessor processor) {
     MetricProcessors.register(processor);
@@ -355,7 +355,7 @@ public interface PluginContext {
    *
    * @param transformer the transformer to add
    * @see InterceptorEventTransformer
-   * @since 1.3.0
+   * @since 1.0.0
    */
   default void registerEventTransformer(InterceptorEventTransformer transformer) {
     EventTransformers.register(transformer);
@@ -580,12 +580,17 @@ public interface PluginContext {
    * product's own, bytecode the base has no matcher for, or retransformation of classes loaded
    * before attach. See {@link InstrumentationHandle} for the rules and limits.
    *
+   * <p><b>Experimental.</b> This is the raw escape hatch — it hands out {@code
+   * java.lang.instrument} and lets a plugin define bytes outside the declarative model. The handle
+   * is here to stay, but the exact weaving rules may tighten in a later minor release; prefer the
+   * pointcut API wherever it can express what you need.
+   *
    * <p>The default implementation returns {@code null}: a test double of this interface, and any
    * host that attaches without an {@code Instrumentation}, has no handle to give. The agent's
    * implementation returns the real one.
    *
    * @return the handle, or null when the agent has none
-   * @since 1.0.1
+   * @since 1.0.0
    */
   default java.lang.instrument.Instrumentation getInstrumentation() {
     return null;
@@ -604,7 +609,7 @@ public interface PluginContext {
    *
    * @param transformer the product's transformer
    * @return a handle to retransform and to withdraw early
-   * @since 1.0.1
+   * @since 1.0.0
    */
   default InstrumentationHandle.Retransformation registerTransformer(
       java.lang.instrument.ClassFileTransformer transformer) {

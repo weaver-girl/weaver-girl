@@ -383,9 +383,11 @@ State: CLOSED (reset -- interceptor gets another chance)
 
 The circuit breaker is integrated into `InterceptAdvice` via `InterceptorHolder.shouldInvoke()`, `InterceptorHolder.recordInterceptorSuccess()`, and `InterceptorHolder.recordInterceptorFailure()`.
 
-Configuration via `WeaverConfig`:
-- `circuitBreakerFailures` -- consecutive failures before opening (default: 5)
-- `circuitBreakerCooldown` -- cooldown in milliseconds (default: 30000)
+Configuration via agent arguments (the YAML spellings below are parsed but not consumed; they
+must be passed as agent arguments, e.g.
+`-javaagent:weaver-girl-agent.jar=circuitBreakerThreshold=5,circuitBreakerCooldownMs=30000`):
+- `circuitBreakerThreshold` -- consecutive failures before opening (default: 5)
+- `circuitBreakerCooldownMs` -- cooldown in milliseconds (default: 30000)
 
 ---
 
@@ -536,12 +538,11 @@ Weaver-Girl supports three layers of configuration, resolved in priority order:
 Passed via agent argument: `config=/path/to/weaver.yml`
 
 ```yaml
-# Agent-level settings
-samplingThreshold: 100
-circuitBreakerFailures: 5
-circuitBreakerCooldown: 30000
+# Agent-level settings. NOTE: samplingThreshold / circuitBreakerFailures / circuitBreakerCooldown /
+# logLevel are parsed but not consumed — the live keys are agent arguments
+# (samplingRate, circuitBreakerThreshold, circuitBreakerCooldownMs). See
+# docs/yaml-config-reference.md for the effective key list.
 maxTransformations: 10000
-logLevel: INFO
 excludedClasses:
   - "com.example.internal.*"
 onlyInterceptPackages:

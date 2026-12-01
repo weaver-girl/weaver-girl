@@ -1,6 +1,8 @@
 package com.github.cc11001100.weavergirl.core;
 
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -10,21 +12,21 @@ import java.util.concurrent.ConcurrentHashMap;
  * The framework does not prescribe the contents of the context; interceptors may attach arbitrary
  * state via {@link MethodInvocation#getPerInstance()} / {@link MethodInvocation#setPerInstance(Object)}.
  *
- * <p>Entries are retained for the lifetime of the target object. In practice this is acceptable for
- * most application objects whose lifetimes are bounded by the request/thread scope. For long-lived
- * singletons, the per-instance overhead is negligible because there is only one entry.
- *
- * <p><strong>The store holds the target strongly</strong>, keyed by identity. A pointcut that is
- * instance-bound (pertarget/perthis) over short-lived objects — one per request, one per message —
- * therefore retains every one of them until {@link #remove(Object)} is called or the JVM exits.
- * Call it from the interceptor that owns the object's lifetime; nothing in the framework can guess
- * when a target is done.
+ * <p>Keys are <strong>weak and identity-based</strong>: the store does not keep the target alive,
+ * so an instance-bound pointcut over short-lived objects (one per request, one per message) does
+ * not pin every one of them until the JVM exits. Entries disappear once the target is unreachable.
+ * Explicit {@link #remove(Object)} is still useful to drop state promptly when an object's lifetime
+ * is known; {@code clear()} covers tests and shutdown.
  *
  * @since 1.0.0
  */
 public class PerInstanceStore {
 
-  private static final ConcurrentHashMap<Object, Object> STORE = new ConcurrentHashMap<>();
+  /** Reclaimed weak keys are purged from here on the next write. */
+  private static final ReferenceQueue<Object> COLLECTED = new ReferenceQueue<>();
+
+  private static final ConcurrentHashMap<IdentityWeakKey, Object> STORE =
+      new ConcurrentHashMap<>();
 
   private PerInstanceStore() {}
 
@@ -40,7 +42,17 @@ public class PerInstanceStore {
     if (target == null) {
       return null;
     }
-    return STORE.computeIfAbsent(target, key -> new PerInstanceContext());
+    // A key that maps the weak reference to identity semantics: two lookups of the same live object
+    // are equal, but two objects that override equals() are still distinct keys.
+    IdentityWeakKey key = new IdentityWeakKey(target, COLLECTED);
+    Object context = STORE.get(key);
+    if (context != null) {
+      return context;
+    }
+    purgeCollected();
+    Object created = new PerInstanceContext();
+    Object existing = STORE.putIfAbsent(key, created);
+    return existing != null ? existing : created;
   }
 
   /**
@@ -53,7 +65,7 @@ public class PerInstanceStore {
    */
   public static void remove(Object target) {
     if (target != null) {
-      STORE.remove(target);
+      STORE.remove(new IdentityWeakKey(target, COLLECTED));
     }
   }
 
@@ -66,6 +78,51 @@ public class PerInstanceStore {
    */
   public static void clear() {
     STORE.clear();
+  }
+
+  /** Number of live entries; tests use it to prove a collected target no longer occupies a slot. */
+  static int size() {
+    purgeCollected();
+    return STORE.size();
+  }
+
+  private static void purgeCollected() {
+    Object ref;
+    while ((ref = COLLECTED.poll()) != null) {
+      STORE.remove(ref);
+    }
+  }
+
+  /**
+   * A weak reference to the target that compares by identity, so the map never conflates two
+   * distinct objects that happen to implement {@code equals()}.
+   */
+  private static final class IdentityWeakKey extends WeakReference<Object> {
+    private final int hash;
+
+    IdentityWeakKey(Object referent, ReferenceQueue<Object> queue) {
+      super(referent, queue);
+      this.hash = System.identityHashCode(referent);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof IdentityWeakKey)) {
+        return false;
+      }
+      Object mine = get();
+      Object theirs = ((IdentityWeakKey) other).get();
+      // A cleared referent equals only itself; two live referents equal by identity.
+      return mine != null && mine == theirs;
+    }
   }
 
   /**

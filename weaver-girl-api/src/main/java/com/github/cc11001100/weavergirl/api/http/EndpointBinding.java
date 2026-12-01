@@ -25,12 +25,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <ul>
  *   <li>{@code endpointBindAddress} — the address to bind. Defaults to {@code 127.0.0.1}. Set it to
- *       {@code 0.0.0.0} to expose the endpoint to the network (and then put it behind a firewall or
- *       a proxy, because the endpoints have no authentication).
+ *       {@code 0.0.0.0} to expose the endpoint to the network (and then set {@code endpointAuthToken}
+ *       or put it behind a firewall or a proxy).
  *   <li>{@code endpointMaxThreads} — the executor's thread ceiling. Defaults to 16.
+ *   <li>{@code endpointAuthToken} — when set, every endpoint ({@code /health}, {@code /ready},
+ *       {@code /metrics}, {@code /stats}, {@code POST /agent/interception}, the management API)
+ *       requires {@code Authorization: Bearer <token>}. Empty means no authentication, which is safe
+ *       for the loopback default.
  * </ul>
  *
- * @since 1.0.1
+ * @since 1.0.0
  */
 public final class EndpointBinding {
 
@@ -44,6 +48,28 @@ public final class EndpointBinding {
   private static final int QUEUE_FACTOR = 2;
 
   private EndpointBinding() {}
+
+  /**
+   * Wrap a handler so it enforces the configured bearer token.
+   *
+   * <p>Use this on every endpoint that can be reached when {@code endpointBindAddress} is not
+   * loopback. Empty token means no authentication, so a loopback-only deployment pays one
+   * {@code null} check per request and nothing more.
+   *
+   * @param delegate the handler to protect
+   * @param token the configured token, or null/empty when authentication is off
+   * @return a handler that answers 401 without the token and otherwise delegates unchanged
+   */
+  public static com.sun.net.httpserver.HttpHandler authenticate(
+      final com.sun.net.httpserver.HttpHandler delegate, final String token) {
+    return exchange -> {
+      if (!authorized(exchange.getRequestHeaders().getFirst("Authorization"), token)) {
+        challenge(exchange);
+        return;
+      }
+      delegate.handle(exchange);
+    };
+  }
 
   /**
    * Bind address for an endpoint, from the agent configuration.

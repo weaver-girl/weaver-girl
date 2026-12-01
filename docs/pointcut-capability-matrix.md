@@ -52,6 +52,13 @@ were missing before this review.
 - **`bean(...)`** (AspectJ's Spring-specific bean pointcut) is not applicable — there is no bean
   container here; use `@within`/`within` for Spring beans.
 
+> **Read "supported" as "syntax accepted, semantics as stated here" — not "identical to AspectJ".**
+> The designators above parse and match, but `call` (execution alias), `handler` (matches a method
+> named `handler`, not a catch block), `bean` (class-name match), `get`/`set` (accessor-method
+> weaving), and `if()` (unknown conditions evaluate to true) each carry a documented difference.
+> A plugin that needs the exact AspectJ semantics must use the annotation/`FieldPointcut` API or an
+> `@Around` hook.
+
 ## Not covered, and why
 
 - **AspectJ-internal pointcuts** (`initialization`, `preinitialization`, `staticinitialization`,

@@ -395,6 +395,10 @@ public class WeaverGirl {
 
     DefaultPluginManager localPluginManager = this.pluginManager;
     if (localPluginManager != null) {
+      // Stop the plugin-health scheduler thread. destroyAll() already cleared the plugin list, and
+      // getLoadedPlugins() is now empty (the loop below is a no-op), so the manager's own lifecycle
+      // has to be closed here or its daemon thread keeps running for the life of the JVM.
+      localPluginManager.shutdown();
       try {
         for (WeaverPlugin plugin : pluginLoader.getLoadedPlugins()) {
           try {

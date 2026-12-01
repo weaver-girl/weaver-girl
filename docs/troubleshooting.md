@@ -44,7 +44,9 @@ java -javaagent:weaver-girl-agent.jar=config=/path/to/weaver.yml -jar your-app.j
 4. **Sampling is reducing interception**
    - Under high load, adaptive sampling may reduce interception rate
    - Check: `SamplingController.getSamplingRate()` via JMX
-   - Set: `samplingThreshold: 999999` in config to effectively disable sampling
+   - Set: `samplingRate=1` as an agent argument (`-javaagent:weaver-girl-agent.jar=samplingRate=1`).
+     Note the YAML key `samplingThreshold` is parsed but not consumed; the live key is the agent
+     argument (see `docs/yaml-config-reference.md`).
 
 5. **Plugin is disabled**
    - Check `disabledPlugins` in your config
@@ -110,7 +112,8 @@ Or in config: `logLevel: DEBUG`
 **Cause:** Too many intercepted methods creating MethodInvocation objects.
 
 **Solutions:**
-1. Enable sampling: `samplingThreshold: 5000`
+1. Enable sampling: pass `samplingRate=1` as an agent argument (the YAML `samplingThreshold` key
+   is not consumed)
 2. Use `onlyInterceptPackages` to limit scope
 3. Disable unnecessary plugins: `disabledPlugins: [method-timing, logging]`
 

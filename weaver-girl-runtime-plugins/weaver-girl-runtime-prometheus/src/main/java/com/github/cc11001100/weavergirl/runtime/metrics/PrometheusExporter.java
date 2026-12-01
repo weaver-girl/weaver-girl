@@ -163,22 +163,39 @@ public class PrometheusExporter implements InterceptorEventListener {
    * @throws IOException if the server cannot bind
    */
   public void start(int port, String bindAddress, int maxThreads) throws IOException {
+    start(port, bindAddress, maxThreads, null);
+  }
+
+  /**
+   * Start the Prometheus metrics HTTP server with an optional bearer token.
+   *
+   * @param port the port to listen on
+   * @param bindAddress the address to bind, or null for the loopback default
+   * @param maxThreads the request-thread ceiling, or a value below 1 for the default
+   * @param authToken the bearer token every scrape must present, or null/empty for none
+   * @throws IOException if the server cannot bind
+   * @since 1.0.0
+   */
+  public void start(int port, String bindAddress, int maxThreads, String authToken)
+      throws IOException {
     server =
         com.github.cc11001100.weavergirl.api.http.EndpointBinding.create(
             bindAddress, port, maxThreads);
     server.createContext(
         "/metrics",
-        exchange -> {
-          String body = renderMetrics();
-          byte[] bytes = body.getBytes("UTF-8");
-          exchange
-              .getResponseHeaders()
-              .set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-          exchange.sendResponseHeaders(200, bytes.length);
-          try (OutputStream os = exchange.getResponseBody()) {
-            os.write(bytes);
-          }
-        });
+        com.github.cc11001100.weavergirl.api.http.EndpointBinding.authenticate(
+            exchange -> {
+              String body = renderMetrics();
+              byte[] bytes = body.getBytes("UTF-8");
+              exchange
+                  .getResponseHeaders()
+                  .set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+              exchange.sendResponseHeaders(200, bytes.length);
+              try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+              }
+            },
+            authToken));
     server.start();
   }
 

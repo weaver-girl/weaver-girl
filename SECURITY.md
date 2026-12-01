@@ -64,10 +64,11 @@ Out of scope:
 ## Hardening notes for operators
 
 - The endpoints bind `127.0.0.1` by default. Reach them over a private
-  interface only when you have set `endpointBindAddress`, and prefer setting
-  `endpointAuthToken` as well: the management API and the diagnostics endpoint
-  can flip the global interception switch (`POST /agent/interception`), which
-  turns instrumentation off for the whole JVM.
+  interface only when you have set `endpointBindAddress`, and set
+  `endpointAuthToken` as well: the management API, health (`/health`, `/ready`),
+  metrics (`/metrics`) and the diagnostics endpoint all honor it, and the
+  diagnostics endpoint can flip the global interception switch
+  (`POST /agent/interception`), which turns instrumentation off for the whole JVM.
 - A registered `ClassFileTransformer` (`PluginContext.registerTransformer`) runs
   inside the application JVM with no sandbox. Treat the agent API as privileged
   code, the same way you treat `plugins/`.

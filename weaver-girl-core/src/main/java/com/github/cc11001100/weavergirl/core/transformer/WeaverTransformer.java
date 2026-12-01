@@ -634,6 +634,10 @@ public class WeaverTransformer {
     if (instrumentation == null) {
       return 0;
     }
+    // The cap is per install, not per transformer lifetime. Without this, every runtime reload
+    // (a new pointcut, a config-watch refresh) retransforms the same loaded classes, adds to the
+    // already-counted total, and eventually trips the cap so genuinely new classes are skipped.
+    transformationCount.set(0);
     if (!isStale()) {
       // The interceptor set is unchanged, but an introduction may be new: it is not part of the
       // interceptor registry, so isStale() cannot see it. Reinstall when one is registered, or the

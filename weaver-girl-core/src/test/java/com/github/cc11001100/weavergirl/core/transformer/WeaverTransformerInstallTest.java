@@ -127,6 +127,29 @@ class WeaverTransformerInstallTest {
     assertTrue(transformer.retransformLoadedClasses() == 0);
   }
 
+  @Test
+  void reinstallResetsTheTransformationCap() throws Exception {
+    DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();
+    WeaverTransformer transformer = new WeaverTransformer(registry);
+    transformer.install(ByteBuddyAgent.install(), false);
+
+    // Pretend many transformations have already happened (a long-lived agent that has reloaded
+    // several times). Without the per-install reset the next reload keeps counting from here and
+    // eventually refuses genuinely new classes.
+    java.lang.reflect.Field count =
+        WeaverTransformer.class.getDeclaredField("transformationCount");
+    count.setAccessible(true);
+    java.util.concurrent.atomic.AtomicInteger counter =
+        (java.util.concurrent.atomic.AtomicInteger) count.get(transformer);
+    counter.set(50_000);
+
+    transformer.reinstallAndRetransform();
+
+    assertTrue(
+        counter.get() < 50_000,
+        "reinstall must reset the cap, not inherit the old count (" + counter.get() + ")");
+  }
+
   private static InterceptorDefinition definition(
       String name, ClassMatcher classes, MethodMatcher methods) {
     return definition(name, classes, methods, InterceptorDefinition.AdviceMode.STANDARD);

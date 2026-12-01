@@ -30,7 +30,12 @@ public final class TaintBridge {
   public static final String PATH_LABEL = "http.path";
   public static final String QUERY_LABEL = "http.query";
 
-  /** Set by tests so {@code ProcessBuilder.start} / {@code Runtime.exec} advice does not spawn. */
+  /**
+   * Test hook: when true, the {@code ProcessBuilder.start} / {@code Runtime.exec} sink advice
+   * records the finding but does not actually spawn the process. Set only by tests; a production
+   * plugin must leave it false. It is public because the core instrumentation (a different class
+   * loader) reads it, but it is not part of the plugin contract.
+   */
   public static volatile boolean suppressProcessStart = false;
 
   static volatile boolean ready = false;

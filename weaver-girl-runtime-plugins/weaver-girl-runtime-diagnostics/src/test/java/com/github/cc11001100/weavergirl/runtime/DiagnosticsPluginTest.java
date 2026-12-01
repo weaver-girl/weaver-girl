@@ -98,6 +98,42 @@ class DiagnosticsPluginTest {
   }
 
   @Test
+  void endpointAuthTokenProtectsTheKillSwitch() throws Exception {
+    ServerSocket free = new ServerSocket(0);
+    int port = free.getLocalPort();
+    free.close();
+
+    Map<String, String> cfg = config("diagnosticsPort", Integer.toString(port));
+    cfg.put("endpointAuthToken", "s3cret");
+
+    boolean before = InterceptorHolder.isInterceptionEnabled();
+    DiagnosticsPlugin plugin = new DiagnosticsPlugin();
+    try {
+      plugin.init(context(cfg));
+
+      // No header -> 401 on every endpoint, including the kill-switch.
+      assertEquals(401, get("http://localhost:" + port + "/stats").getResponseCode());
+      assertEquals(401, get("http://localhost:" + port + "/metrics").getResponseCode());
+      assertEquals(
+          401,
+          post("http://localhost:" + port + "/agent/interception", "{\"enabled\":false}", null)
+              .getResponseCode());
+      assertTrue(InterceptorHolder.isInterceptionEnabled(), "an unauthenticated POST must not flip it");
+
+      // With the bearer token -> normal behaviour.
+      assertEquals(
+          200, get("http://localhost:" + port + "/stats", "Bearer s3cret").getResponseCode());
+      HttpURLConnection toggle =
+          post("http://localhost:" + port + "/agent/interception", "{\"enabled\":false}", "Bearer s3cret");
+      assertEquals(200, toggle.getResponseCode());
+      assertFalse(InterceptorHolder.isInterceptionEnabled());
+    } finally {
+      plugin.destroy();
+      InterceptorHolder.setInterceptionEnabled(before, "test");
+    }
+  }
+
+  @Test
   void statsRendersHooksBreakersAndEscapes() throws Exception {
     // Populate the global counters the endpoint reads: one fast call, one slow failure, and a
     // hook that trips its breaker. Names carry a quote and a backslash to exercise the JSON and
@@ -143,17 +179,32 @@ class DiagnosticsPluginTest {
   }
 
   private static HttpURLConnection get(String url) throws Exception {
+    return get(url, null);
+  }
+
+  private static HttpURLConnection get(String url, String authorization) throws Exception {
     HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
     conn.setConnectTimeout(2000);
     conn.setReadTimeout(2000);
+    if (authorization != null) {
+      conn.setRequestProperty("Authorization", authorization);
+    }
     return conn;
   }
 
   private static HttpURLConnection post(String url, String body) throws Exception {
+    return post(url, body, null);
+  }
+
+  private static HttpURLConnection post(String url, String body, String authorization)
+      throws Exception {
     HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
     conn.setConnectTimeout(2000);
     conn.setReadTimeout(2000);
     conn.setRequestMethod("POST");
+    if (authorization != null) {
+      conn.setRequestProperty("Authorization", authorization);
+    }
     conn.setDoOutput(true);
     OutputStream out = conn.getOutputStream();
     out.write(body.getBytes(StandardCharsets.UTF_8));

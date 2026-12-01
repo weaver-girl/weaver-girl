@@ -58,7 +58,8 @@ public class HealthPlugin implements WeaverPlugin {
     }
     try {
       server = start(port, context.getConfig("endpointBindAddress"),
-          EndpointBinding.maxThreads(context.getConfig("endpointMaxThreads")));
+          EndpointBinding.maxThreads(context.getConfig("endpointMaxThreads")),
+          context.getConfig("endpointAuthToken"));
       log.info("Health check endpoint enabled on port {}", port);
     } catch (IOException e) {
       log.warn("Failed to start health check server: {}", e.getMessage());
@@ -79,41 +80,52 @@ public class HealthPlugin implements WeaverPlugin {
   }
 
   /** Bind the probes to {@code port}. {@code /ready} counts the interceptors registered so far. */
-  private static HttpServer start(int port, String bindAddress, int maxThreads) throws IOException {
+  private static HttpServer start(
+      int port, String bindAddress, int maxThreads, String authToken) throws IOException {
     HttpServer server =
         com.github.cc11001100.weavergirl.api.http.EndpointBinding.create(
             bindAddress, port, maxThreads);
+    // The probes report agent health and counts; protect them with the same bearer token as the
+    // management API so the "endpointAuthToken protects the endpoints" claim holds. An empty token
+    // (the loopback default) leaves them open, and a probe can send the header when one is set.
     server.createContext(
         "/health",
-        exchange -> {
-          long uptime = AgentStatus.getInstance().getUptimeSeconds();
-          HealthReport report = HealthChecks.checkAll();
-          respond(
-              exchange,
-              200,
-              "{\"status\":\"UP\",\"agent\":\"weaver-girl\",\"uptimeSeconds\":"
-                  + uptime
-                  + ",\"checks\":"
-                  + reportJson(report)
-                  + "}");
-        });
+        com.github.cc11001100.weavergirl.api.http.EndpointBinding.authenticate(
+            exchange -> {
+              long uptime = AgentStatus.getInstance().getUptimeSeconds();
+              HealthReport report = HealthChecks.checkAll();
+              respond(
+                  exchange,
+                  200,
+                  "{\"status\":\"UP\",\"agent\":\"weaver-girl\",\"uptimeSeconds\":"
+                      + uptime
+                      + ",\"checks\":"
+                      + reportJson(report)
+                      + "}");
+            },
+            authToken));
     server.createContext(
         "/health/checks",
-        exchange -> {
-          HealthReport report = HealthChecks.checkAll();
-          int status = report.getOverallStatus() == HealthCheckResult.Status.DOWN ? 503 : 200;
-          respond(exchange, status, reportJson(report));
-        });
+        com.github.cc11001100.weavergirl.api.http.EndpointBinding.authenticate(
+            exchange -> {
+              HealthReport report = HealthChecks.checkAll();
+              int status = report.getOverallStatus() == HealthCheckResult.Status.DOWN ? 503 : 200;
+              respond(exchange, status, reportJson(report));
+            },
+            authToken));
     server.createContext(
         "/ready",
-        exchange -> {
-          int registered = registeredInterceptors();
-          if (registered > 0) {
-            respond(exchange, 200, "{\"status\":\"READY\",\"interceptorCount\":" + registered + "}");
-          } else {
-            respond(exchange, 503, "{\"status\":\"NOT_READY\",\"interceptorCount\":0}");
-          }
-        });
+        com.github.cc11001100.weavergirl.api.http.EndpointBinding.authenticate(
+            exchange -> {
+              int registered = registeredInterceptors();
+              if (registered > 0) {
+                respond(
+                    exchange, 200, "{\"status\":\"READY\",\"interceptorCount\":" + registered + "}");
+              } else {
+                respond(exchange, 503, "{\"status\":\"NOT_READY\",\"interceptorCount\":0}");
+              }
+            },
+            authToken));
     server.start();
     return server;
   }

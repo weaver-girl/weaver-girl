@@ -46,7 +46,8 @@ public class PrometheusPlugin implements WeaverPlugin {
       InterceptorEventPublisher.getInstance().addListener(exporter);
       exporter.start(port, context.getConfig("endpointBindAddress"),
           com.github.cc11001100.weavergirl.api.http.EndpointBinding.maxThreads(
-              context.getConfig("endpointMaxThreads")));
+              context.getConfig("endpointMaxThreads")),
+          context.getConfig("endpointAuthToken"));
       log.info("Prometheus metrics endpoint enabled on port {}", port);
     } catch (Exception e) {
       log.warn("Failed to start Prometheus metrics server: {}", e.getMessage());

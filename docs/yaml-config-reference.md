@@ -65,7 +65,7 @@ samplingRate=1,samplingMaxRate=100,circuitBreakerThreshold=5,circuitBreakerCoold
 | `circuitBreaker` | Consult and feed the per-hook breaker. `false` means a failing hook is never skipped | `true` |
 | `endpointBindAddress` | Bind address for the metrics/health/diagnostics/management endpoints | `127.0.0.1` |
 | `endpointMaxThreads` | Request-thread ceiling per endpoint server | `16` |
-| `endpointAuthToken` | Bearer token the management API requires; empty means no authentication | unset |
+| `endpointAuthToken` | Bearer token every endpoint requires (management API, health, metrics, diagnostics); empty means no authentication | unset |
 
 The five boolean switches above can also be written as top-level YAML keys of the same name, or
 flipped with the equivalent system property (`-Dweavergirl.<name>.enabled=false`). A system

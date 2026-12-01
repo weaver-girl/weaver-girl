@@ -5,15 +5,16 @@
 # You can also pass multiple options:
 #   java -javaagent:weaver-girl-agent.jar=config=/path/to/weaver.yml,watch=true -jar your-app.jar
 
-# Agent-level settings
-# samplingThreshold: 100      # Invocations/second threshold for adaptive sampling
-# circuitBreakerFailures: 5   # Consecutive failures before circuit opens
-# circuitBreakerCooldown: 30000 # Cooldown in milliseconds after circuit opens
+# Agent-level settings.
+# NOTE: samplingThreshold / circuitBreakerFailures / circuitBreakerCooldown / logLevel below are
+# parsed but NOT consumed — the live keys are agent arguments, e.g.
+#   -javaagent:weaver-girl-agent.jar=samplingRate=1,circuitBreakerThreshold=5,circuitBreakerCooldownMs=60000
+# (see docs/yaml-config-reference.md). Setting the YAML spellings has no effect.
 # excludedClasses:            # Class name patterns to exclude from instrumentation
 #   - "com.example.internal.*"
 # onlyInterceptPackages: []   # Only instrument classes in these packages (empty = all)
 # maxTransformations: 10000   # Max number of classes to transform (increase for large apps)
-# logLevel: INFO              # TRACE, DEBUG, INFO, WARN, ERROR
+# logLevel is not a YAML key either — set the log level through your SLF4J binding.
 # disabledPlugins:            # Built-in plugins to disable (by name)
 #   - servlet                 # Disable Servlet plugin
 #   - kafka                   # Disable Kafka plugin

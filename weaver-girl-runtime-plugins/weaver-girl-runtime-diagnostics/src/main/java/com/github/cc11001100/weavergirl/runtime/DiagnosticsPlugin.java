@@ -62,7 +62,8 @@ public class DiagnosticsPlugin implements WeaverPlugin {
     }
     try {
       server = start(port, context.getConfig("endpointBindAddress"),
-          EndpointBinding.maxThreads(context.getConfig("endpointMaxThreads")));
+          EndpointBinding.maxThreads(context.getConfig("endpointMaxThreads")),
+          context.getConfig("endpointAuthToken"));
       log.info("Diagnostics endpoint enabled on port {}", port);
     } catch (IOException e) {
       log.warn("Failed to start diagnostics server: {}", e.getMessage());
@@ -82,13 +83,18 @@ public class DiagnosticsPlugin implements WeaverPlugin {
     }
   }
 
-  private static HttpServer start(int port, String bindAddress, int maxThreads) throws IOException {
+  private static HttpServer start(
+      int port, String bindAddress, int maxThreads, String authToken) throws IOException {
     HttpServer server =
         com.github.cc11001100.weavergirl.api.http.EndpointBinding.create(
             bindAddress, port, maxThreads);
-    server.createContext("/agent/interception", DiagnosticsPlugin::interception);
-    server.createContext("/stats", DiagnosticsPlugin::stats);
-    server.createContext("/metrics", DiagnosticsPlugin::metrics);
+    // The kill-switch in particular must not be reachable without the token when the endpoint is
+    // exposed off loopback. The wrapper is a no-op for an empty token (the loopback default).
+    server.createContext(
+        "/agent/interception", EndpointBinding.authenticate(DiagnosticsPlugin::interception, authToken));
+    server.createContext("/stats", EndpointBinding.authenticate(DiagnosticsPlugin::stats, authToken));
+    server.createContext(
+        "/metrics", EndpointBinding.authenticate(DiagnosticsPlugin::metrics, authToken));
     server.start();
     return server;
   }
