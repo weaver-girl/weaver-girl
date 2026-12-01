@@ -75,8 +75,10 @@ expected: <0.0> but was: <1.9E8 ~ 6.4E8>   （8 次运行数字不同、现象�
 
 1. **恢复绿 CI 并守住**（已修本次那条；把绿当发布前硬条件）。tag 发布链当前 `-DskipTests` 且
    release-gate 只在 PR 上跑，tag 出货时可以完全没过质量门禁——改成 tag 时至少校验该 commit 的 CI 结论。
-2. **给 API 契约上机器**：引入 japicmp + 1.0.0 基线（api/annotation/annotation-runtime），CI verify 阶段红即失败；
-   修正 `@since`（v1.0.0 内的 1.9.0/1.0.1 回改为 1.0.0），补 `@stable/@experimental/@internal`，
+2. ~~**给 API 契约上机器**~~ **已部分完成（2026-12-02，`8a5bdb33`）**：japicmp 已在 `verify` 对
+   `weaver-girl-api`/`annotation`/`annotation-runtime` 三个契约模块与 `v1.0.0` 基线比较，二进制/源码
+   不兼容即 BUILD FAILURE；其余模块 skip。详见 [`api-compatibility-enforcement.md`](api-compatibility-enforcement.md)。
+   仍未做：修正 `@since`（v1.0.0 内的 1.9.0/1.0.1 回改为 1.0.0）、补 `@stable/@experimental/@internal`、
    把 `getInstrumentation()`/`registerTransformer()` 标 `@experimental`。
 3. **端点安全收口**：`EndpointBinding` 的 loopback/token/线程上限应用到 health、prometheus、diagnostics；
    修 Dockerfile HEALTHCHECK（改 bash 或用 JVM 探针），否则镜像健康状态永久 unhealthy；
