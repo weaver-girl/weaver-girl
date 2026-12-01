@@ -11,6 +11,16 @@ import org.junit.jupiter.api.Test;
 class WildcardRuntimePointcutTest {
 
   private static class Service {}
+
+  /** Runtime argument markers for the @args test. */
+  @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+  @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE)
+  @interface Marked {}
+
+  @Marked
+  static class MarkedImpl {}
+
+  static class Unmarked {}
   private static final class SubService extends Service {}
 
   private boolean args(String expression, Object... arguments) {
@@ -133,6 +143,25 @@ class WildcardRuntimePointcutTest {
     assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.SIGNATURE,
         intOnly.getMethodMatcher().getMatchType());
     assertEquals("process(int)", intOnly.getMethodMatcher().getPattern());
+  }
+
+  @Test
+  void atArgsMatchesTheRuntimeArgumentTypeNotTheDeclaredType() {
+    // @args(...) is Spring's runtime form: it matches when the actual argument object's class carries
+    // the annotation, including a subtype whose declared type had none.
+    com.github.cc11001100.weavergirl.api.pointcut.Pointcut p =
+        PointcutParser.getInstance()
+            .parse("@args(com.github.cc11001100.weavergirl.api.pointcut.WildcardRuntimePointcutTest$Marked, 0)")
+            .toPointcut();
+    // A static matcher that matches any method; the annotation check is at call time.
+    assertEquals(com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.ANY,
+        p.getMethodMatcher().getMatchType());
+    assertTrue(p.matchRuntime("C", "m", null, new Object[] {new MarkedImpl()}, null, null),
+        "an annotated runtime argument matches");
+    assertFalse(p.matchRuntime("C", "m", null, new Object[] {new Unmarked()}, null, null),
+        "an unannotated runtime argument does not match");
+    assertFalse(p.matchRuntime("C", "m", null, new Object[0], null, null),
+        "a missing argument index does not match");
   }
 
   @Test

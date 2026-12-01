@@ -114,7 +114,7 @@ class PointcutParserTest {
     assertEquals("@args(com.example.Secure, [0, 2])", expression.toString());
     assertTrue(expression.toPointcut().getClassMatcher().matches("any.class"));
     MethodMatcher methodMatcher = expression.toPointcut().getMethodMatcher();
-    assertEquals(MethodMatcher.MatchType.ARGS, methodMatcher.getMatchType());
+    assertEquals(MethodMatcher.MatchType.ANY, methodMatcher.getMatchType());
   }
 
   @Test
@@ -136,7 +136,7 @@ class PointcutParserTest {
     assertEquals(PointcutExpression.Type.AT_ARGS, expression.getRight().getType());
     Pointcut pointcut = expression.toPointcut();
     assertTrue(pointcut.getClassMatcher().matches("com.example.Traced"));
-    assertEquals(MethodMatcher.MatchType.ARGS, pointcut.getMethodMatcher().getMatchType());
+    assertEquals(MethodMatcher.MatchType.ANY, pointcut.getMethodMatcher().getMatchType());
   }
 
   @Test

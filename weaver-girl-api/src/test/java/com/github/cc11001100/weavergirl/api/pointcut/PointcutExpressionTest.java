@@ -202,7 +202,7 @@ class PointcutExpressionTest {
             .getClassMatcher()
             .getMatchType());
     assertEquals(
-        MethodMatcher.MatchType.ARGS,
+        MethodMatcher.MatchType.ANY,
         PointcutExpression.atArgs("com.example.NotNull", 0)
             .toPointcutWithClassScope(scope)
             .getMethodMatcher()

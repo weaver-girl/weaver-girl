@@ -862,9 +862,56 @@ public class PointcutExpression {
             || right.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target);
       case NOT:
         return !left.evaluateRuntimeCondition(className, methodName, arguments, returnValue, throwable, target);
+      case AT_ARGS:
+        return matchesArgAnnotation(argumentAnnotationClassName, argumentIndexes, arguments);
       default:
         // For static matchers (execution, @annotation, etc.), always match
         return true;
+    }
+  }
+
+  /**
+   * Spring {@code @args(Ann, i...)} matches when the runtime argument at a given index has a type
+   * annotated with {@code Ann}. This is the runtime form (the real argument object's class, so a
+   * dynamic subtype is included); it is why {@code AT_ARGS} to a Pointcut is an always-matching
+   * static matcher decided here, not a compile-time parameter-type check.
+   */
+  private boolean matchesArgAnnotation(String annotationName, int[] indexes, Object[] arguments) {
+    Object[] actual = arguments == null ? new Object[0] : arguments;
+    // No explicit index means every argument position is considered.
+    int[] wanted = indexes != null && indexes.length > 0 ? indexes : indicesOf(actual);
+    for (int index : wanted) {
+      if (index < 0 || index >= actual.length) {
+        return false;
+      }
+      Object value = actual[index];
+      if (value == null) {
+        return false;
+      }
+      if (!isAnnotatedWith(value.getClass(), annotationName)) {
+        return false;
+      }
+    }
+    return wanted.length > 0;
+  }
+
+  private static int[] indicesOf(Object[] actual) {
+    int[] all = new int[actual.length];
+    for (int i = 0; i < actual.length; i++) {
+      all[i] = i;
+    }
+    return all;
+  }
+
+  private static boolean isAnnotatedWith(Class<?> type, String annotationName) {
+    try {
+      Class<?> ann = Class.forName(annotationName, false, type.getClassLoader());
+      if (!ann.isAnnotation()) {
+        return false;
+      }
+      return type.isAnnotationPresent((Class<? extends java.lang.annotation.Annotation>) ann);
+    } catch (Throwable cannotResolve) {
+      return false;
     }
   }
 
@@ -1170,10 +1217,9 @@ public class PointcutExpression {
       case IMPLEMENTING:
         return new Pointcut(ClassMatcher.byInterface(interfaceName), MethodMatcher.any(), this);
       case AT_ARGS:
-        return new Pointcut(
-            ClassMatcher.any(),
-            MethodMatcher.byArgumentAnnotation(annotationClassName, argumentIndexes),
-            this);
+        // Runtime form (see matchesArgAnnotation): always-matching static matcher, decided at call
+        // time against the real argument types.
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case AT_TARGET:
       case AT_THIS:
         return new Pointcut(
@@ -1235,10 +1281,9 @@ public class PointcutExpression {
       case IMPLEMENTING:
         return new Pointcut(ClassMatcher.byInterface(interfaceName), MethodMatcher.any(), this);
       case AT_ARGS:
-        return new Pointcut(
-            ClassMatcher.any(),
-            MethodMatcher.byArgumentAnnotation(annotationClassName, argumentIndexes),
-            this);
+        // Runtime form (see matchesArgAnnotation): always-matching static matcher, decided at call
+        // time against the real argument types.
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case AT_TARGET:
       case AT_THIS:
         return new Pointcut(
