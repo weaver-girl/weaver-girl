@@ -57,6 +57,35 @@ reached only through reflection against a real SLF4J binding.
 grep -rn "import com.github.cc11001100.weavergirl.core" weaver-girl-api/src/main weaver-girl-annotation/src/main weaver-girl-annotation-runtime/src/main | wc -l   # expected 0
 ```
 
+## Refactoring pattern (how extractions are done safely)
+
+- **`weaver-girl-core` is non-contract** (`versioning-and-compatibility.md`): internals may be
+  reorganised freely. **`weaver-girl-api` / `-annotation` / `-annotation-runtime` are the japicmp
+  contract**: only additive changes, or package-private extraction that leaves every public signature
+  — and therefore every `TaintInstrumentation.Xxx` nested-class FQN — untouched.
+- When a whole static helper block moves out of a class that callers/tests name, the old class keeps
+  a **same-name static delegate** so nothing referencing it changes (done for
+  `WeaverTransformer` → `TransformIgnorePolicy`).
+- `@Advice` classes inlined by ByteBuddy must stay `public` and keep their names; extraction moves
+  the container, never the visibility.
+- One gate run per change. Do not run a second Maven build against the same `target/` while a
+  quality gate is running — that corrupts classes mid-build and reports spurious errors.
+
+## Refactors landed so far (2026-12-02)
+
+| Commit | What |
+| --- | --- |
+| `68ee1507` | branch-coverage floor enforced on plain `verify`; this baseline doc |
+| `66cba918` | api→annotation dead edge removed; core declares+requires annotation; ConfigWatcher WatchService leak |
+| `05fdbe92` | registry user code moved out of the lock (deadlock); FieldAdvice `ClassValue` field cache |
+| `b0526d30` | `PluginHealthMonitor` extracted from `DefaultPluginManager` |
+| `d27e4729` | 126 plugin poms deduplicated (~5k lines); `TransformIgnorePolicy` extracted |
+
+Next, in risk order: `TaintInstrumentation` (5 transformer classes + ~40 advice holders, FQN-preserving
+move into new files), `DefaultInterceptorRegistry` → `PluginCallStackTracker`, then
+`WeaverTransformer.install()` decomposition. api-side (`PointcutExpression`/`AbstractPlugin`) stays
+package-private-only.
+
 ## Re-measure
 
 ```bash
