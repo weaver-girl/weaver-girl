@@ -16,6 +16,14 @@ Releases follow [Semantic Versioning 2.0.0](https://semver.org/):
 The Maven version is the tag without the `v` prefix: tag `v1.2.3` publishes
 `1.2.3`. Pre-releases use `1.2.3-rc1`.
 
+**This is enforced, not just documented.** A `japicmp` check in `verify` compares each contract
+module (`weaver-girl-api`, `weaver-girl-annotation`, `weaver-girl-annotation-runtime`) against the
+last published release and fails the build on any binary- or source-incompatible change. So a
+MINOR/PATCH cannot accidentally break a consumer; a deliberate MAJOR bump is the only way past the
+gate. See [`api-compatibility-enforcement.md`](api-compatibility-enforcement.md) for the modules
+covered, the baseline coordinates, how to move the baseline, and what the gate does and does not
+catch (behaviour changes and `final`-modifier changes are not caught).
+
 ## What is public
 
 The following are covered by the compatibility promise:

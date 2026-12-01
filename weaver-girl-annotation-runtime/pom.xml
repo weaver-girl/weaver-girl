@@ -47,4 +47,36 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <!-- The annotation-driven interception surface is part of the public contract.
+                 Restrict the diff to the exported annotation packages: the loader/scanner
+                 classes used to live under core.plugin/core.scanner in 1.0.0 and were moved
+                 to annotation.runtime.* by a86fb1dd to remove a JPMS split package. core.* is
+                 explicitly non-contract (versioning-and-compatibility.md), so the move is not
+                 a public break; without this include filter japicmp would report the old core.*
+                 classes as removed. -->
+            <plugin>
+                <groupId>com.github.siom79.japicmp</groupId>
+                <artifactId>japicmp-maven-plugin</artifactId>
+                <configuration>
+                    <skip>false</skip>
+                    <oldVersion>
+                        <dependency>
+                            <groupId>${api.baseline.groupId}</groupId>
+                            <artifactId>weaver-girl-annotation-runtime</artifactId>
+                            <version>${api.baseline.version}</version>
+                        </dependency>
+                    </oldVersion>
+                    <parameter>
+                        <includes>
+                            <include>com.github.cc11001100.weavergirl.annotation</include>
+                            <include>com.github.cc11001100.weavergirl.annotation.runtime</include>
+                        </includes>
+                    </parameter>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>

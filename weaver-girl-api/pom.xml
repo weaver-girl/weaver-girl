@@ -20,6 +20,27 @@
         <moduleinfo.skip>false</moduleinfo.skip>
     </properties>
 
+    <build>
+        <plugins>
+            <!-- This module is the public plugin contract: enforce binary + source compatibility
+                 against the last published release. Shared flags live in the parent pom. -->
+            <plugin>
+                <groupId>com.github.siom79.japicmp</groupId>
+                <artifactId>japicmp-maven-plugin</artifactId>
+                <configuration>
+                    <skip>false</skip>
+                    <oldVersion>
+                        <dependency>
+                            <groupId>${api.baseline.groupId}</groupId>
+                            <artifactId>weaver-girl-api</artifactId>
+                            <version>${api.baseline.version}</version>
+                        </dependency>
+                    </oldVersion>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
     <dependencies>
         <!-- api layer only depends on annotation, NOT on ByteBuddy/SnakeYAML -->
         <dependency>

@@ -20,6 +20,26 @@
         <moduleinfo.skip>false</moduleinfo.skip>
     </properties>
 
+    <build>
+        <plugins>
+            <!-- The annotation surface is part of the public contract; enforce compatibility. -->
+            <plugin>
+                <groupId>com.github.siom79.japicmp</groupId>
+                <artifactId>japicmp-maven-plugin</artifactId>
+                <configuration>
+                    <skip>false</skip>
+                    <oldVersion>
+                        <dependency>
+                            <groupId>${api.baseline.groupId}</groupId>
+                            <artifactId>weaver-girl-annotation</artifactId>
+                            <version>${api.baseline.version}</version>
+                        </dependency>
+                    </oldVersion>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
     <dependencies>
         <dependency>
             <groupId>org.junit.jupiter</groupId>

@@ -58,7 +58,31 @@
         </developer>
     </developers>
 
+    <repositories>
+        <!-- Only for the API-compatibility baseline: the last release (v1.0.0) is served by
+             JitPack because Maven Central publishing is not live yet. Nothing else in the build
+             resolves from here. When Central is live, drop this and set
+             api.baseline.groupId=io.github.cc11001100. See docs/api-compatibility-enforcement.md. -->
+        <repository>
+            <id>jitpack</id>
+            <url>https://jitpack.io</url>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
+
     <properties>
+        <!-- API compatibility baseline. japicmp compares each contract module against the
+             last published release and fails the build on any binary-incompatible change,
+             unless this is a MAJOR bump. Bump `api.baseline.version` (and point it at the
+             new release's coordinates) as part of the release procedure. The group is the
+             JitPack one for now because Maven Central publishing is not live yet; when it
+             is, switch to `io.github.cc11001100` and drop the jitpack repository.
+             See docs/api-compatibility-enforcement.md. -->
+        <api.baseline.version>v1.0.0</api.baseline.version>
+        <api.baseline.groupId>com.github.weaver-girl.weaver-girl</api.baseline.groupId>
+        <japicmp.version>0.28.0</japicmp.version>
         <!-- Overridden to false by every module that ships src/main/java9/module-info.java. -->
         <moduleinfo.skip>true</moduleinfo.skip>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -1201,6 +1225,47 @@
                     <failsOnError>true</failsOnError>
                     <violationSeverity>error</violationSeverity>
                 </configuration>
+            </plugin>
+
+            <!-- API compatibility gate. Declared here so every module sees it, but it skips
+                 everything except the contract modules — by their artifact ids, so a new
+                 plugin module never inherits the check. Compares the built jar against the
+                 last published release and fails on binary- or source-incompatible changes
+                 (docs/api-compatibility-enforcement.md). It runs in `verify`, so `mvn test`
+                 is unaffected and the quality gate / release gate cover it. -->
+            <plugin>
+                <groupId>com.github.siom79.japicmp</groupId>
+                <artifactId>japicmp-maven-plugin</artifactId>
+                <version>${japicmp.version}</version>
+                <configuration>
+                    <!-- Inherited by every module; each contract module re-enables it. The old
+                         jar's coordinates are set per module because the artifact id differs
+                         (weaver-girl-api vs -annotation vs -annotation-runtime). -->
+                    <skip>true</skip>
+                    <!-- Skip cleanly when the baseline cannot be resolved (offline checkout, or a
+                         module not in the last release) instead of failing on a missing artifact. -->
+                    <parameter>
+                        <ignoreMissingOldVersion>true</ignoreMissingOldVersion>
+                        <ignoreMissingNewVersion>true</ignoreMissingNewVersion>
+                        <ignoreMissingClasses>true</ignoreMissingClasses>
+                        <onlyModified>true</onlyModified>
+                        <onlyBinaryIncompatible>true</onlyBinaryIncompatible>
+                    </parameter>
+                    <!-- A binary- or source-incompatible change against the last release is a
+                         MAJOR change by the versioning policy and must not ship in a minor/patch.
+                         A deliberate MAJOR bump updates the baseline (docs/api-compatibility-enforcement.md). -->
+                    <breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>
+                    <breakBuildOnSourceIncompatibleModifications>true</breakBuildOnSourceIncompatibleModifications>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>api-compatibility</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>cmp</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

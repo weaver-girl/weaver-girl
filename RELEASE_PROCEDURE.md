@@ -84,12 +84,20 @@ gpg --verify artifact.jar.asc artifact.jar
    ./scripts/verify-benchmarks.sh
    ```
 3. **Update the changelog / version notes** if you keep one.
-4. **Tag and push:**
+4. **Move the API-compatibility baseline** to the previous release, so this tag is
+   checked against the last shipped contract and a MINOR/PATCH cannot break a consumer:
+   ```bash
+   # in the root pom.xml: api.baseline.version is the PREVIOUS release, not this one
+   grep 'api.baseline.version' pom.xml      # e.g. <api.baseline.version>v1.0.0</api.baseline.version>
+   ```
+   A release whose API genuinely breaks must be a MAJOR bump (and then relax the gate
+   for that build only, per [`docs/api-compatibility-enforcement.md`](docs/api-compatibility-enforcement.md)).
+5. **Tag and push:**
    ```bash
    git tag v1.0.0
    git push origin v1.0.0
    ```
-5. The `release.yml` workflow now runs automatically, in three jobs:
+6. The `release.yml` workflow now runs automatically, in three jobs:
    - **Preflight** validates the version (`v1.0.0` → `1.0.0`, rejects SNAPSHOT and
      malformed versions, checks the tag matches) and reports whether Central is
      configured. It has to be its own job because `secrets` cannot be read in a
@@ -104,12 +112,12 @@ gpg --verify artifact.jar.asc artifact.jar
    - **Publish to Maven Central** runs `-Pquality-gate,release clean deploy` into a
      **staging** deployment. It is skipped when the Central secrets are absent, and
      it runs after the release exists.
-6. **Publish from staging** (only when the Central job ran). Log into
+7. **Publish from staging** (only when the Central job ran). Log into
    <https://central.sonatype.com>, find the new deployment, and click **Publish**.
    With `autoPublish` configured in the POM deployment, publication usually completes
    without a click; check the Portal either way. Until it is published the artifacts
    are not visible on Maven Central.
-7. Verify on Central (may take ~15–30 min to propagate after publishing):
+8. Verify on Central (may take ~15–30 min to propagate after publishing):
    `https://central.sonatype.com/artifact/io.github.cc11001100/weaver-girl-core`
 
 ## Notes
