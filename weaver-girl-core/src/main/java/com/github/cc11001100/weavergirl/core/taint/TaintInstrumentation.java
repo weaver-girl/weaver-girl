@@ -6,8 +6,6 @@ import com.github.cc11001100.weavergirl.api.taint.TaintBridge;
 import java.lang.instrument.Instrumentation;
 import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.matcher.ElementMatchers;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Installs taint advice on {@code String}, {@code StringBuilder}, {@code ProcessBuilder}, and
@@ -17,8 +15,6 @@ import org.slf4j.LoggerFactory;
  * application hooks use.
  */
 public final class TaintInstrumentation {
-
-  private static final Logger log = LoggerFactory.getLogger(TaintInstrumentation.class);
 
   private TaintInstrumentation() {}
 
