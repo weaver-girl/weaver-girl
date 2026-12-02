@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.FileOutputStream;
 import java.net.URL;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -240,6 +241,39 @@ class PluginClassLoaderTest {
       out.write(bytes);
       out.closeEntry();
     }
+  }
+
+  /**
+   * A plugin's own resource wins over the application's copy of the same path.
+   *
+   * <p>{@code URLClassLoader} asks the parent first, so before this fix a plugin that shipped
+   * {@code i18n/messages.properties} silently read the application's copy — the one place per-jar
+   * isolation did not hold. The plugin's jar is first in its own loader, so its copy must win.
+   */
+  @Test
+  void thePluginsOwnResourceWinsOverTheApplications() throws Exception {
+    Path pluginJar = tempDir.resolve("res-plugin.jar");
+    try (JarOutputStream out = new JarOutputStream(new FileOutputStream(pluginJar.toFile()))) {
+      out.putNextEntry(new JarEntry("shared/config.txt"));
+      out.write("plugin".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      out.closeEntry();
+    }
+    // The "application" carries the same resource path with different content, through the parent.
+    Path appDir = tempDir.resolve("app-dir");
+    Files.createDirectories(appDir.resolve("shared"));
+    Files.write(appDir.resolve("shared/config.txt"), "application".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    ClassLoader parent =
+        new java.net.URLClassLoader(new URL[] {appDir.toUri().toURL()}, getClass().getClassLoader());
+    // Sanity: parent-first would have resolved the app copy.
+    assertTrue(
+        parent.getResource("shared/config.txt").toString().contains("app-dir/shared/config.txt"),
+        parent.getResource("shared/config.txt").toString());
+
+    PluginClassLoader plugin =
+        new PluginClassLoader(new URL[] {pluginJar.toUri().toURL()}, parent);
+    URL resolved = plugin.getResource("shared/config.txt");
+    assertNotNull(resolved);
+    assertTrue(resolved.toString().contains("res-plugin.jar!/"), resolved.toString());
   }
 
   /** A class small enough to pack into a jar on its own. */

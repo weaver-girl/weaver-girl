@@ -4,6 +4,40 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — class-loader isolation audit and stress range (2026-12-03)
+
+Audited the loader model against the case it exists for: many APM/IAST products built on the
+same hook base in one JVM, with colliding class names and libraries. Built a real-JVM range
+in the separate `weaver-girl-isolation-range` repository that runs colliding products and asserts
+the contract.
+
+Fixed, each reproduced on a real JVM before and after:
+
+- **A plugin's own resources were shadowed by the application's.** `URLClassLoader.getResource`
+  asks the parent first, so a plugin's `i18n/*.properties` or rule file lost to the app's copy of
+  the same path — the one place per-jar isolation did not hold. `PluginClassLoader` now looks its
+  own resources up child-first; resources in the parent-first packages (the API) stay parent-first.
+- **An explicit `plugins=<dir>` directory was also preloaded onto the agent loader**, loading each
+  plugin twice (two `init()` calls, duplicate interceptors). `WeaverGirlAgent` no longer preloads
+  anything; `loadPluginsFromDirectory` is the only path for every directory.
+- **A plugin bundling `weavergirl.core` / `api` / ByteBuddy / ASM classes ran on a split second
+  copy.** `PluginVerifier` now refuses such a jar before any class loads, naming what to remove.
+- **A missing third-party dependency failed with a bare `NoClassDefFoundError`.** The load failure
+  now names the missing class and points at `lib/` or bundling/relocation.
+
+Added:
+
+- **`lib/<plugin-name>/` and `lib/` dependency jars** for a plugin's compiled-in dependencies, so a
+  product ships its library inside its plugin's class loader instead of the application's class
+  path. A jar duplicated between the plugin and `lib/` is logged by FQN.
+- **`weaver-girl-isolation-range` (own repository)** — seven scenarios over a real JVM (two products shipping the
+  same class name, twenty products vendoring the same FQN, a non-exporting product's vendor copy,
+  a core-bundling jar refused, a missing dependency named, an explicit directory loaded once, and
+  `lib/` resolving the dependency). `docs/classloader-architecture.md` documents it; the range lives
+  in `weaver-girl/weaver-girl-isolation-range`, not this repository.
+
+---
+
 ## Unreleased — code-quality pass (2026-11-29)
 
 Structural cleanups, plus three `@DeclarePrecedence` defects surfaced while chasing a full-suite

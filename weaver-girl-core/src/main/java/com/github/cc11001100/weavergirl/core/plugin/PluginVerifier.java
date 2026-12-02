@@ -123,11 +123,61 @@ public class PluginVerifier {
         log.debug("[PluginVerifier] SHA-256 verified for {}", jarPath);
       }
 
+      // 4. A plugin that bundles a class the agent already owns (core, the API, ByteBuddy) gets a
+      //    second copy of that class instead of the shared one: its silent second registry, a
+      //    split bridge, and a stale view of agent state. Refusing the jar here — before any of its
+      //    classes load — is the honest answer, and the error names what to remove.
+      java.util.List<String> bundled = bundledAgentClasses(jar);
+      if (!bundled.isEmpty()) {
+        return VerificationResult.fail(
+            "Plugin bundles classes the agent already provides (remove them from the plugin jar): "
+                + bundled,
+            metadata);
+      }
+
       return VerificationResult.ok(metadata);
 
     } catch (IOException e) {
       return VerificationResult.fail("Failed to read JAR: " + e.getMessage());
     }
+  }
+
+  /**
+   * Package prefixes the agent owns, so a plugin jar that carries them is refused. The check is by
+   * class file name, not by package, so the API/annotations are caught too (a plugin must never
+   * bundle them: parent-first delegation keeps one shared copy, and a bundled copy defeats it).
+   */
+  static final String[] AGENT_OWNED_PREFIXES = {
+    "com/github/cc11001100/weavergirl/core/",
+    "com/github/cc11001100/weavergirl/api/",
+    "com/github/cc11001100/weavergirl/annotation/",
+    "net/bytebuddy/",
+    "shaded/net/bytebuddy/",
+    "org/objectweb/asm/"
+  };
+
+  /**
+   * Class files in {@code jar} that the agent already owns, as dotted names, or an empty list. Only
+   * top-level {@code .class} entries are considered; the plugin's own package is not one of the
+   * prefixes, so a plugin that instruments similar names is unaffected.
+   */
+  static java.util.List<String> bundledAgentClasses(JarFile jar) {
+    java.util.List<String> bundled = new ArrayList<>();
+    Enumeration<JarEntry> entries = jar.entries();
+    while (entries.hasMoreElements()) {
+      JarEntry entry = entries.nextElement();
+      String name = entry.getName();
+      if (entry.isDirectory() || !name.endsWith(".class") || name.endsWith("module-info.class")) {
+        continue;
+      }
+      for (String prefix : AGENT_OWNED_PREFIXES) {
+        if (name.startsWith(prefix)) {
+          bundled.add(name.substring(0, name.length() - ".class".length()).replace('/', '.'));
+          break;
+        }
+      }
+    }
+    return bundled;
   }
 
   /**

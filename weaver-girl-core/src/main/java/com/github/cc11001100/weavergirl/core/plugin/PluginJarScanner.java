@@ -115,16 +115,21 @@ public class PluginJarScanner {
         List<URL> urls = new ArrayList<>();
         urls.add(jar.toURI().toURL());
 
-        // Dependency jars. lib/<plugin>/ is private to this plugin; lib/ itself holds jars every
-        // plugin may use. A private jar wins when both directories carry the same file name, so one
-        // plugin can pin a version without forcing it on the others.
-        addDependencyJars(urls, new File(new File(jar.getParent(), "lib"), pluginLibName(jar)));
-        addDependencyJars(urls, new File(jar.getParent(), "lib"));
+        // Dependency jars the plugin needs but that must not, or cannot, be put on the application
+        // class path: a library the product compiled against that the app does not carry (the usual
+        // Maven conflict — a relocated/repackaged dependency), or a version the product wants to pin
+        // without forcing it on the app. lib/<plugin>/ is private to this plugin; lib/ itself holds
+        // jars every plugin may use. A private jar wins when both directories carry the same file
+        // name, so one plugin can pin a version without forcing it on the others.
+        int dependencies = addDependencyJars(urls, new File(new File(jar.getParent(), "lib"), pluginLibName(jar)));
+        dependencies += addDependencyJars(urls, new File(jar.getParent(), "lib"));
 
         PluginClassLoader cl = new PluginClassLoader(urls.toArray(new URL[0]), parentClassLoader);
         classLoaders.add(new PluginJar(jar, cl, readMetadata(jar)));
         log.info(
-            "Loaded plugin JAR: {} with {} URLs (ClassLoader: {})", jar.getName(), urls.size(), cl);
+            "Loaded plugin JAR: {} with {} URLs ({} dependency jars, ClassLoader: {})",
+            jar.getName(), urls.size(), dependencies, cl);
+        reportDuplicateClasses(jar, urls);
       } catch (Exception e) {
         log.error("Failed to load plugin JAR {}: {}", jar.getName(), e.getMessage());
       }
@@ -145,15 +150,16 @@ public class PluginJarScanner {
     return name.replaceFirst("-\\d.*$", "");
   }
 
-  /** Append the jars in {@code dir} that are not already on the classpath. */
-  private static void addDependencyJars(List<URL> urls, File dir) throws java.net.MalformedURLException {
-    if (!dir.isDirectory()) {
-      return;
+  /** Append the jars in {@code dir} that are not already on the classpath; returns how many were added. */
+  private static int addDependencyJars(List<URL> urls, File dir) throws java.net.MalformedURLException {
+    if (dir == null || !dir.isDirectory()) {
+      return 0;
     }
     File[] jars = dir.listFiles((directory, name) -> name.endsWith(".jar"));
     if (jars == null) {
-      return;
+      return 0;
     }
+    int added = 0;
     Set<String> present = new HashSet<>();
     for (URL url : urls) {
       present.add(new File(url.getPath()).getName());
@@ -161,8 +167,72 @@ public class PluginJarScanner {
     for (File jar : jars) {
       if (present.add(jar.getName())) {
         urls.add(jar.toURI().toURL());
+        added++;
       }
     }
+    return added;
+  }
+
+  /**
+   * Warn when a plugin jar and the jars beside it (or its {@code lib/} directory) both carry the
+   * same fully-qualified class name.
+   *
+   * <p>This is the Maven "same package, same class name" clash a Maven-only build routinely produces
+   * (a product that repackages its plugin together with its dependencies, or a stock library jar
+   * dropped into {@code lib/} beside a plugin that shades its own copy). Inside one plugin class
+   * loader the jar wins over {@code lib/} (its URL is first in the path), so the plugin does not fail
+   * to load — it silently runs on one of two copies, which is the confusing part. The report names
+   * the duplicates so the build can be fixed (relocate the dependency, or drop the duplicate jar).
+   * Not a refusal: the duplicates are still loaded, and a plugin that only warns is the point.
+   */
+  private static void reportDuplicateClasses(File pluginJar, List<URL> urls) {
+    if (urls.size() <= 1) {
+      return;
+    }
+    java.util.Map<String, List<String>> owners = new java.util.HashMap<>();
+    for (URL url : urls) {
+      String jarName = new File(url.getPath()).getName();
+      List<String> classes = classesIn(jarName, url);
+      for (String className : classes) {
+        owners.computeIfAbsent(className, k -> new ArrayList<>()).add(jarName);
+      }
+    }
+    for (java.util.Map.Entry<String, List<String>> entry : owners.entrySet()) {
+      if (entry.getValue().size() > 1) {
+        log.warn(
+            "Plugin jar {} carries a class name also provided by {}: {} — the plugin loader will use"
+                + " the copy from {}",
+            pluginJar.getName(),
+            entry.getValue().subList(1, entry.getValue().size()),
+            entry.getKey(),
+            entry.getValue().get(0));
+      }
+    }
+  }
+
+  /** Class names (dotted) directly inside the jar at {@code url}, or an empty list when unreadable. */
+  private static List<String> classesIn(String jarName, URL url) {
+    List<String> names = new ArrayList<>();
+    try {
+      JarFile jar = new JarFile(new File(url.toURI()));
+      try {
+        java.util.Enumeration<JarEntry> entries = jar.entries();
+        while (entries.hasMoreElements()) {
+          String name = entries.nextElement().getName();
+          if (!name.endsWith(".class")
+              || name.endsWith("module-info.class")
+              || name.startsWith("META-INF/")) {
+            continue;
+          }
+          names.add(name.substring(0, name.length() - ".class".length()).replace('/', '.'));
+        }
+      } finally {
+        jar.close();
+      }
+    } catch (Exception e) {
+      log.debug("Could not read class names from {}: {}", jarName, e.getMessage());
+    }
+    return names;
   }
 
   /** Read {@code META-INF/weaver-girl-plugin.properties} from a jar, or null when it has none. */

@@ -1,45 +1,24 @@
 package com.github.cc11001100.weavergirl.agent;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.File;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-
-import java.nio.file.Path;
 
 /**
- * Which loader owns the shipped {@code plugins/} directory.
+ * The agent loader never receives a plugin jar.
  *
- * <p>The default deployment has no {@code plugins=<dir>} argument; {@code resolveLaunchConfig}
- * injects the shipped directory there, and this decision must send it to the isolated per-jar
- * {@code PluginClassLoader} rather than preloading every jar onto the shared agent loader. Only a
- * directory the operator points at explicitly somewhere else is preloaded.
+ * <p>Every directory — the shipped {@code plugins/} beside the agent jar, and one an operator names
+ * with {@code plugins=<dir>} — is loaded only by {@code PluginLoader.loadPluginsFromDirectory}, one
+ * class loader per jar. Preloading a directory onto the agent loader as well loaded each plugin
+ * twice (two {@code init()} calls, two registered copies of every interceptor, doubled shutdown
+ * work); this test pins that the preload list stays empty.
  */
 class PluginJarSelectionTest {
 
-  @TempDir Path root;
-
-  private File shipped() {
-    return root.resolve("plugins").toFile();
-  }
-
   @Test
-  void nothingConfiguredMeansTheShippedDirectoryIsIsolated() {
-    assertTrue(WeaverGirlAgent.isShippedDirectory(null, shipped()));
-    assertTrue(WeaverGirlAgent.isShippedDirectory("", shipped()));
-    assertTrue(WeaverGirlAgent.isShippedDirectory("   ", shipped()));
-  }
-
-  @Test
-  void configuringTheShippedDirectoryKeepsItIsolated() {
-    assertTrue(WeaverGirlAgent.isShippedDirectory(shipped().getAbsolutePath(), shipped()));
-  }
-
-  @Test
-  void aDifferentDirectoryIsNotTheShippedOne() {
-    assertFalse(
-        WeaverGirlAgent.isShippedDirectory(
-            root.resolve("somewhere-else").toFile().getAbsolutePath(), shipped()));
+  void noJarIsEverPreloadedOntoTheAgentLoader() {
+    assertTrue(
+        WeaverGirlAgent.agentLoaderPluginJars(WeaverGirlAgent.class).isEmpty(),
+        "the agent loader must never carry a plugin jar; loadPluginsFromDirectory is the only path");
   }
 }

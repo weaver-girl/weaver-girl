@@ -158,14 +158,41 @@ Known, accepted reaches (not vulnerabilities, recorded so a change is visible):
   `core.plugin.*`, the plugins' own packages, or shaded ByteBuddy** — those are
   child-first in the agent loader and are not in the plugin jar, so the parent
   miss ends in `ClassNotFoundException`.
-- **One deployment mode shares one loader for all plugins.** When `plugins=`
-  points at a directory other than the shipped one, `WeaverGirlAgent.selectPluginJars`
-  preloads those jars onto the *agent* loader. In that mode plugins share a loader. **The
-  default deployment no longer does this**: with no `plugins=<dir>`, `resolveLaunchConfig`
-  injects the shipped `plugins/` directory and `isShippedDirectory` sends it to
-  `loadPluginsFromDirectory`, so every jar gets its own `PluginClassLoader`. Verified by
-  the cross-JDK smoke (JDK 8/17/21): the log shows 140 `Loaded plugin JAR ... (ClassLoader:
-  ...PluginClassLoader@...)` lines and 0 jars on the agent loader.
+- **Every plugin jar is loaded by its own loader, in every deployment.** Earlier
+  versions preloaded a directory named with `plugins=<dir>` onto the agent loader
+  as well, which loaded each plugin twice (two `init()` calls, two registered
+  copies of each interceptor, doubled shutdown work). `WeaverGirlAgent` no longer
+  preloads anything; `PluginLoader.loadPluginsFromDirectory` is the only path. Pinned
+  by `PluginJarSelectionTest` and reproducible: the range's duplicate-directory
+  scenario counts one `Loading plugin:` line per plugin.
+
+## Stress range: N products, same names, same FQNs
+
+`../weaver-girl-isolation-range` (its own repository, `weaver-girl/weaver-girl-isolation-range`) builds
+a real JVM fixture and asserts the claims above, so a regression in the loader policy fails the run
+instead of going unnoticed. Run it with `scripts/run-range.sh` there, or point
+`WEAVER_GIRL_AGENT` at a release jar. It generates and skins (compiles + jars) a handful of products
+whose classes deliberately collide:
+
+| Scenario | What it proves |
+|---|---|
+| two products each shipping `clash.Marker` | each interceptor sees its **own** copy (`plugin-A` vs `plugin-B`), same class loader per plugin, no `ClassCastException` |
+| 20 products each vendoring `sharedlib.Thing` with a different version | all 20 load; each logs its own version (`v1`…`v20`); one product's copy never shadows another's |
+| two products each carrying their own `twin.Twin`, one exporting it | a plugin that `depends()`/`exports` sees the shared copy; one that does not keeps its private copy and its callbacks never run on the app's or the other product's `twin.Twin` |
+| a class-named plugin bundling `weavergirl.core.*` | the jar is **refused** by `PluginVerifier` before any class loads, naming what to remove |
+| a plugin declaring a third-party dependency absent from the app | refusal log names the missing class and the fix (`lib/` or bundle/relocate) |
+| the shipped plugin directory loaded via an explicit `plugins=<dir>` | each plugin loads once (no double `init`) |
+
+Known reaches the range documents rather than hides:
+
+- **A plugin that vendors an application library can weave that vendor's copy too.** The
+  `twin.Twin` scenario shows a vendored copy intercepted as well as the app's own `twin.Twin`
+  once it is loaded late. Weaving is by class *name* over every loader, which is what makes
+  cross-loader instrumentation work; a product that vendors a library the app also carries
+  should expect its copy to be woven too.
+- **A plugin's `getResource` used to be parent-first.** `URLClassLoader` asks the parent first,
+  so a plugin's own `i18n/*.properties` lost to the application's copy of the same path. Fixed:
+  `PluginClassLoader` now looks its own resources up child-first.
 
 ## How jars are loaded, and the four scopes
 

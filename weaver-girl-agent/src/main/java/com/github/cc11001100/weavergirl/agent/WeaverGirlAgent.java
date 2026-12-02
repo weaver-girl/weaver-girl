@@ -59,8 +59,7 @@ public class WeaverGirlAgent {
       // switched off is never loaded. The selection reads the config up front, but only as text:
       // parsing it into WeaverConfig here would define that class on the system loader and then
       // again inside the isolated loader, and the two copies are not the same class.
-      java.util.List<java.io.File> pluginJars =
-          selectPluginJars(readPluginSelection(agentArgs), WeaverGirlAgent.class);
+      java.util.List<java.io.File> pluginJars = java.util.Collections.emptyList();
       com.github.cc11001100.weavergirl.agent.classloader.AgentClassLoader iso =
           com.github.cc11001100.weavergirl.agent.classloader.AgentClassLoader.create(
               WeaverGirlAgent.class, pluginJars);
@@ -227,11 +226,9 @@ public class WeaverGirlAgent {
       log.info("No config file specified — built-in plugins will be used with defaults");
     }
 
-    // Default deployment is isolated: when no plugins=<dir> is given but the agent ships a
-    // plugins/ directory beside its jar, hand that directory to the plugin loader. Each jar then
-    // gets its own class loader, so plugins cannot see one another's classes -- instead of this
-    // path leaving every jar on the shared agent loader. selectPluginJars sees the injected value
-    // and skips its shared preload accordingly.
+    // Default deployment: when no plugins=<dir> is given but the agent ships a plugins/ directory
+    // beside its jar, hand that directory to the plugin loader. Each jar then gets its own class
+    // loader, so plugins cannot see one another's classes.
     if (args.get("plugins") == null) {
       java.io.File shipped = resolvePluginDirectory(WeaverGirlAgent.class);
       if (shipped != null) {
@@ -295,60 +292,33 @@ public class WeaverGirlAgent {
   }
 
   /**
-   * The capability jars that should be on the isolated loader for this launch.
+   * The plugin jars that should be put on the isolated agent loader. Always empty: capability jars
+   * are loaded only by {@code PluginLoader.loadPluginsFromDirectory}, one class loader per jar.
    *
-   * <p>Built-in capabilities ship as individual jars in a {@code plugins/} directory next to the
-   * agent jar, and only the ones named by {@code selection} are returned. With neither key set every
-   * jar is loaded, so the default behaviour is unchanged. Returns an empty list when no plugin
-   * directory can be found (tests that run the agent straight from {@code target/classes}).
+   * <p>The directory is always handled by the plugin loader, including one the operator names
+   * explicitly with {@code plugins=<dir>}. Preloading it onto the agent loader as well used to load
+   * every plugin twice — two {@code init()} calls, two registered copies of each interceptor,
+   * doubled shutdown work — which was reproduced with an explicit directory. The shipped
+   * {@code plugins/} directory was already excluded; now every directory is.
    *
-   * @param selection {@code disabledPlugins} and {@code enabledPlugins}, already read as plain text
+   * @param anchor a class packaged inside the agent jar, whose location finds the plugin directory
+   * @return an empty list
    */
-  static java.util.List<java.io.File> selectPluginJars(Map<String, String> selection, Class<?> anchor) {
+  static java.util.List<java.io.File> agentLoaderPluginJars(Class<?> anchor) {
     java.io.File pluginDir = resolvePluginDirectory(anchor);
     if (pluginDir == null) {
       return java.util.Collections.emptyList();
     }
-    // Leave the shipped plugins/ directory to PluginLoader.loadPluginsFromDirectory, which gives
-    // each jar its own isolated PluginClassLoader and watches the directory. Putting the same jars
-    // on the agent loader as well would create two plugin instances (two init() calls, two sets of
-    // registered interceptors). With nothing explicit configured, resolveLaunchConfig injects the
-    // shipped directory, so this still takes the isolated path by default.
-    if (isShippedDirectory(selection.get("plugins"), pluginDir)) {
-      log.info(
-          "Plugin directory {} is loaded in isolation by the plugin loader; skipping the agent-loader"
-              + " preload",
-          pluginDir);
-      return java.util.Collections.emptyList();
-    }
-    java.io.File[] found =
-        pluginDir.listFiles(
-            (java.io.FileFilter) file -> file.isFile() && file.getName().endsWith(".jar"));
-    if (found == null || found.length == 0) {
-      return java.util.Collections.emptyList();
-    }
-    String disabled = selection.get("disabledPlugins");
-    String enabled = selection.get("enabledPlugins");
-    return com.github.cc11001100.weavergirl.core.plugin.PluginJarSelector.select(
-        java.util.Arrays.asList(found), disabled, enabled);
-  }
-
-  /**
-   * Whether the plugin jars under {@code pluginDir} must be left to the isolated per-jar loader
-   * rather than preloaded onto the shared agent loader. True when nothing is configured (the default
-   * deployment, where resolveLaunchConfig injects the shipped directory) or when the configured
-   * directory <em>is</em> the shipped one. A directory the operator points at explicitly elsewhere
-   * is false: that path is preloaded.
-   *
-   * @param configuredDir the configured {@code plugins} value, or null
-   * @param pluginDir the shipped {@code plugins/} directory beside the agent jar
-   * @return true when the directory should go to the isolated loader
-   */
-  static boolean isShippedDirectory(String configuredDir, java.io.File pluginDir) {
-    if (configuredDir == null || configuredDir.trim().isEmpty()) {
-      return true;
-    }
-    return sameDirectory(new java.io.File(configuredDir.trim()), pluginDir);
+    // The plugin collection is always loaded by PluginLoader.loadPluginsFromDirectory, which gives
+    // each jar its own isolated PluginClassLoader and watches the directory. Preloading the same jars
+    // onto the agent loader as well loads every plugin twice (two init() calls, two sets of
+    // interceptors, double the shutdown work) — reproducibly, when plugins=<dir> names a directory
+    // other than the shipped one. Nothing is ever preloaded: the directory path is the only path.
+    log.info(
+        "Plugin directory {} is loaded in isolation by the plugin loader; skipping the agent-loader"
+            + " preload",
+        pluginDir);
+    return java.util.Collections.emptyList();
   }
 
   /** Whether two paths name the same directory, tolerating relative paths and symlinks. */
@@ -358,114 +328,6 @@ public class WeaverGirlAgent {
     } catch (java.io.IOException e) {
       return first.getAbsoluteFile().equals(second.getAbsoluteFile());
     }
-  }
-
-  /**
-   * Read {@code disabledPlugins} / {@code enabledPlugins} as plain text, from the agent arguments
-   * first and then, when a YAML config is named, from that file.
-   *
-   * <p>The YAML is read with a minimal line scan rather than {@link YamlConfigLoader}. This runs on
-   * the system ClassLoader, before the isolated loader exists, and loading the config classes here
-   * would define them twice — once on each loader — so the copy inside the agent would no longer be
-   * the one the rest of the agent uses.
-   */
-  private static Map<String, String> readPluginSelection(String agentArgs) {
-    Map<String, String> args = parseAgentArgs(agentArgs);
-    Map<String, String> selection = new LinkedHashMap<>();
-    if (args.get("disabledPlugins") != null) {
-      selection.put("disabledPlugins", args.get("disabledPlugins"));
-    }
-    if (args.get("enabledPlugins") != null) {
-      selection.put("enabledPlugins", args.get("enabledPlugins"));
-    }
-    if (args.get("plugins") != null) {
-      selection.put("plugins", args.get("plugins"));
-    }
-    String configPath = args.get("config");
-    if (configPath == null) {
-      return selection;
-    }
-    try {
-      java.util.List<String> lines =
-          java.nio.file.Files.readAllLines(java.nio.file.Paths.get(configPath));
-      String key = null;
-      java.util.List<String> values = null;
-      for (String raw : lines) {
-        String line = stripComment(raw);
-        if (line.trim().isEmpty()) {
-          continue;
-        }
-        if (!startsWithWhitespace(line)) {
-          if (key != null) {
-            selection.put(key, join(values));
-          }
-          key = null;
-          int colon = line.indexOf(':');
-          if (colon < 0) {
-            continue;
-          }
-          String name = line.substring(0, colon).trim();
-          String inline = line.substring(colon + 1).trim();
-          if ("plugins".equals(name)) {
-            // A scalar plugins: value is the drop-in directory. A nested map is per-plugin settings
-            // and is not a directory, so it is left to the typed loader.
-            if (!inline.isEmpty()) {
-              selection.put("plugins", unquote(inline));
-            }
-          } else if ("disabledPlugins".equals(name) || "enabledPlugins".equals(name)) {
-            if (inline.isEmpty()) {
-              key = name;
-              values = new java.util.ArrayList<>();
-            } else {
-              selection.put(name, unquote(inline));
-            }
-          }
-        } else if (key != null) {
-          String item = line.trim();
-          if (item.startsWith("-")) {
-            item = item.substring(1).trim();
-          }
-          if (!item.isEmpty()) {
-            values.add(unquote(item));
-          }
-        }
-      }
-      if (key != null) {
-        selection.put(key, join(values));
-      }
-    } catch (Throwable t) {
-      java.util.logging.Logger.getLogger(WeaverGirlAgent.class.getName())
-          .warning("Could not read plugin selection from " + configPath + ": " + t.getMessage());
-    }
-    return selection;
-  }
-
-  private static String stripComment(String line) {
-    boolean inQuote = false;
-    for (int i = 0; i < line.length(); i++) {
-      char c = line.charAt(i);
-      if (c == '"' || c == '\'') {
-        inQuote = !inQuote;
-      } else if (c == '#' && !inQuote) {
-        return line.substring(0, i);
-      }
-    }
-    return line;
-  }
-
-  private static boolean startsWithWhitespace(String line) {
-    return !line.isEmpty() && Character.isWhitespace(line.charAt(0));
-  }
-
-  private static String unquote(String value) {
-    if (value.length() >= 2) {
-      char first = value.charAt(0);
-      char last = value.charAt(value.length() - 1);
-      if ((first == '"' || first == '\'') && last == first) {
-        return value.substring(1, value.length() - 1);
-      }
-    }
-    return value;
   }
 
   /** {@code plugins/} directory sitting next to the agent jar, or {@code null} when it isn't there. */
@@ -483,20 +345,6 @@ public class WeaverGirlAgent {
     }
     java.io.File pluginDir = new java.io.File(parent, "plugins");
     return pluginDir.isDirectory() ? pluginDir : null;
-  }
-
-  private static String join(java.util.List<String> values) {
-    StringBuilder sb = new StringBuilder();
-    for (String value : values) {
-      if (value == null || value.trim().isEmpty()) {
-        continue;
-      }
-      if (sb.length() > 0) {
-        sb.append(',');
-      }
-      sb.append(value.trim());
-    }
-    return sb.toString();
   }
 
 }

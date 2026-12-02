@@ -122,6 +122,48 @@ class PluginVerifierTest {
     assertTrue(ex.getMessage().contains("SHA-256"), ex.getMessage());
   }
 
+  /**
+   * A plugin jar that bundles a class the agent already owns is refused, before any of its classes
+   * load. A second copy of a core class gives the plugin a split registry and a stale engine; the
+   * classic way this happens is a Maven product packaging its plugin together with the agent jar it
+   * compiled against.
+   */
+  @Test
+  void aJarBundlingAnAgentClassIsRejected() throws Exception {
+    File jar = tempDir.resolve("bundled.jar").toFile();
+    JarOutputStream out = new JarOutputStream(new FileOutputStream(jar));
+    try {
+      put(out, SPI, "com.example.Plugin\n");
+      put(out, "com/github/cc11001100/weavergirl/core/InterceptorHolder.class", "not really bytecode");
+    } finally {
+      out.close();
+    }
+
+    VerificationResult result = new PluginVerifier().verify(jar.getAbsolutePath());
+    assertFalse(result.isValid());
+    assertTrue(result.getError().contains("bundles classes"), result.getError());
+    assertTrue(
+        result.getError().contains("com.github.cc11001100.weavergirl.core.InterceptorHolder"),
+        result.getError());
+  }
+
+  /** A plugin's own classes, and classes matching a name but not a package prefix, are not refused. */
+  @Test
+  void aPluginsOwnClassesAreNotMistakenForAgentClasses() throws Exception {
+    File jar = tempDir.resolve("own.jar").toFile();
+    JarOutputStream out = new JarOutputStream(new FileOutputStream(jar));
+    try {
+      put(out, SPI, "com.example.Plugin\n");
+      put(out, "com/example/myproduct/Plugin.class", "x");
+      // A prefix that only looks like the agent's: the verifier checks the package path.
+      put(out, "com/github/cc11001100/weavergirl/core2/Thing.class", "x");
+    } finally {
+      out.close();
+    }
+
+    assertTrue(new PluginVerifier().verify(jar.getAbsolutePath()).isValid());
+  }
+
   /** A jar with the SPI entry and, when {@code sha256} is set, a metadata file declaring it. */
   private File jar(String sha256) throws Exception {
     File jar = tempDir.resolve("plugin-" + System.nanoTime() + ".jar").toFile();

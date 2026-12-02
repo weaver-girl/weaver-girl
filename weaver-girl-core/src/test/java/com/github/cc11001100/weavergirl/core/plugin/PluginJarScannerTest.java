@@ -92,6 +92,49 @@ class PluginJarScannerTest {
     assertFalse(pathOf(jdbc, "guava.jar").contains("/redis/"));
   }
 
+  /**
+   * The Maven "same FQN, two jars" case: a plugin jar and a jar beside it in {@code lib/} both carry
+   * {@code com.example.Dup}. The plugin jar wins inside its class loader, and the scan logs which
+   * class name was duplicated instead of failing the load.
+   */
+  @Test
+  void aClassShippedBothByThePluginAndItsLibIsReportedButStillLoads(@TempDir Path tempDir)
+      throws Exception {
+    Files.createDirectories(tempDir.resolve("lib"));
+    try (java.util.jar.JarOutputStream plugin =
+            new java.util.jar.JarOutputStream(Files.newOutputStream(tempDir.resolve("plugin.jar")));
+        java.util.jar.JarOutputStream lib =
+            new java.util.jar.JarOutputStream(Files.newOutputStream(tempDir.resolve("lib/dep.jar")))) {
+      put(plugin, "com/example/Dup.class", "one");
+      put(plugin, "META-INF/services/com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin", "x");
+      put(lib, "com/example/Dup.class", "two");
+    }
+
+    PluginJarScanner scanner = new PluginJarScanner();
+    List<PluginJarScanner.PluginJar> jars =
+        scanner.scanJars(tempDir.toString(), getClass().getClassLoader(), "", "");
+
+    assertFalse(jars.isEmpty(), "a duplicate class must not stop the plugin from loading");
+    PluginClassLoader loader = null;
+    for (PluginJarScanner.PluginJar jar : jars) {
+      if (jar.file.getName().equals("plugin.jar")) {
+        loader = (PluginClassLoader) jar.classLoader;
+      }
+    }
+    assertNotNull(loader);
+    // The plugin jar is first on the class path, so its copy wins.
+    URL own = loader.findResource("com/example/Dup.class");
+    assertNotNull(own);
+    assertTrue(own.toString().contains("plugin.jar!/"), own.toString());
+  }
+
+  private static void put(java.util.jar.JarOutputStream out, String name, String content)
+      throws java.io.IOException {
+    out.putNextEntry(new java.util.jar.JarEntry(name));
+    out.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    out.closeEntry();
+  }
+
   private static URL[] urlsOf(List<PluginJarScanner.PluginJar> jars, String name) {
     for (PluginJarScanner.PluginJar jar : jars) {
       if (jar.file.getName().equals(name)) {

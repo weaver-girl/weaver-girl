@@ -622,7 +622,28 @@ META-INF/weavergirl-capabilities
 
 The service file is what `ServiceLoader` discovers. The capabilities file lists one plugin `name()` per line and is how the agent decides whether to load the jar at all: `enabledPlugins` is an allowlist when set, otherwise `disabledPlugins` excludes. A jar that carries neither file is treated as a drop-in and always loaded.
 
-Put the jar in the `plugins/` directory next to the agent jar and point the agent at it with `plugins=<dir>`. The directory is scanned while the agent boots, before the transformer is installed, so classes the application loads afterwards are woven on their first load. It is also watched afterwards: a jar copied into the directory while the process is running is loaded once the copy has finished, a jar deleted from it unloads the plugin it contributed, interceptors included, and a jar overwritten in place is reloaded — the previous version's plugins are unloaded and the new version loaded. A jar whose content has not changed is not loaded again. Classes loaded before the change are retransformed by the engine itself, so a plugin added, replaced or removed at runtime applies to them too, not only to classes loaded afterwards. The jar is not shaded into the agent, and it must not bundle `weaver-girl-api` — the agent supplies that, and bundling your own copy defeats the parent-first delegation that keeps the contract to a single copy.
+Put the jar in the `plugins/` directory next to the agent jar and point the agent at it with `plugins=<dir>`. The directory is scanned while the agent boots, before the transformer is installed, so classes the application loads afterwards are woven on their first load. It is also watched afterwards: a jar copied into the directory while the process is running is loaded once the copy has finished, a jar deleted from it unloads the plugin it contributed, interceptors included, and a jar overwritten in place is reloaded — the previous version's plugins are unloaded and the new version loaded. A jar whose content has not changed is not loaded again. Classes loaded before the change are retransformed by the engine itself, so a plugin added, replaced or removed at runtime applies to them too, not only to classes loaded afterwards. The jar is not shaded into the agent, and it must not bundle `weaver-girl-api` — the agent supplies that, and bundling your own copy defeats the parent-first delegation that keeps the contract to a single copy. Bundling any `weavergirl.core` / `weavergirl.api` / ByteBuddy / ASM class is refused at load time (`PluginVerifier`), so a product that repackaged the agent jar into its plugin fails loudly instead of running on a split second copy.
+
+#### Maven packaging conflicts
+
+A plugin jar that references a library the application does not carry — the usual "same FQN twice" a Maven build produces when a product vendors or relocates a dependency — fails to load with a missing class. Supply the jar beside the plugin instead of on the application class path:
+
+```
+plugins/
+  weaver-girl-plugin-myproduct-1.0.0.jar
+  lib/
+    my-own-dep-1.0.0.jar            # every plugin may use it
+    weaver-girl-plugin-myproduct/   # private to one plugin (wins over lib/ on a name clash)
+      guava-31.0.jar
+```
+
+`lib/<plugin-name>/` is private to that plugin's class loader; `lib/` is shared by every plugin. A jar in both places is loaded once — the private copy wins when the file names match — so one plugin can pin a version without forcing it on the others. This is how a product ships its compiled-in dependency without putting it on the application's class path, where it could conflict with the app's own version. Inside one plugin jar, the plugin jar itself wins over `lib/` on a fully-qualified class name; the scan logs which class name was duplicated so the build can be fixed (relocate the dependency, or drop the duplicate). If a dependency really is missing, the load failure log names the class and points here:
+
+```
+Failed to load plugin myproduct: missing dependency com.google.common.base.Preconditions
+  — add it to the plugin's lib/ directory, or bundle/relocate it in the plugin jar
+```
+
 
 `scripts/run-audit-demo.sh` is a working example of exactly this. `payment-audit` (`weaver-girl-sample`, classifier `audit-plugin`) watches `com.example.payments.PaymentService` by name, masks card numbers, records charged cents through `MetricRegistry` and ships each line through its own `DataExporter`. The service and the demo never reference the plugin. Under the agent the demo exits 0 with three audit lines; without it, it exits 2.
 

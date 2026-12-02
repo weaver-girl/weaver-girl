@@ -198,6 +198,30 @@ public class PluginLoader {
     }
   }
 
+  /**
+   * The message a plugin load failure is logged with. A {@link NoClassDefFoundError} is the Maven
+   * conflict most products hit — a compiled-in third-party library that neither the plugin jar nor
+   * the application carries — and its message is only the class name, which reads as if the class
+   * "exists but cannot load". Name the missing class and the fix: put the jar in {@code lib/} beside
+   * the plugin, or bundle/relocate the dependency into the plugin jar.
+   *
+   * @param failure the throwable the load threw
+   * @return the message to log in place of {@code failure.getMessage()}
+   */
+  static String describeLoadFailure(Throwable failure) {
+    Throwable cause = failure;
+    while (cause != null && !(cause instanceof NoClassDefFoundError)) {
+      cause = cause.getCause();
+    }
+    if (cause == null) {
+      return failure.getMessage();
+    }
+    String missing = cause.getMessage() == null ? "" : cause.getMessage().replace('/', '.');
+    return "missing dependency "
+        + missing
+        + " — add it to the plugin's lib/ directory, or bundle/relocate it in the plugin jar";
+  }
+
   /** The ownership record for the plugins this loader activated. */
   public PluginOwnership ownership() {
     return ownership;
@@ -744,7 +768,7 @@ public class PluginLoader {
       } catch (Throwable e) {
         String errorMsg = e.getClass().getSimpleName() + ": " + e.getMessage();
         AgentStatus.getInstance().recordPluginStatus(plugin.name(), false, errorMsg);
-        log.error("Failed to load plugin {}: {}", plugin.name(), e.getMessage(), e);
+        log.error("Failed to load plugin {}: {}", plugin.name(), describeLoadFailure(e), e);
         withdrawIfNotLoaded(plugin);
       }
       perPluginMs.put(plugin.name(), (System.nanoTime() - pluginStart) / 1_000_000L);
@@ -1034,7 +1058,7 @@ public class PluginLoader {
     } catch (Throwable e) {
       String errorMsg = e.getClass().getSimpleName() + ": " + e.getMessage();
       AgentStatus.getInstance().recordPluginStatus(plugin.name(), false, errorMsg);
-      log.error("Failed to load plugin {}: {}", plugin.name(), e.getMessage(), e);
+      log.error("Failed to load plugin {}: {}", plugin.name(), describeLoadFailure(e), e);
       withdrawIfNotLoaded(plugin);
     }
     try {

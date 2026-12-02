@@ -144,6 +144,79 @@ public class PluginClassLoader extends URLClassLoader {
     exportedClasses.values().removeIf(e -> e == exporter);
   }
 
+  /**
+   * Whether {@code name} is one a plugin must resolve from above (the API, the weave annotations,
+   * the JDK, the relocated SLF4J) rather than from its own jar. The match is by package boundary:
+   * the prefix alone would also catch a differently named package that happens to share a prefix
+   * (e.g. {@code ...apiX}), which would be routed to the parent by accident.
+   */
+  private boolean isParentFirst(String name) {
+    for (String prefix : PARENT_FIRST_PACKAGES) {
+      if (name.equals(prefix) || name.startsWith(prefix + ".")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Look a resource up child-first, the way the class loader looks classes up.
+   *
+   * <p>{@link URLClassLoader#getResource(String)} always asks the parent first, so a plugin that
+   * ships {@code i18n/messages.properties}, a rule file or a template silently read the
+   * <em>application's</em> copy of the same path — the one case where per-jar isolation did not
+   * hold. Resources in the parent-first packages keep their parent-first lookup, because those are
+   * shared on purpose (the API's own bundles).
+   */
+  @Override
+  public java.net.URL getResource(String name) {
+    if (name == null || isParentFirst(resourceToClassName(name))) {
+      return super.getResource(name);
+    }
+    java.net.URL own = findResource(name);
+    return own != null ? own : super.getResource(name);
+  }
+
+  /**
+   * Every match, own jar first. {@code getResources} is what a service loader or a template engine
+   * iterates, and parent-first there would hide the plugin's own copies behind the application's.
+   */
+  @Override
+  public java.util.Enumeration<java.net.URL> getResources(String name) throws java.io.IOException {
+    if (name == null || isParentFirst(resourceToClassName(name))) {
+      return super.getResources(name);
+    }
+    java.util.List<java.net.URL> all = new java.util.ArrayList<>();
+    java.util.Enumeration<java.net.URL> own = findResources(name);
+    while (own.hasMoreElements()) {
+      all.add(own.nextElement());
+    }
+    java.util.Enumeration<java.net.URL> parent = getParent() == null
+        ? java.util.Collections.<java.net.URL>emptyEnumeration()
+        : getParent().getResources(name);
+    while (parent.hasMoreElements()) {
+      java.net.URL url = parent.nextElement();
+      if (!all.contains(url)) {
+        all.add(url);
+      }
+    }
+    return java.util.Collections.enumeration(all);
+  }
+
+  /**
+   * The class name a resource path would belong to, for the parent-first decision, or a name no
+   * prefix matches when the path is not a class file ({@code i18n/messages.properties}).
+   */
+  private static String resourceToClassName(String resource) {
+    if (!resource.endsWith(".class")) {
+      return "";
+    }
+    String path = resource.substring(0, resource.length() - ".class".length());
+    // Only the class name the JVM loads matters; a path prefix is enough to decide parent-first,
+    // and a '_' -> '$' rewrite would need the binary-name rule, which a path cannot supply.
+    return path.replace('/', '.');
+  }
+
   @Override
   protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
     // Per-class-name lock (requires registerAsParallelCapable above): two threads loading
@@ -151,13 +224,9 @@ public class PluginClassLoader extends URLClassLoader {
     // parent/child lookup across loaders cannot deadlock on one instance monitor. getClassLoadingLock
     // exists on Java 7+ (it predates the Java 9 change), so this is still Java 8 compatible.
     synchronized (getClassLoadingLock(name)) {
-      // 1. Parent-first for agent API and JDK classes. The match is by package boundary: the
-      // prefix alone would also catch a differently named package that happens to share a prefix
-      // (e.g. ...api  vs  ...apiX), which would be routed to the parent by accident.
-      for (String prefix : PARENT_FIRST_PACKAGES) {
-        if (name.equals(prefix) || name.startsWith(prefix + ".")) {
-          return super.loadClass(name, resolve);
-        }
+      // 1. Parent-first for agent API and JDK classes, matched at a package boundary.
+      if (isParentFirst(name)) {
+        return super.loadClass(name, resolve);
       }
 
       // 2. Check if already loaded
