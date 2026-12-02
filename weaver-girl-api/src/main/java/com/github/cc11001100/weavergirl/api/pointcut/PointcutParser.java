@@ -45,7 +45,7 @@ import com.github.cc11001100.weavergirl.api.ValidationUtils;
  * <p>Parentheses may be used for grouping in composite expressions.
  *
  * @see PointcutExpression
- * @since 1.1.0
+ * @since 1.0.0
  */
 public class PointcutParser {
 
@@ -206,6 +206,13 @@ public class PointcutParser {
     if (expr.startsWith("handler(") && expr.endsWith(")")) {
       String content = expr.substring("handler(".length(), expr.length() - 1).trim();
       return PointcutExpression.handler(content);
+    }
+    if (expr.startsWith("bean(") && expr.endsWith(")")) {
+      String content = expr.substring("bean(".length(), expr.length() - 1).trim();
+      if (content.isEmpty()) {
+        throw new IllegalArgumentException("Invalid bean expression — expected a name pattern: " + expr);
+      }
+      return PointcutExpression.bean(content);
     }
     if (expr.startsWith("get(") && expr.endsWith(")")) {
       String content = expr.substring("get(".length(), expr.length() - 1).trim();

@@ -37,7 +37,9 @@ public class PointcutExpression {
     /** {@code get(field)} — matches a field read (used with a FieldInterceptor). */
     GET_FIELD,
     /** {@code set(field)} — matches a field write (used with a FieldInterceptor). */
-    SET_FIELD
+    SET_FIELD,
+    /** {@code bean(namePattern)} — Spring's by-bean-name designator; here by class name. */
+    BEAN
   }
 
   /**
@@ -434,6 +436,21 @@ public class PointcutExpression {
   public static PointcutExpression setField(String fieldName) {
     return new PointcutExpression(
         Type.SET_FIELD, null, null, fieldName, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null);
+  }
+
+  /**
+   * {@code bean(namePattern)} — Spring's by-bean-name designator. This framework has no Spring bean
+   * container, so it matches by <em>class name</em> instead: {@code bean(*Service)} matches any class
+   * whose name ends in "Service". That is the closest honest equivalent; a bean name that is not the
+   * class's own name cannot be resolved without the container.
+   *
+   * @param namePattern a class-name pattern (Spring-style {@code *} wildcard)
+   * @return the expression
+   */
+  public static PointcutExpression bean(String fieldName) {
+    return new PointcutExpression(
+        Type.BEAN, null, null, fieldName, null, null, null, null, null, null, null,
         null, null, null, null, null, null, null, null, null, null);
   }
 
@@ -1227,6 +1244,11 @@ public class PointcutExpression {
       case AT_THIS:
         return new Pointcut(
             ClassMatcher.byAnnotation(targetAnnotationClassName), MethodMatcher.any(), this);
+      case BEAN:
+        // Spring's bean(*Service) matches a name starting with any characters, dots included, so
+        // '*' here is "any" (convertToRegex's [^.]* would stop at a package dot and miss a FQN).
+        return new Pointcut(
+            ClassMatcher.byNamePattern(beanNameRegex(methodPattern)), MethodMatcher.any(), this);
       case GET_FIELD:
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byFieldGet(methodPattern), this);
       case SET_FIELD:
@@ -1291,6 +1313,11 @@ public class PointcutExpression {
       case AT_THIS:
         return new Pointcut(
             ClassMatcher.byAnnotation(targetAnnotationClassName), MethodMatcher.any(), this);
+      case BEAN:
+        // Spring's bean(*Service) matches a name starting with any characters, dots included, so
+        // '*' here is "any" (convertToRegex's [^.]* would stop at a package dot and miss a FQN).
+        return new Pointcut(
+            ClassMatcher.byNamePattern(beanNameRegex(methodPattern)), MethodMatcher.any(), this);
       case GET_FIELD:
         return new Pointcut(ClassMatcher.any(), MethodMatcher.byFieldGet(methodPattern), this);
       case SET_FIELD:
@@ -1400,6 +1427,24 @@ public class PointcutExpression {
     return MethodMatcher.byName(pattern);
   }
 
+  /** Bean-name pattern to regex: '*' matches any characters (including ' . '), like Spring. */
+  static String beanNameRegex(String pattern) {
+    if (pattern == null || pattern.isEmpty()) {
+      return ".*";
+    }
+    StringBuilder sb = new StringBuilder();
+    String[] parts = pattern.split("\\*", -1);
+    for (int i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        sb.append(".*");
+      }
+      if (!parts[i].isEmpty()) {
+        sb.append(Pattern.quote(parts[i]));
+      }
+    }
+    return sb.toString();
+  }
+
   static String convertToRegex(String pattern) {
     if (pattern == null || pattern.isEmpty()) {
       return ".*";
@@ -1458,6 +1503,8 @@ public class PointcutExpression {
             + ")";
       case AT_TARGET:
         return "@target(" + targetAnnotationClassName + ")";
+      case BEAN:
+        return "bean(" + methodPattern + ")";
       case CALL:
         return "call("
             + (callReturnType != null ? callReturnType + " " : "")
