@@ -31,5 +31,4 @@ Checkstyle 处退出码 1；基准守卫 `scripts/verify-benchmarks.sh` 因测�
   `release-check.sh` 与 `release.yml` 都会校验。
 - 发布凭据仍是外部条件，未知、也未在本机配置；没有推 tag、没有点 Portal 的 Publish。
 
-当时的原始证据留在 `goal-evidence/first-release-review-2026-10-29/`（本机目录，被
-`.gitignore` 忽略）。
+当时的原始证据未入库（会话目录已清理）；本文档保留结论与复现命令。

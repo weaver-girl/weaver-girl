@@ -23,7 +23,7 @@
 | `/tmp/grok-goal-d54e2e17c3d1/implementer/jdk8-attach.log` | Zulu 8 上的 bare-attach |
 | `/tmp/grok-goal-d54e2e17c3d1/implementer/sample-dependency-list.log` | `weaver-girl-sample` 的 `dependency:list` |
 
-同一份摘要也抄在 `goal-evidence/jdk8-runtime-review-2026-10-29/`，避免审查会话目录清掉以后只剩这篇文档。
+上面的会话目录已清理；本文档保留摘要与复现命令，是唯一留存的记录。
 
 `package.log` 里 `javac [debug release 8]` 出现 295 次（含 `target/test-classes`），`javac [debug release 9 module-path]` 出现 131 次。打包用的是 Maven 3.9.16 / Java 21.0.12（Amazon Corretto）。agent jar 的 `META-INF/MANIFEST.MF` 含 `Build-Jdk-Spec: 21` 和 `Multi-Release: true`。
 
