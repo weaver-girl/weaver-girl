@@ -48,32 +48,11 @@ public class PluginLoader {
   private final PluginCompatibilityChecker compatibility =
       new PluginCompatibilityChecker(agentVersion(), WeaverPlugin.API_VERSION);
 
-  /** What one loaded jar contributed, and the content it had when it was loaded. */
-  private static final class LoadedJar {
-    final java.util.List<WeaverPlugin> plugins = new java.util.concurrent.CopyOnWriteArrayList<>();
-    volatile long fingerprint;
-
-    LoadedJar(long fingerprint) {
-      this.fingerprint = fingerprint;
-    }
-  }
-
-  /**
-   * Jars already loaded, by canonical path. A directory is scanned again when it changes: a jar whose
-   * content is unchanged must not be loaded a second time, one whose content changed is loaded again,
-   * and one that has disappeared takes its plugins with it.
-   */
-  private final java.util.concurrent.ConcurrentHashMap<String, LoadedJar> loadedJars =
-      new java.util.concurrent.ConcurrentHashMap<>();
+  /** What the loader knows about the jars it has opened (loaded set, scan records, per-loader). */
+  private final PluginJarRegistry jarRegistry = new PluginJarRegistry();
 
   /** The registry plugins were loaded into, so a jar removed later can unregister what it added. */
   private volatile InterceptorRegistry registry;
-
-  /**
-   * The jars the last directory scan opened, so a plugin's metadata is still reachable once its jar has
-   * been loaded. A plugin's exports are read from here when its dependencies are wired.
-   */
-  private volatile List<PluginJarScanner.PluginJar> scannedJars = java.util.Collections.emptyList();
 
   /** The context each plugin was initialized with, so the services it published can be withdrawn. */
   private final java.util.concurrent.ConcurrentHashMap<WeaverPlugin, DefaultPluginContext> contexts =
@@ -165,9 +144,7 @@ public class PluginLoader {
     } catch (RuntimeException e) {
       log.warn("Failed to destroy plugin {}: {}", plugin.name(), e.getMessage());
     }
-    for (LoadedJar loaded : loadedJars.values()) {
-      loaded.plugins.remove(plugin);
-    }
+    jarRegistry.removePluginFromJars(plugin);
     // Nothing else may still name this plugin's loader, or the loader, its classes and its open jar
     // stay reachable for the life of the JVM.
     ownership.forgetPlugin(plugin);
@@ -435,7 +412,7 @@ public class PluginLoader {
     String enabled = config == null ? "" : config.getOrDefault("enabledPlugins", "");
     List<PluginJarScanner.PluginJar> jars =
         scanner.scanJars(pluginDir, WeaverGirl.class.getClassLoader(), disabled, enabled);
-    scannedJars = jars;
+    jarRegistry.recordScan(jars);
 
     // Discover every jar's plugins first, then sort and activate them as one set. Sorting inside
     // each jar would miss a depends() that points at a plugin in a different jar, which is exactly
@@ -443,17 +420,16 @@ public class PluginLoader {
     List<WeaverPlugin> discovered = new ArrayList<>();
     java.util.Map<WeaverPlugin, String> pluginJars = new java.util.IdentityHashMap<>();
     for (PluginJarScanner.PluginJar jar : jars) {
-      String path = canonical(jar.file);
-      long fingerprint = fingerprint(jar.file);
-      LoadedJar loaded = loadedJars.get(path);
-      if (loaded != null && loaded.fingerprint == fingerprint) {
+      String path = PluginJarRegistry.canonical(jar.file);
+      long fingerprint = PluginJarRegistry.fingerprint(jar.file);
+      if (jarRegistry.isUnchanged(path, fingerprint)) {
         log.debug("Plugin jar {} is unchanged — skipping", jar.file.getName());
         continue;
       }
       // The same path with different content is a new version of the jar. The plugins the previous
       // version contributed are unloaded first, so the new version replaces them instead of running
       // alongside them.
-      if (loaded != null) {
+      if (jarRegistry.get(path) != null) {
         unloadJar(path, "its jar was replaced");
       }
       // A jar that declares a checksum is refused when the bytes do not match, before any of its
@@ -482,7 +458,7 @@ public class PluginLoader {
           pluginJars.put(plugin, path);
         }
       }
-      loadedJars.put(path, new LoadedJar(fingerprint));
+      jarRegistry.commitScan(path, fingerprint);
     }
 
     // A jar that says which contract it was built for is refused when this agent is older than
@@ -526,7 +502,7 @@ public class PluginLoader {
     for (WeaverPlugin plugin : activated) {
       String path = pluginJars.get(plugin);
       if (path != null) {
-        LoadedJar loaded = loadedJars.get(path);
+        PluginJarRegistry.LoadedJar loaded = jarRegistry.get(path);
         if (loaded != null) {
           loaded.plugins.add(plugin);
         }
@@ -540,19 +516,7 @@ public class PluginLoader {
    * the same second can keep both, and the new version would then be treated as the one already loaded.
    */
   private static long fingerprint(java.io.File file) {
-    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
-    byte[] buffer = new byte[8192];
-    try (java.io.InputStream in = new java.io.FileInputStream(file)) {
-      int read;
-      while ((read = in.read(buffer)) != -1) {
-        crc.update(buffer, 0, read);
-      }
-    } catch (java.io.IOException e) {
-      // Unreadable now, but it may be readable on the next scan. A fingerprint nothing else can produce
-      // keeps the jar from being remembered as loaded.
-      return System.nanoTime();
-    }
-    return crc.getValue();
+    return PluginJarRegistry.fingerprint(file);
   }
 
   /**
@@ -567,11 +531,11 @@ public class PluginLoader {
     java.io.File[] files = dir.listFiles(file -> file.isFile() && file.getName().endsWith(".jar"));
     if (files != null) {
       for (java.io.File file : files) {
-        present.add(canonical(file));
+        present.add(PluginJarRegistry.canonical(file));
       }
     }
     List<WeaverPlugin> removed = new ArrayList<>();
-    for (String path : new java.util.ArrayList<>(loadedJars.keySet())) {
+    for (String path : jarRegistry.loadedPaths()) {
       if (!present.contains(path)) {
         removed.addAll(unloadJar(path, "its jar was removed"));
       }
@@ -585,7 +549,7 @@ public class PluginLoader {
    * later scan loads whatever is now at that path.
    */
   private List<WeaverPlugin> unloadJar(String path, String reason) {
-    LoadedJar loaded = loadedJars.remove(path);
+    PluginJarRegistry.LoadedJar loaded = jarRegistry.removeJar(path);
     List<WeaverPlugin> removed = new ArrayList<>();
     if (loaded == null) {
       return removed;
@@ -612,27 +576,13 @@ public class PluginLoader {
     // The jar is gone, so its loader has nothing left to define: close it before the replacement is
     // loaded, or every hot swap keeps another URLClassLoader (and its jar handle) alive.
     closeQuietly(loader);
-    // scannedJars is the last structure that still names a jar's loader; without dropping the entry
-    // the loader stays reachable even after it is closed.
-    forgetScannedJar(loader);
+    // The scan record is the last structure that still names a jar's loader; without dropping the
+    // entry the loader stays reachable even after it is closed.
+    jarRegistry.forgetScannedJar(loader);
     // A plugin in another jar that required one of these can no longer run. It is removed here, before the
     // directory scan loads the replacement, so the replacement is what satisfies the requirement afterwards.
     removed.addAll(unloadDependentsOf(removed));
     return removed;
-  }
-
-  /** Drop the scan record of a jar whose loader is gone, so the loader is not pinned by the metadata. */
-  private void forgetScannedJar(java.lang.ClassLoader loader) {
-    if (loader == null) {
-      return;
-    }
-    java.util.List<PluginJarScanner.PluginJar> remaining = new java.util.ArrayList<>();
-    for (PluginJarScanner.PluginJar jar : scannedJars) {
-      if (jar.classLoader != loader) {
-        remaining.add(jar);
-      }
-    }
-    scannedJars = remaining;
   }
 
   /** Close a loader the loader no longer needs; a failure is logged, never thrown. */
@@ -662,11 +612,7 @@ public class PluginLoader {
 
   /** A path that is the same file whoever asks, so a jar is recognised as already loaded. */
   private static String canonical(java.io.File file) {
-    try {
-      return file.getCanonicalPath();
-    } catch (java.io.IOException e) {
-      return file.getAbsolutePath();
-    }
+    return PluginJarRegistry.canonical(file);
   }
 
   /** The metadata of the jar a plugin was discovered in, or {@code null} for a jar without any. */
@@ -957,12 +903,7 @@ public class PluginLoader {
 
   /** The metadata of the jar {@code plugin} was loaded from, or {@code null} when it declared none. */
   private PluginMetadata metadataFor(WeaverPlugin plugin) {
-    for (PluginJarScanner.PluginJar jar : scannedJars) {
-      if (jar.classLoader == plugin.getClass().getClassLoader()) {
-        return jar.metadata;
-      }
-    }
-    return null;
+    return jarRegistry.metadataFor(plugin);
   }
 
   /**
