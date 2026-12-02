@@ -31,24 +31,25 @@ class TaintInstrumentationTest {
   }
 
   private void resetStaticState() {
-    // Access private static fields via reflection to reset state
+    // The install state lives in TaintBridgeBootstrap now (TaintInstrumentation is a facade); reset
+    // it there, or the flag leaks between tests and install() short-circuits.
     try {
       java.lang.reflect.Field installedField =
-          TaintInstrumentation.class.getDeclaredField("installed");
+          TaintBridgeBootstrap.class.getDeclaredField("installed");
       installedField.setAccessible(true);
       installedField.set(null, false);
 
       java.lang.reflect.Field jdkInstrumentedField =
-          TaintInstrumentation.class.getDeclaredField("jdkInstrumented");
+          TaintBridgeBootstrap.class.getDeclaredField("jdkInstrumented");
       jdkInstrumentedField.setAccessible(true);
       jdkInstrumentedField.set(null, false);
 
       java.lang.reflect.Field installFailureField =
-          TaintInstrumentation.class.getDeclaredField("installFailure");
+          TaintBridgeBootstrap.class.getDeclaredField("installFailure");
       installFailureField.setAccessible(true);
       installFailureField.set(null, null);
     } catch (Exception e) {
-      // Ignore reflection errors in test cleanup
+      throw new IllegalStateException("cannot reset TaintBridgeBootstrap state", e);
     }
   }
 

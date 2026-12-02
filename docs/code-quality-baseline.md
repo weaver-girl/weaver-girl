@@ -86,12 +86,13 @@ grep -rn "import com.github.cc11001100.weavergirl.core" weaver-girl-api/src/main
 | `0a2e8fb4` | `buildListener()` extracted; thread-count test flake fixed (32→128) |
 | `b5488e23` | `registerGroupTransformers()` extracted from `install()` |
 | `f238d9ea` | `buildPackageAllowMatcher()` extracted — `install()` down from 243 to ~88 lines |
+| `b94b6a97` | `PluginJarRegistry` extracted from `PluginLoader` (~90 lines) |
+| `4f1f6920` | `TaintInstrumentation`'s 6 transformers + 36 advice split into `TaintTransformers` + `TaintAdvice` containers; controller down 1358→89 lines |
 
-Remaining, in risk order: `TaintInstrumentation`'s 5 transformers + ~40 advice holders (a move changes
-the nested-class FQNs, so the tests that assert `$Name`/public-inner must be rewritten with the move);
-`PluginLoader` jar bookkeeping (`PluginJarRegistry`); api-side internal extraction
-(`PointcutExpression` runtime evaluator/cflow/compiler) — package-private only, and blocked until the
-working tree's uncommitted `bean()` change in that file is committed separately.
+Remaining: api-side internal extraction (`PointcutExpression` runtime evaluator/cflow/compiler) —
+package-private only, and blocked until the working tree's uncommitted `bean()` change in that file
+is committed separately. The `ternary-less` (route A) nested-container split used for TaintAdvice is
+the pattern to follow when a nested-class FQN must be preserved without rewriting its tests.
 
 ## Re-measure
 
