@@ -16,7 +16,7 @@ class TaintInstrumentationTransformerTest {
 
   @Test
   void stringTransformer_isPublicStaticInnerClass() {
-    Class<?> transformerClass = TaintInstrumentation.StringTransformer.class;
+    Class<?> transformerClass = TaintTransformers.StringTransformer.class;
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
     assertTrue(transformerClass.getName().contains("$StringTransformer"));
@@ -24,7 +24,7 @@ class TaintInstrumentationTransformerTest {
 
   @Test
   void stringBuilderTransformer_isPublicStaticInnerClass() {
-    Class<?> transformerClass = TaintInstrumentation.StringBuilderTransformer.class;
+    Class<?> transformerClass = TaintTransformers.StringBuilderTransformer.class;
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
     assertTrue(transformerClass.getName().contains("$StringBuilderTransformer"));
@@ -32,7 +32,7 @@ class TaintInstrumentationTransformerTest {
 
   @Test
   void processBuilderTransformer_isPublicStaticInnerClass() {
-    Class<?> transformerClass = TaintInstrumentation.ProcessBuilderTransformer.class;
+    Class<?> transformerClass = TaintTransformers.ProcessBuilderTransformer.class;
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
     assertTrue(transformerClass.getName().contains("$ProcessBuilderTransformer"));
@@ -40,7 +40,7 @@ class TaintInstrumentationTransformerTest {
 
   @Test
   void runtimeTransformer_isPublicStaticInnerClass() {
-    Class<?> transformerClass = TaintInstrumentation.RuntimeTransformer.class;
+    Class<?> transformerClass = TaintTransformers.RuntimeTransformer.class;
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
     assertTrue(transformerClass.getName().contains("$RuntimeTransformer"));
@@ -50,14 +50,14 @@ class TaintInstrumentationTransformerTest {
   void allTransformers_implementAgentBuilderTransformer() {
     assertTrue(
         AgentBuilder.Transformer.class.isAssignableFrom(
-            TaintInstrumentation.StringTransformer.class));
+            TaintTransformers.StringTransformer.class));
     assertTrue(
         AgentBuilder.Transformer.class.isAssignableFrom(
-            TaintInstrumentation.StringBuilderTransformer.class));
+            TaintTransformers.StringBuilderTransformer.class));
     assertTrue(
         AgentBuilder.Transformer.class.isAssignableFrom(
-            TaintInstrumentation.ProcessBuilderTransformer.class));
+            TaintTransformers.ProcessBuilderTransformer.class));
     assertTrue(
-        AgentBuilder.Transformer.class.isAssignableFrom(TaintInstrumentation.RuntimeTransformer.class));
+        AgentBuilder.Transformer.class.isAssignableFrom(TaintTransformers.RuntimeTransformer.class));
   }
 }

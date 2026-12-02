@@ -21,8 +21,8 @@ class TaintInstrumentationTransformerDirectTest {
 
   @Test
   void stringTransformer_transform_coversAdviceWiring() {
-    TaintInstrumentation.StringTransformer transformer =
-        new TaintInstrumentation.StringTransformer();
+    TaintTransformers.StringTransformer transformer =
+        new TaintTransformers.StringTransformer();
 
     // Create a real ByteBuddy builder for String
     DynamicType.Builder<?> builder =
@@ -45,8 +45,8 @@ class TaintInstrumentationTransformerDirectTest {
 
   @Test
   void stringBuilderTransformer_transform_coversAdviceWiring() {
-    TaintInstrumentation.StringBuilderTransformer transformer =
-        new TaintInstrumentation.StringBuilderTransformer();
+    TaintTransformers.StringBuilderTransformer transformer =
+        new TaintTransformers.StringBuilderTransformer();
 
     DynamicType.Builder<?> builder =
         new net.bytebuddy.ByteBuddy()
@@ -67,8 +67,8 @@ class TaintInstrumentationTransformerDirectTest {
 
   @Test
   void processBuilderTransformer_transform_coversAdviceWiring() {
-    TaintInstrumentation.ProcessBuilderTransformer transformer =
-        new TaintInstrumentation.ProcessBuilderTransformer();
+    TaintTransformers.ProcessBuilderTransformer transformer =
+        new TaintTransformers.ProcessBuilderTransformer();
 
     DynamicType.Builder<?> builder =
         new net.bytebuddy.ByteBuddy()
@@ -89,8 +89,8 @@ class TaintInstrumentationTransformerDirectTest {
 
   @Test
   void runtimeTransformer_transform_coversAdviceWiring() {
-    TaintInstrumentation.RuntimeTransformer transformer =
-        new TaintInstrumentation.RuntimeTransformer();
+    TaintTransformers.RuntimeTransformer transformer =
+        new TaintTransformers.RuntimeTransformer();
 
     DynamicType.Builder<?> builder =
         new net.bytebuddy.ByteBuddy()

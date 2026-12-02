@@ -16,7 +16,7 @@ class TaintInstrumentationTransformerCoverageTest {
 
   @Test
   void stringTransformer_existsAndIsInstantiable() throws Exception {
-    Class<?> transformerClass = TaintInstrumentation.StringTransformer.class;
+    Class<?> transformerClass = TaintTransformers.StringTransformer.class;
     assertNotNull(transformerClass);
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
@@ -45,7 +45,7 @@ class TaintInstrumentationTransformerCoverageTest {
 
   @Test
   void stringBuilderTransformer_existsAndIsInstantiable() throws Exception {
-    Class<?> transformerClass = TaintInstrumentation.StringBuilderTransformer.class;
+    Class<?> transformerClass = TaintTransformers.StringBuilderTransformer.class;
     assertNotNull(transformerClass);
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
@@ -66,7 +66,7 @@ class TaintInstrumentationTransformerCoverageTest {
 
   @Test
   void processBuilderTransformer_existsAndIsInstantiable() throws Exception {
-    Class<?> transformerClass = TaintInstrumentation.ProcessBuilderTransformer.class;
+    Class<?> transformerClass = TaintTransformers.ProcessBuilderTransformer.class;
     assertNotNull(transformerClass);
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));
@@ -87,7 +87,7 @@ class TaintInstrumentationTransformerCoverageTest {
 
   @Test
   void runtimeTransformer_existsAndIsInstantiable() throws Exception {
-    Class<?> transformerClass = TaintInstrumentation.RuntimeTransformer.class;
+    Class<?> transformerClass = TaintTransformers.RuntimeTransformer.class;
     assertNotNull(transformerClass);
     assertTrue(Modifier.isPublic(transformerClass.getModifiers()));
     assertTrue(Modifier.isStatic(transformerClass.getModifiers()));

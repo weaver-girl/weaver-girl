@@ -95,74 +95,74 @@ class TaintInstrumentationTest {
     // Verify advice classes exist and are properly structured
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.StringConcatAdvice.class.getModifiers()));
+            TaintAdvice.StringConcatAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.StringConcatAdvice.class.getModifiers()));
+            TaintAdvice.StringConcatAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.StringSubstringAdvice.class.getModifiers()));
+            TaintAdvice.StringSubstringAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.StringSubstringAdvice.class.getModifiers()));
+            TaintAdvice.StringSubstringAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.StringSubstringBeginAdvice.class.getModifiers()));
+            TaintAdvice.StringSubstringBeginAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.StringSubstringBeginAdvice.class.getModifiers()));
+            TaintAdvice.StringSubstringBeginAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.StringBuilderAppendStringAdvice.class.getModifiers()));
+            TaintAdvice.StringBuilderAppendStringAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.StringBuilderAppendStringAdvice.class.getModifiers()));
+            TaintAdvice.StringBuilderAppendStringAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.StringBuilderAppendCharSequenceAdvice.class.getModifiers()));
+            TaintAdvice.StringBuilderAppendCharSequenceAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.StringBuilderAppendCharSequenceAdvice.class.getModifiers()));
+            TaintAdvice.StringBuilderAppendCharSequenceAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.StringBuilderToStringAdvice.class.getModifiers()));
+            TaintAdvice.StringBuilderToStringAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.StringBuilderToStringAdvice.class.getModifiers()));
+            TaintAdvice.StringBuilderToStringAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.ProcessBuilderStartAdvice.class.getModifiers()));
+            TaintAdvice.ProcessBuilderStartAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.ProcessBuilderStartAdvice.class.getModifiers()));
+            TaintAdvice.ProcessBuilderStartAdvice.class.getModifiers()));
 
     assertTrue(
         java.lang.reflect.Modifier.isPublic(
-            TaintInstrumentation.RuntimeExecAdvice.class.getModifiers()));
+            TaintAdvice.RuntimeExecAdvice.class.getModifiers()));
     assertTrue(
         java.lang.reflect.Modifier.isStatic(
-            TaintInstrumentation.RuntimeExecAdvice.class.getModifiers()));
+            TaintAdvice.RuntimeExecAdvice.class.getModifiers()));
   }
 
   @Test
   void adviceClasses_haveRequiredAdviceMethods() throws Exception {
     // Verify StringConcatAdvice has enter/exit methods
     assertNotNull(
-        TaintInstrumentation.StringConcatAdvice.class.getDeclaredMethod("enter"));
+        TaintAdvice.StringConcatAdvice.class.getDeclaredMethod("enter"));
     assertNotNull(
-        TaintInstrumentation.StringConcatAdvice.class.getDeclaredMethod(
+        TaintAdvice.StringConcatAdvice.class.getDeclaredMethod(
             "exit", Throwable.class, String.class, String.class, String.class, boolean.class));
 
     // Verify RuntimeExecAdvice has enter/exit methods
     assertNotNull(
-        TaintInstrumentation.RuntimeExecAdvice.class.getDeclaredMethod(
+        TaintAdvice.RuntimeExecAdvice.class.getDeclaredMethod(
             "enter", Object[].class));
-    assertNotNull(TaintInstrumentation.RuntimeExecAdvice.class.getDeclaredMethod("exit"));
+    assertNotNull(TaintAdvice.RuntimeExecAdvice.class.getDeclaredMethod("exit"));
   }
 }
