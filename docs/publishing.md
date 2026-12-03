@@ -82,6 +82,44 @@ against seconds once it is cached. The artifact is also built from a git ref rat
 the signed release that passed this repository's gate. It is a good answer to "make it
 resolvable today", not a place for a project's canonical coordinates.
 
+### The trust difference, measured (2026-12-03)
+
+Consumers of this agent should know exactly what they are trusting when they point a build at
+JitPack rather than at the GitHub Release:
+
+| Property | GitHub Release (signed) | JitPack |
+| --- | --- | --- |
+| Artifact signature | Detached GPG `.asc` per asset, verifies against `docs/release-signing-key.asc` (fingerprint `56EF998B96FA1B31`) | **none** — `.asc` returns 404; JitPack's own FAQ: *"Artifact signing is not yet available"* |
+| Integrity file | SHA-256 per asset | **sha1 + md5 only** (`.sha256` / `.sha512` return 404) |
+| Build source | this repository's `release` workflow, quality gate green, key held in Actions secrets | JitPack's own container, checked out at the tag/commit, `./mvnw … install` |
+| Provenance | GitHub's per-asset `digest` field, plus a public build log and workflow run | public `build.log` per ref; no SLSA attestation (`gh attestation verify` → 404) |
+| Freezing | tag and assets immutable once uploaded | public builds become immutable after 7 days; within that window a tag can be rebuilt |
+| JDK | pinned by the workflow | pinned by `jitpack.yml` for `main`; the v1.0.0 tag predates it and rode JitPack's auto-detected JDK 17 |
+
+What this means in practice: a JitPack jar is **byte-identical in class content** to the signed
+release — verified by unpacking both and hashing all 3,906 class/resource files (`0` differing);
+only `META-INF/MANIFEST.MF`, the embedded `pom.properties` and `module-info.class` differ, and
+only in the version string (`1.0.0-SNAPSHOT` vs `1.0.0`). The **difference is in who vouches for
+it**, not in what it does. So the security recommendation is:
+
+- Production / CI that must prove provenance: pin to the **GitHub Release** artifacts and verify
+  the `.asc` with the committed key. The JitPack coordinates are a convenience, not the trust root.
+- Quick experiments: JitPack is fine, but the `sha1` alongside it is transport integrity, not
+  authenticity — it proves nothing about who built the jar.
+- Never treat the `main-SNAPSHOT` / commit-hash JitPack build as a release. It tracks the
+  development line, which `SECURITY.md` explicitly does not support.
+
+The remaining risk is upstream, not ours. To rebuild a tag, JitPack requires a GitHub **push
+permission** on the repository (its FAQ: *"To delete a build you need to have git push permissions
+to your git repository"*), and the requester must be signed in on JitPack. So the exposure is not
+"anyone on the internet": it is anyone with push access to `weaver-girl/weaver-girl`, measured here
+as the org members with that permission. That same set controls the tags that `release.yml`
+signs, and the repository currently has no tag-protection ruleset and no required environment
+gating the `GPG_PRIVATE_KEY` secrets (the only environment configured is `github-pages`). The
+JitPack window is therefore a *one-hour-7-day version* of a weakness that already exists on the
+signed path. Tightening tag protection and adding a protected environment for the release job is
+the fix; it is written down here rather than solved here.
+
 ## A GitHub repository as a Maven repository
 
 This is the option in the question, and it does not give what it appears to give. There are two

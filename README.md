@@ -54,6 +54,14 @@ hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
 Both were verified against `v1.0.0`; [`docs/publishing.md`](docs/publishing.md) records the
 measurements, and why GitHub Packages is not one of the options.
 
+> **Trust difference:** JitPack is a *convenience*, not the trust root. Its jars carry no GPG
+> signature and only SHA-1/MD5 checksums (JitPack: "artifact signing is not yet available"), and
+> its content is byte-identical to the signed GitHub Release only in the classes — the difference
+> is who vouches for it. For production, take `weaver-girl-agent-1.0.0-dist.zip` from the signed
+> Release and verify the `.asc` with `docs/release-signing-key.asc`; use JitPack for quick
+> builds. Never treat `main-SNAPSHOT` or a commit hash as a supported release; see `SECURITY.md`.
+> Measured details in [`docs/publishing.md`](docs/publishing.md).
+
 
 ## Quick Start (30 seconds)
 
