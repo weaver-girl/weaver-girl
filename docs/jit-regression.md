@@ -141,6 +141,28 @@ try (WeaverGirl.Batch ignored = agent.batch()) {
 本方案的取舍是：**保持内联 advice 的最低稳态成本（未命中约 10 ns、命中约 400 ns），
 用"计划不变就不重织"把 deopt 消除在绝大多数变更路径上。**
 
+## 规模：一次注册 1 万个切点
+
+测三个会随规模变化的成本（`PointcutScaleProbe`，`-Dn=` 选数量）：
+
+| 切点数 | 注册耗时 | 稳态查找 | 热路径单次调用 | dispatch |
+|---:|---:|---:|---:|---:|
+| 1,000 | 31 ms | 276 ns | 137 ns | 51 ns |
+| 10,000 | 223 ms | 259 ns | 124 ns | 35 ns |
+| 50,000 | 2,000 ms | 278 ns | **106 ns** | 38 ns |
+
+**优化前（1 万切点）**：查找 **375,000 ns**（每次把 1 万个定义全扫一遍），注册 691 ms。
+
+两个根因与修复：
+
+1. **查找扫全表**：`getInterceptorsForClass` 命中索引后，仍遍历**所有**定义去处理非 EXACT_NAME
+   的匹配。新增 `looseDefinitions` 列表，只装无法按类名索引的匹配器（pattern/annotation/
+   super/interface），EXACT_NAME 完全走索引。查找从 O(全部) 降到 O(松匹配器)，实测 **375μs → 259ns**。
+2. **注册 O(N²)**：同名替换和按名注销都是全表扫描，1 万次注册 = 5000 万次比较。新增
+   `definitionsByName`，两处都变 O(1)。注册 691 ms → 223 ms，且保持线性。
+
+热路径本来就有 per-generation 缓存，**与规模无关**；上面三档数据已验证它平坦。
+
 ## 复现
 
 ```bash

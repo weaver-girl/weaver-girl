@@ -26,6 +26,20 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
 
   private final List<InterceptorDefinition> definitions = new CopyOnWriteArrayList<>();
   private volatile Map<String, List<InterceptorDefinition>> classIndex = new ConcurrentHashMap<>();
+  /**
+   * Definitions whose class matcher is not an exact name (pattern / annotation / superclass /
+   * interface / any). Only these have to be examined on every lookup: an EXACT_NAME definition is
+   * found through {@link #classIndex} and needs no scan. Kept as its own list so a registry with
+   * thousands of exact-name pointcuts does not turn every lookup into a full scan.
+   */
+  private volatile List<InterceptorDefinition> looseDefinitions = java.util.Collections.emptyList();
+  /**
+   * Every definition by name. Register replaces by name and unregister removes by name; both used to
+   * scan the whole list, which made a bulk load of N pointcuts O(N^2). The map makes each of those
+   * O(1), which is what keeps a 10,000-pointcut load linear.
+   */
+  private final Map<String, InterceptorDefinition> definitionsByName =
+      new ConcurrentHashMap<>();
   private volatile boolean indexDirty = true;
   private final AtomicLong generation = new AtomicLong();
   private final CopyOnWriteArrayList<Runnable> reloadHooks = new CopyOnWriteArrayList<>();
@@ -372,7 +386,11 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     }
 
     synchronized (this) {
-      definitions.removeIf(d -> d.getName().equals(definition.getName()));
+      InterceptorDefinition replaced = definitionsByName.put(definition.getName(), definition);
+      if (replaced != null) {
+        // Same name: replace in place rather than scanning the whole list for it.
+        definitions.remove(replaced);
+      }
       definitions.add(definition);
       indexDirty = true;
       // Precedence is rebuilt lazily by rebuildIndex(): doing it per registration made a bulk load
@@ -447,11 +465,11 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     List<InterceptorDefinition> result =
         new ArrayList<>(classIndex.getOrDefault(className, Collections.emptyList()));
 
-    // Also check non-EXACT_NAME matchers (pattern, annotation, super, interface)
-    // These can't be indexed by class name, so we scan all definitions
-    for (InterceptorDefinition def : definitions) {
+    // Only matchers that cannot be indexed by class name are examined here. An EXACT_NAME
+    // definition was already resolved through classIndex above and is absent from this list.
+    for (InterceptorDefinition def : looseDefinitions) {
       ClassMatcher classMatcher = def.getPointcut().getClassMatcher();
-      if (classMatcher.getMatchType() != ClassMatcher.MatchType.EXACT_NAME) {
+      {
         if (classMatcher.matches(className)) {
           if (!result.contains(def)) {
             result.add(def);
@@ -498,15 +516,9 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
   @Override
   public boolean unregister(String name) {
     ValidationUtils.requireNonEmpty(name, "name");
-    // Find the definition before removal so we can call destroy()
-    InterceptorDefinition toRemove = null;
-    for (InterceptorDefinition def : definitions) {
-      if (name.equals(def.getName())) {
-        toRemove = def;
-        break;
-      }
-    }
-    boolean removed = definitions.removeIf(d -> name.equals(d.getName()));
+    // Find the definition before removal so we can call destroy(); lookup by name, not by scan.
+    InterceptorDefinition toRemove = definitionsByName.remove(name);
+    boolean removed = toRemove != null && definitions.remove(toRemove);
     if (removed) {
       indexDirty = true;
       precedenceDirty = true;
@@ -543,6 +555,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     synchronized (this) {
       clearedDefinitions = new ArrayList<>(definitions);
       definitions.clear();
+      definitionsByName.clear();
       classIndex = new ConcurrentHashMap<>();
       indexDirty = true;
       bumpGeneration();
@@ -686,7 +699,17 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
         });
       }
     }
+    // The scan list holds only matchers that cannot be indexed by class name. On a registry with
+    // many exact-name pointcuts this turns the per-lookup walk from O(all definitions) into
+    // O(loose definitions), which is what keeps scale flat.
+    List<InterceptorDefinition> loose = new ArrayList<>();
+    for (InterceptorDefinition def : definitions) {
+      if (def.getPointcut().getClassMatcher().getMatchType() != ClassMatcher.MatchType.EXACT_NAME) {
+        loose.add(def);
+      }
+    }
     classIndex = newIndex; // atomic swap
+    looseDefinitions = loose;
     indexDirty = false;
   }
 

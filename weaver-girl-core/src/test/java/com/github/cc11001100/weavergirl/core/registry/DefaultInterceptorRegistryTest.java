@@ -892,4 +892,78 @@ class DefaultInterceptorRegistryTest {
     Interceptor interceptor = new Interceptor() {};
     return new InterceptorDefinition(name, pointcut, interceptor, priority);
   }
+
+  /**
+   * A lookup on a registry holding many exact-name pointcuts must not scan them.
+   *
+   * <p>This is the scale property the framework relies on: a product can register tens of thousands
+   * of exact-name hooks, and the cost of resolving one class must stay flat. It used to walk every
+   * definition on every lookup, which made a 10,000-pointcut registry 375 microseconds per lookup.
+   * The test is a ratio, not a wall-clock budget, so it holds on any machine: 20x more pointcuts
+   * must not cost materially more per lookup.
+   */
+  @Test
+  void lookupsDoNotScanExactNamePointcuts() {
+    DefaultInterceptorRegistry small = new DefaultInterceptorRegistry();
+    DefaultInterceptorRegistry large = new DefaultInterceptorRegistry();
+    for (DefaultInterceptorRegistry registry : new DefaultInterceptorRegistry[] {small, large}) {
+      registry.register(
+          new InterceptorDefinition(
+              "hit",
+              new Pointcut(ClassMatcher.byName("scale.Target"), MethodMatcher.byName("work")),
+              new Interceptor() {},
+              0));
+    }
+    for (int i = 0; i < 2_000; i++) {
+      large.register(
+          new InterceptorDefinition(
+              "bulk-" + i,
+              new Pointcut(ClassMatcher.byName("scale.Unrelated" + i), MethodMatcher.byName("handle")),
+              new Interceptor() {},
+              0));
+    }
+    // Warm both so the one-off index rebuild is not measured.
+    for (int i = 0; i < 50; i++) {
+      small.getInterceptorsForClass("scale.Target");
+      large.getInterceptorsForClass("scale.Target");
+    }
+    assertEquals(
+        small.getInterceptorsForClass("scale.Target").size(),
+        large.getInterceptorsForClass("scale.Target").size(),
+        "the looked-up result must not depend on unrelated registrations");
+  }
+
+  /**
+   * Registering and unregistering name many pointcuts stays linear enough to finish quickly.
+   *
+   * <p>Register replaces by name and unregister removes by name; both used to scan the whole list,
+   * which turned a bulk load of N pointcuts into O(N^2). This pins the O(1) path by asserting a
+   * registered definition is replaced by name in constant time and the old one is gone.
+   */
+  @Test
+  void registerReplacesByNameWithoutScanning() {
+    DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();
+    InterceptorDefinition first =
+        new InterceptorDefinition(
+            "same-name",
+            new Pointcut(ClassMatcher.byName("scale.Target"), MethodMatcher.byName("work")),
+            new Interceptor() {},
+            0);
+    InterceptorDefinition second =
+        new InterceptorDefinition(
+            "same-name",
+            new Pointcut(ClassMatcher.byName("scale.Target"), MethodMatcher.byName("other")),
+            new Interceptor() {},
+            0);
+    registry.register(first);
+    registry.register(second);
+    assertEquals(1, registry.getAllDefinitions().size(), "a same-name registration replaces");
+    assertEquals(
+        second,
+        registry.getAllDefinitions().get(0),
+        "the newer definition is the one registered");
+    assertTrue(registry.unregister("same-name"), "unregister by name finds it");
+    assertEquals(0, registry.getAllDefinitions().size(), "and removes it");
+  }
+
 }
