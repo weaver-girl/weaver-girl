@@ -135,6 +135,15 @@ public class WeaverTransformer {
    */
   private final java.util.Map<String, String> wovenSignature =
       new java.util.concurrent.ConcurrentHashMap<>();
+  /**
+   * The set of {@code adviceClass#method} pairs that were actually inlined into each class, keyed by
+   * class name. It is the bytecode's plan, not the registry's: once a class carries a given advice on
+   * a given method, no later pointcut change needs to change its bytes — the advice dispatches through
+   * the registry at call time. A reload therefore retransforms a class only when its plan would GROW,
+   * which is what keeps an unchanged class's compiled code intact.
+   */
+  private final java.util.Map<String, java.util.Set<String>> wovenPlan =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   public WeaverTransformer(InterceptorRegistry registry) {
     this.registry = registry;
@@ -603,10 +612,54 @@ public class WeaverTransformer {
   }
 
   /**
-   * Retransform already-loaded classes whose matching definition set differs from the one they
-   * were last woven with. A class already woven with the same set is skipped: the inlined advice
-   * reads the registry at call time, so it already sees every definition that matches it. A reload
-   * therefore shakes the JIT only for the classes the change actually affects.
+   * Whether the current registry would inline a {@code (adviceClass, method)} pair this class does
+   * not already carry. It walks the class's declared methods through the same type+method matchers
+   * the install chain uses, so the answer matches what a retransform would actually change.
+   *
+   * <p>This is what makes a hot class survivable across pointcut edits: a new interceptor on an
+   * already-woven method, a new definition whose advice class is already inlined, or a pointcut
+   * narrowed to a method already woven all leave the plan unchanged, and therefore cost no
+   * redefinition and no deoptimization. Only a genuinely new method or advice shape forces one.
+   */
+  private boolean planWouldGrow(Class<?> clazz) {
+    TypeDescription type = TypeDescription.ForLoadedType.of(clazz);
+    java.util.Set<String> existing = wovenPlan.get(clazz.getName());
+    for (InterceptorDefinition definition : registry.getInterceptorsForClass(clazz.getName())) {
+      net.bytebuddy.matcher.ElementMatcher.Junction<TypeDescription> typeMatcher =
+          buildTypeMatcher(definition.getPointcut().getClassMatcher());
+      if (typeMatcher == null || !typeMatcher.matches(type)) {
+        continue;
+      }
+      net.bytebuddy.matcher.ElementMatcher.Junction<
+              net.bytebuddy.description.method.MethodDescription>
+          methodMatcher =
+              withReturnTypeConstraint(
+                  buildMethodMatcher(definition.getPointcut().getMethodMatcher()), definition);
+      String adviceName = selectAdviceClass(definition).getName();
+      try {
+        for (net.bytebuddy.description.method.MethodDescription method : type.getDeclaredMethods()) {
+          if (!methodMatcher.matches(method)) {
+            continue;
+          }
+          String key = adviceName + "#" + method.getName();
+          if (existing == null || !existing.contains(key)) {
+            return true;
+          }
+        }
+      } catch (Throwable unlistable) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Retransform the loaded classes whose woven plan would actually grow.
+   *
+   * <p>A class whose matching set grew but whose plan did not needs no new bytes: the inlined
+   * advice reads the registry at call time, so it already sees the new definitions. Only a class
+   * that would gain an advice on a method it does not carry yet is retransformed, which is what
+   * keeps a pointcut edit from deoptimizing classes it does not change.
    *
    * @return the number of classes retransformed
    */
@@ -636,6 +689,15 @@ public class WeaverTransformer {
         // Already woven with exactly this matching set: the advice reads the registry at call time,
         // so it already sees every definition. No new bytes are needed, and retransforming would
         // only deoptimize the class.
+        continue;
+      }
+      // The matching set grew, but the woven plan may not have. Every definition of the same advice
+      // class on methods the class already created with that advice is served by the inlined
+      // dispatch — a new interceptor, even a newly matching pointcut shape, adds no bytecode. Only
+      // a plan that would actually grow needs new bytes; anything else is a pure deopt.
+      if (!planWouldGrow(clazz)) {
+        // Let the generation catch up so the next reload does not revisit this class again.
+        wovenSignature.put(className, signature);
         continue;
       }
       toRetransform.add(clazz);
@@ -1015,11 +1077,48 @@ public class WeaverTransformer {
                             typeDescription.getName());
                         return builder; // return unmodified builder
                       }
+                      recordPlan(typeDescription, adviceClass, wovenMatcher);
                       return builder.visit(advice.on(wovenMatcher));
                     });
       }
     }
     return agentBuilder;
+  }
+
+  /**
+   * Remember which {@code adviceClass#method} pairs this visit inlined, so a later reload can tell
+   * whether the class's plan would actually grow.
+   *
+   * <p>The enumeration walks the type's declared methods through the same matcher ByteBuddy used,
+   * so it records exactly what the visitor applied. A type whose declared methods cannot be listed
+   * is recorded as {@code adviceClass#*}: coarse, but it only widens the "may need a retransform"
+   * set, never narrows it.
+   *
+   * @param type the class being transformed
+   * @param adviceClass the advice whose visitor is being applied
+   * @param wovenMatcher the matcher selecting the methods it applies to
+   */
+  private void recordPlan(
+      TypeDescription type,
+      Class<?> adviceClass,
+      net.bytebuddy.matcher.ElementMatcher.Junction<
+              net.bytebuddy.description.method.MethodDescription>
+          wovenMatcher) {
+    String className = type.getName();
+    java.util.Set<String> applied = new java.util.HashSet<>();
+    try {
+      for (net.bytebuddy.description.method.MethodDescription method :
+          type.getDeclaredMethods()) {
+        if (wovenMatcher.matches(method)) {
+          applied.add(adviceClass.getName() + "#" + method.getName());
+        }
+      }
+    } catch (Throwable unlistable) {
+      applied.add(adviceClass.getName() + "#*");
+    }
+    wovenPlan
+        .computeIfAbsent(className, name -> java.util.concurrent.ConcurrentHashMap.newKeySet())
+        .addAll(applied);
   }
 
   /**

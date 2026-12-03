@@ -537,4 +537,73 @@ class WeaverGirlBootstrapTest {
         .getLoaded();
   }
 
+
+  /**
+   * A new interceptor on a method that is <em>already woven</em> must not retransform the class.
+   *
+   * <p>This is the property that makes hot pointcut edits cheap: the inlined advice resolves the
+   * interceptor list through the registry on every call, so adding or replacing interceptors for a
+   * method that already carries the advice changes no bytecode. Retransforming anyway would only
+   * throw away that method's compiled code (a JIT regression) for nothing.
+   *
+   * <p>The second interceptor's callbacks firing is the proof that skipping the retransform did not
+   * skip the behaviour.
+   */
+  @Test
+  void addingAnInterceptorToAnAlreadyWovenMethodRetransformsNothing() throws Exception {
+    int hits[] = new int[2];
+    Class<?> target = defineProbeClass("probe.grow.Target");
+    Object instance = target.getDeclaredConstructor().newInstance();
+    java.lang.reflect.Method work = target.getMethod("work", long.class);
+
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      agent
+          .intercept("probe.grow.Target")
+          .method("work")
+          .before(inv -> hits[0]++)
+          .install();
+      for (int i = 0; i < 3; i++) {
+        work.invoke(instance, (long) i);
+      }
+      org.junit.jupiter.api.Assertions.assertEquals(3, hits[0], "first hook fires");
+      int transformationsBefore = agent.getTransformedClasses().size();
+
+      // A second, differently-named definition for the same class and method. Its advice class is
+      // the same, so the woven plan does not grow.
+      agent
+          .getRegistry()
+          .register(
+              new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+                  "probe.grow.second",
+                  new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                      com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                          "probe.grow.Target"),
+                      com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("work")),
+                  new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {
+                    @Override
+                    public void before(
+                        com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation invocation) {
+                      hits[1]++;
+                    }
+                  },
+                  0));
+
+      hits[0] = 0;
+      hits[1] = 0;
+      for (int i = 0; i < 3; i++) {
+        work.invoke(instance, (long) i);
+      }
+      org.junit.jupiter.api.Assertions.assertEquals(
+          3, hits[1], "the new interceptor fires without a retransform");
+      org.junit.jupiter.api.Assertions.assertEquals(
+          transformationsBefore,
+          agent.getTransformedClasses().size(),
+          "an already-woven method was not retransformed again");
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+    }
+  }
+
 }
