@@ -422,10 +422,10 @@ public class InterceptAdvice {
           // The counter is resolved once per method by the dispatch view, so the hot path pays an
           // atomic increment instead of a concurrent-map lookup.
           long version = dispatch.versionCounter.incrementAndGet();
-          // The snapshot object is the expensive half (~40 ns: one global-id bump plus a clock
-          // read) and nothing in the engine reads it back — only a deployment that polls
-          // latestSnapshot() does. Recording is therefore switchable; the version counter, which
-          // a consumer can pair with its own observation, is always kept.
+          // The snapshot object is the expensive half (~40 ns: one global-id bump, a clock read
+          // and a reflective getReturnType()) and only a deployment that polls latestSnapshot()
+          // can ever read it back. snapshotRecordingEnabled() is false until something actually
+          // asks, so an application that never does pays only the atomic increment above.
           if (com.github.cc11001100.weavergirl.api.interceptor.ReturnVersion
               .snapshotRecordingEnabled()) {
             com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot snapshot =

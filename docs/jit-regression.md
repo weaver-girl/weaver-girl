@@ -188,6 +188,47 @@ try (WeaverGirl.Batch ignored = agent.batch()) {
 配套改动：dispatch 缓存改为**增量吸收**（注册时把新定义并入现有缓存，而不是整代重建），
 `register`/`unregister` 走 `definitionsByName` O(1)。建议大规模注册一律用 `registerAll`。
 
+## 被织入的业务方法到底慢了多少（直接调用实测）
+
+**注意：不能用反射调用测。** `Method.invoke` 本身就要 100ns+，会把织入成本淹没。下面是直接
+接口调用、5 亿次循环的结果：
+
+| 场景 | ns/call |
+|---|---:|
+| 未织入 | **2** |
+| 织入但无 hook 命中 | 35–46 |
+| 织入 + 1 个 hook 命中（优化前） | **483** |
+| 织入 + 1 个 hook 命中（优化后） | **334** |
+
+所以瓶颈**确实在我们自己的 hook 路径上**，每个命中调用要付约 330ns。逐项归因（关掉对应特性
+能省多少）：
+
+| 组件 | 单次成本 | 说明 |
+|---|---:|---|
+| ThreadLocal `set` + `remove` | **42** | 重入守卫，每次 hook 一对 |
+| `ReturnSnapshot` 记录 | **40** | 含 clock read + 反射 `getReturnType()` |
+| `MdcInjector.inject` | 34 | MDC 桥接 |
+| `HookTelemetry` 计时 + 记录 | ~50 | 两次 `nanoTime` + 两次指标写入 |
+| 方法匹配 + 调度 | ~30 | |
+
+已做的优化：
+
+1. **重入守卫改成深度计数器**（`ThreadLocal<int[]>` 只 `++`/`--`）：49ns → 7ns。
+   热路径 483 → 334ns（-31%），全部开关关闭时 287 → 156ns（-46%）。
+2. **ReturnSnapshot 改成按需记录**：只有当有消费者真的调用过 `latestSnapshot()` 才开始记录。
+   没人读的应用不再付 clock read + 反射开销。
+
+还可以继续压（按收益排序）：
+
+| 优化 | 预计收益 | 代价 |
+|---|---:|---|
+| telemetry 默认关闭，按需开启（同 snapshot 模式） | ~100ns | 改变默认行为，需产品决策 |
+| MDC 桥接改为只在有 trace 上下文时注入 | ~30ns | 需谨慎，可能漏掉 MDC 语义 |
+| `EnterState` 对象池化 | ~10ns | 复杂度上升 |
+
+前两项的开关已经存在（`PerformanceSwitches`），只是默认开着；是否改默认是产品取舍，不是
+技术限制。
+
 ## 复现
 
 ```bash

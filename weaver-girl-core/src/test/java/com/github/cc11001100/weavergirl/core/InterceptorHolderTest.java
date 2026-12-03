@@ -275,4 +275,44 @@ class InterceptorHolderTest {
   private void handoff(MethodInvocation invocation) {
     InterceptorHolder.captureCaller(invocation);
   }
+
+  /**
+   * The re-entrancy guard counts depth, not a boolean.
+   *
+   * <p>The hot path replaced a ThreadLocal boolean ({@code set} on enter, {@code remove} on exit,
+   * ~20 ns each) with an int depth that only increments and decrements. Nesting is what makes the
+   * counter necessary: an outer callback that calls another instrumented method must still be
+   * considered "inside a callback" when the inner call returns, and a boolean cleared by the inner
+   * exit would wrongly let the outer call re-enter.
+   */
+  @Test
+  void theReentrancyGuardTracksNestingDepth() {
+    assertFalse(InterceptorHolder.isInCallback(), "starts outside a callback");
+    InterceptorHolder.enterCallback();
+    assertTrue(InterceptorHolder.isInCallback(), "inside the outer callback");
+
+    InterceptorHolder.enterCallback();
+    assertTrue(InterceptorHolder.isInCallback(), "nested call is still inside");
+    InterceptorHolder.exitCallback();
+    assertTrue(
+        InterceptorHolder.isInCallback(),
+        "returning from the nested call must not clear the outer guard");
+
+    InterceptorHolder.exitCallback();
+    assertFalse(InterceptorHolder.isInCallback(), "back outside after the outer call returns");
+  }
+
+  /** A guarded flag must not go negative on an unbalanced exit. */
+  @Test
+  void anUnbalancedExitLeavesTheGuardClosed() {
+    InterceptorHolder.exitCallback();
+    assertFalse(
+        InterceptorHolder.isInCallback(),
+        "an exit without an enter must not make the flag negative and appear 'inside'");
+    InterceptorHolder.enterCallback();
+    assertTrue(InterceptorHolder.isInCallback());
+    InterceptorHolder.exitCallback();
+    assertFalse(InterceptorHolder.isInCallback());
+  }
+
 }

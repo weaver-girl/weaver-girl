@@ -63,9 +63,19 @@ public class ReturnVersion {
    *
    * @return true when snapshots should be recorded
    */
+  /**
+   * Whether any consumer has ever asked for a snapshot.
+   *
+   * <p>{@link #latestSnapshot} is the only reader. Until something calls it, no one can observe a
+   * recorded snapshot, so the hot path can skip both the clock read and the map write. The first
+   * reader flips this and recording begins on the next call.
+   */
+  private static volatile boolean snapshotObserved;
+
   public static boolean snapshotRecordingEnabled() {
-    return com.github.cc11001100.weavergirl.api.config.PerformanceSwitches
-        .isReturnSnapshotEnabled();
+    return snapshotObserved
+        && com.github.cc11001100.weavergirl.api.config.PerformanceSwitches
+            .isReturnSnapshotEnabled();
   }
 
   /**
@@ -128,6 +138,7 @@ public class ReturnVersion {
    * @since 1.0.0
    */
   public static ReturnSnapshot latestSnapshot(String methodSignature) {
+    snapshotObserved = true;
     return LATEST_SNAPSHOT.get(methodSignature);
   }
 

@@ -686,21 +686,33 @@ public class InterceptorHolder {
    * callbacks (a callback that itself triggers another callback in the same thread) are covered
    * because the value stays true for the whole outermost call.
    */
-  private static final ThreadLocal<Boolean> IN_CALLBACK = new ThreadLocal<>();
+  /**
+   * Re-entrancy depth per thread. A counter, not a boolean, because {@code set()}/{@code remove()}
+   * on a ThreadLocal costs ~20 ns each (the remove especially, which can force a stale-entry
+   * sweep) and the guarded path runs on every intercepted call. Incrementing an int in a
+   * thread-local array is ~7 ns for the pair, and nesting (a hook that calls another instrumented
+   * method) increments rather than overwrites, so the outer call still sees "inside a callback"
+   * when it returns.
+   */
+  private static final ThreadLocal<int[]> CALLBACK_DEPTH =
+      ThreadLocal.withInitial(() -> new int[1]);
 
   /** True when this thread is inside an interceptor callback; the advice must not re-enter. */
   public static boolean isInCallback() {
-    return Boolean.TRUE.equals(IN_CALLBACK.get());
+    return CALLBACK_DEPTH.get()[0] > 0;
   }
 
   /** Mark that this thread is entering an interceptor callback (call {@link #exitCallback} after). */
   public static void enterCallback() {
-    IN_CALLBACK.set(Boolean.TRUE);
+    CALLBACK_DEPTH.get()[0]++;
   }
 
   /** Mark that the interceptor callback on this thread has finished. */
   public static void exitCallback() {
-    IN_CALLBACK.remove();
+    int[] depth = CALLBACK_DEPTH.get();
+    if (depth[0] > 0) {
+      depth[0]--;
+    }
   }
 
   public static boolean isInterceptionEnabled() {
