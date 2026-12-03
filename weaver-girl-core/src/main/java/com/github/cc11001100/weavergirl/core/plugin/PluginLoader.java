@@ -305,8 +305,13 @@ public class PluginLoader {
     List<WeaverPlugin> sorted = resolver.resolve(enabled, declared);
     for (WeaverPlugin plugin : sorted) {
       java.util.List<String> required = new java.util.ArrayList<>();
-      for (String dep : plugin.requires()) {
-        required.add(dep);
+      String[] fromMethod = plugin.requires();
+      if (fromMethod != null) {
+        for (String dep : fromMethod) {
+          if (dep != null) {
+            required.add(dep);
+          }
+        }
       }
       java.util.List<String> fromMetadata = declared.get(plugin);
       if (fromMetadata != null) {
@@ -948,6 +953,18 @@ public class PluginLoader {
     // initialization just the same. The list was recorded when the plugin was accepted for loading.
     for (String dep : requirementsOf(plugin)) {
       deps.add(dep);
+    }
+    // depends() is not the only place a dependency is declared. A plugin built from metadata alone
+    // names its dependency only in plugin.depends, which the compatibility checker reads and the
+    // export wiring must read too: otherwise the consumer never gets the package its exporter
+    // publishes, and fails with NoClassDefFoundError on the first call into it.
+    PluginMetadata metadata = metadataFor(plugin);
+    if (metadata != null) {
+      for (String dep : metadata.getDepends()) {
+        if (dep != null) {
+          deps.add(dep);
+        }
+      }
     }
     return deps;
   }

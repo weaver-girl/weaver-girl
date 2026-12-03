@@ -28,13 +28,23 @@ public class PluginDependencyResolver {
     return Collections.unmodifiableMap(unsatisfied);
   }
 
-  /** What {@code plugin} requires, from its method and from the jar metadata, without duplicates. */
+  /**
+   * What {@code plugin} requires, from its method and from the jar metadata, without duplicates.
+   *
+   * <p>{@code requires()} is an array a plugin is free to return null from, just as {@code depends()}
+   * is; a null declares nothing rather than taking the whole agent down. The same defensive read
+   * happens for {@code depends()} in {@code resolve}, and this path is what the requirement check
+   * walks, so a null there used to abort bootstrap with an NPE before any plugin had a chance to load.
+   */
   private static List<String> requirementsOf(
       WeaverPlugin plugin, Map<WeaverPlugin, List<String>> declared) {
     List<String> requirements = new ArrayList<>();
-    for (String dep : plugin.requires()) {
-      if (!requirements.contains(dep)) {
-        requirements.add(dep);
+    String[] required = plugin.requires();
+    if (required != null) {
+      for (String dep : required) {
+        if (dep != null && !requirements.contains(dep)) {
+          requirements.add(dep);
+        }
       }
     }
     List<String> fromMetadata = declared.get(plugin);

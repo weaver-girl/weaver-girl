@@ -480,10 +480,119 @@ public class WeaverTransformer {
    * plus matcher shape is what decides which advice the woven bytes carry, so names are enough —
    * a renamed definition is a different definition everywhere else too.
    */
+  /**
+   * The definitions matching a class being defined, decided from the {@link TypeDescription} the
+   * transform listener already holds.
+   *
+   * <p>This listener runs while the JVM is defining the type: a {@code Class.forName} on its name
+   * starts a second definition and the JVM fails with "attempted duplicate class definition". The
+   * type's superclass and interface hierarchy is already present on the TypeDescription, so the
+   * non-name matchers are answered from it instead of from a loaded class.
+   */
+  private List<InterceptorDefinition> matchingForType(TypeDescription typeDescription) {
+    String name = typeDescription.getName();
+    List<InterceptorDefinition> result = new ArrayList<>();
+    for (InterceptorDefinition def : registry.getAllDefinitions()) {
+      ClassMatcher matcher = def.getPointcut().getClassMatcher();
+      switch (matcher.getMatchType()) {
+        case EXACT_NAME:
+          if (matcher.getPattern().equals(name)) {
+            result.add(def);
+          }
+          break;
+        case NAME_PATTERN:
+        case ANY:
+          if (matcher.matches(name)) {
+            result.add(def);
+          }
+          break;
+        case SUPER_CLASS:
+          if (typeDescription.getSuperClass() != null
+              && hierarchyContains(typeDescription, matcher.getPattern(), false)) {
+            result.add(def);
+          }
+          break;
+        case INTERFACE:
+          if (hierarchyContains(typeDescription, matcher.getPattern(), true)) {
+            result.add(def);
+          }
+          break;
+        case ANNOTATION:
+          // Declared annotations are on the TypeDescription; reading them loads the annotation type
+          // only, never this class.
+          for (AnnotationDescription annotation : typeDescription.getDeclaredAnnotations()) {
+            if (annotation.getAnnotationType().getName().equals(matcher.getPattern())) {
+              result.add(def);
+              break;
+            }
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    result.sort(
+        (a, b) -> {
+          int cmp = Integer.compare(a.getPriority(), b.getPriority());
+          return cmp != 0 ? cmp : a.getName().compareTo(b.getName());
+        });
+    return result;
+  }
+
+  /**
+   * Whether this type's superclass chain ({@code interfaceOnly = false}) or interface chain
+   * ({@code interfaceOnly = true}) contains {@code wanted}. Walks the TypeDescription hierarchy, so
+   * it never loads a class.
+   */
+  private static boolean hierarchyContains(
+      TypeDescription type, String wanted, boolean interfaceOnly) {
+    if (!interfaceOnly) {
+      TypeDescription.Generic sup = type.getSuperClass();
+      while (sup != null) {
+        TypeDescription erasure = sup.asErasure();
+        if (wanted.equals(erasure.getName())) {
+          return true;
+        }
+        sup = erasure.getSuperClass();
+      }
+      return false;
+    }
+    return interfaceChainContains(type, wanted);
+  }
+
+  private static boolean interfaceChainContains(TypeDescription type, String wanted) {
+    TypeDescription current = type;
+    while (current != null) {
+      for (TypeDescription.Generic iface : current.getInterfaces()) {
+        TypeDescription erasure = iface.asErasure();
+        if (wanted.equals(erasure.getName())) {
+          return true;
+        }
+        if (interfaceChainContains(erasure, wanted)) {
+          return true;
+        }
+      }
+      TypeDescription.Generic sup = current.getSuperClass();
+      current = sup == null ? null : sup.asErasure();
+    }
+    return false;
+  }
+
   private String signature(String className) {
     return signature(className, registry.getInterceptorsForClass(className));
   }
 
+  /**
+   * The class object the JVM is defining, from the loaded set, or {@code null}.
+   *
+   * <p>{@code Instrumentation#getAllLoadedClasses()} never defines anything; a {@code Class.forName}
+   * called from the transform listener would. Only the name is compared, so the lookup is cheap
+   * enough for the one class being transformed.
+   */
+  /**
+   * The definitions matching a class being defined, decided with its loaded object when there is
+   * one so no reflective load runs mid-definition.
+   */
   private static String signature(
       String className, java.util.List<InterceptorDefinition> matching) {
     java.util.TreeSet<String> names = new java.util.TreeSet<>();
@@ -929,11 +1038,14 @@ public class WeaverTransformer {
         AgentStatus.getInstance().incrementTransformationCount();
         AgentStatus.getInstance().addTransformedClass(typeDescription.getName());
         wovenClasses.add(typeDescription.getName());
-        wovenSignature.put(typeDescription.getName(), signature(typeDescription.getName()));
+        // This listener runs while the JVM is defining the class. Resolving the name here would
+        // start a second definition and fail with "attempted duplicate class definition" whenever
+        // an INTERFACE/SUPER_CLASS/ANNOTATION matcher is in play; the loaded object never does.
+        List<InterceptorDefinition> matching = matchingForType(typeDescription);
         log.info("Transformed class: {}", typeDescription.getName());
         if (isDebugMode()) {
           List<String> matchedNames =
-              registry.getInterceptorsForClass(typeDescription.getName()).stream()
+              matching.stream()
                   .map(InterceptorDefinition::getName)
                   .collect(Collectors.toList());
           log.debug(

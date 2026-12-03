@@ -427,6 +427,20 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
   @Override
   public List<InterceptorDefinition> getInterceptorsForClass(String className) {
     ValidationUtils.requireNonEmpty(className, "className");
+    return matchForClass(className, null);
+  }
+
+  /**
+   * The definitions matching {@code className}, told what the class already is when the caller has
+   * the loaded object.
+   *
+   * <p>{@code candidate} matters only for INTERFACE / SUPER_CLASS / ANNOTATION matchers, which the
+   * registry decides at runtime. A caller inside the JVM's class-definition path (the transform
+   * listener) must pass it, because resolving the name there would define the class a second time.
+   * A caller with only a name passes {@code null} and the registry reflects the class up.
+   */
+  public List<InterceptorDefinition> matchForClass(String className, Class<?> candidate) {
+    ValidationUtils.requireNonEmpty(className, "className");
     if (indexDirty || precedenceDirty) {
       rebuildIndex();
     }
@@ -442,7 +456,9 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
           if (!result.contains(def)) {
             result.add(def);
           }
-        } else if (matchesByReflection(classMatcher, className)) {
+        } else if (candidate != null
+            ? matchesLoadedClass(classMatcher, candidate)
+            : matchesByReflection(classMatcher, className)) {
           // INTERFACE/SUPER_CLASS/ANNOTATION matchers can't be decided by
           // ClassMatcher.matches(String) (it returns false for those types).
           // Fall back to a reflective runtime check so that dynamic-attach
@@ -582,56 +598,62 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       // retransformation scanning; treat as non-matching.
       return false;
     }
-    switch (classMatcher.getMatchType()) {
-      case INTERFACE:
-        {
-          Class<?> iface;
-          try {
-            iface =
+    return matchesLoadedClass(classMatcher, candidate);
+  }
+
+  /**
+   * The reflective half of {@link #matchesByReflection}, for a candidate that is already loaded.
+   *
+   * <p>The transform listeners call this from {@code onTransformation} to record a class's matching
+   * set. That listener runs <em>while the JVM is defining</em> the class, so a {@code Class.forName}
+   * on the candidate's own name there starts a second, recursive definition and the JVM fails with
+   * "attempted duplicate class definition". The caller looks the class up in the loaded set (which
+   * defines nothing) and passes the object it already has. The matcher's <em>pattern</em> is a
+   * different type — the interface, superclass or annotation — so loading it by name is safe.
+   */
+  public boolean matchesLoadedClass(ClassMatcher classMatcher, Class<?> candidate) {
+    if (candidate == null) {
+      return false;
+    }
+    try {
+      switch (classMatcher.getMatchType()) {
+        case INTERFACE:
+          {
+            Class<?> iface =
                 Class.forName(
                     classMatcher.getPattern(),
                     false,
                     Thread.currentThread().getContextClassLoader());
-          } catch (Throwable t) {
-            return false;
+            return iface.isInterface() && iface.isAssignableFrom(candidate);
           }
-          return iface.isInterface() && iface.isAssignableFrom(candidate);
-        }
-      case SUPER_CLASS:
-        {
-          Class<?> sup;
-          try {
-            sup =
+        case SUPER_CLASS:
+          {
+            Class<?> sup =
                 Class.forName(
                     classMatcher.getPattern(),
                     false,
                     Thread.currentThread().getContextClassLoader());
-          } catch (Throwable t) {
-            return false;
+            return sup.isAssignableFrom(candidate) && !sup.equals(candidate);
           }
-          return sup.isAssignableFrom(candidate) && !sup.equals(candidate);
-        }
-      case ANNOTATION:
-        // Annotation presence requires resolving the annotation type and reflecting
-        // over the candidate; keep this path cheap by checking only direct/inheritable
-        // annotations via the JVM-cached annotation array.
-        Class<?> annoType;
-        try {
-          annoType =
+        case ANNOTATION:
+          // Annotation presence requires resolving the annotation type and reflecting
+          // over the candidate; keep this path cheap by checking only direct/inheritable
+          // annotations via the JVM-cached annotation array.
+          Class<?> annoType =
               Class.forName(
                   classMatcher.getPattern(), false, Thread.currentThread().getContextClassLoader());
-        } catch (Throwable t) {
+          if (!annoType.isAnnotation()) {
+            return false;
+          }
+          @SuppressWarnings("unchecked")
+          Class<? extends java.lang.annotation.Annotation> annoClass =
+              (Class<? extends java.lang.annotation.Annotation>) annoType;
+          return candidate.isAnnotationPresent(annoClass);
+        default:
           return false;
-        }
-        if (!annoType.isAnnotation()) {
-          return false;
-        }
-        @SuppressWarnings("unchecked")
-        Class<? extends java.lang.annotation.Annotation> annoClass =
-            (Class<? extends java.lang.annotation.Annotation>) annoType;
-        return candidate.isAnnotationPresent(annoClass);
-      default:
-        return false;
+      }
+    } catch (Throwable t) {
+      return false;
     }
   }
 
