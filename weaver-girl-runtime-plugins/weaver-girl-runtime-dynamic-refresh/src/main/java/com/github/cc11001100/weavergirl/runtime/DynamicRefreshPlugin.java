@@ -86,7 +86,14 @@ public class DynamicRefreshPlugin implements WeaverPlugin {
     }
   }
 
-  /** One refresh: drop the cached snapshot, then retransform whatever is already loaded. */
+  /**
+   * One refresh: drop the cached snapshot, then retransform whatever is already loaded.
+   *
+   * <p>The refresh itself is one change, so one retransform. A tick that finds many newly matching
+   * classes is still a single retransform of all of them — what matters is that the timer does not
+   * fire a second change before the first has settled, which is why the interval is a floor, not a
+   * target.
+   */
   static final class RefreshTask implements Runnable {
     @Override
     public void run() {

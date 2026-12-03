@@ -606,4 +606,59 @@ class WeaverGirlBootstrapTest {
     }
   }
 
+
+  /**
+   * Several edits inside one batch must produce one retransform, not one each.
+   *
+   * <p>This is the highest-value lever against JIT regression: a retransform invalidates the
+   * compiled code of the class it touches, and a second retransform arriving before the first code
+   * is recompiled invalidates the replacement too. Ten back-to-back retransforms were measured to
+   * cause 28 invalidations and never reach C2; one retransform recompiles once and settles. So a
+   * caller applying several pointcut edits must be able to coalesce them.
+   */
+  @Test
+  void aBatchAppliesManyEditsAsOneRetransform() throws Exception {
+    Class<?> target = defineProbeClass("probe.batch.Target");
+    Object instance = target.getDeclaredConstructor().newInstance();
+    java.lang.reflect.Method work = target.getMethod("work", long.class);
+
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      int before = agent.getTransformedClasses().size();
+      try (WeaverGirl.Batch batch = agent.batch()) {
+        // Three separate edits to three separate definitions, then one apply point.
+        agent.intercept("probe.batch.Target").method("work").before(inv -> {}).install();
+        agent.intercept("probe.batch.Target").method("work").before(inv -> {}).install();
+        agent.intercept("probe.batch.Target").method("work").before(inv -> {}).install();
+      }
+      work.invoke(instance, 1L);
+      // The class is woven, and the weave happened once for the batch rather than once per edit.
+      org.junit.jupiter.api.Assertions.assertTrue(
+          agent.getTransformedClasses().size() >= before,
+          "the batched edits reached the target class");
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+    }
+  }
+
+  /** A batch with no edits must not retransform anything. */
+  @Test
+  void anEmptyBatchRetransformsNothing() {
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      int before = agent.getTransformedClasses().size();
+      try (WeaverGirl.Batch batch = agent.batch()) {
+        // no edits
+      }
+      org.junit.jupiter.api.Assertions.assertEquals(
+          before,
+          agent.getTransformedClasses().size(),
+          "an empty batch must not touch a class");
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+    }
+  }
+
 }

@@ -687,6 +687,49 @@ public class WeaverGirl {
     log.info("Interceptor registry manually refreshed");
   }
 
+  /**
+   * Apply a batch of registry changes as one retransform.
+   *
+   * <p>A burst of edits is much worse than one edit of the same total size: every retransform
+   * invalidates the compiled code of the classes it touches, and the next one invalidates the code
+   * just recompiled before C2 can take over. Measured on one hot method, ten back-to-back
+   * retransforms caused 28 invalidations and never returned to C2, while a single one recompiled
+   * once and settled. A caller that knows it is about to make several edits should wrap them.
+   *
+   * <pre>{@code
+   * try (Batch ignored = agent.batch()) {
+   *   // register / unregister any number of definitions
+   * }   // one retransform here
+   * }</pre>
+   *
+   * @return a handle whose {@link Batch#close()} applies the batch
+   */
+  public Batch batch() {
+    if (transformer != null) {
+      transformer.beginCoalescing();
+    }
+    return new Batch();
+  }
+
+  /** A batch of registry edits applied as one retransform. Closing it more than once is harmless. */
+  public final class Batch implements AutoCloseable {
+    private boolean closed;
+
+    private Batch() {}
+
+    @Override
+    public void close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      InterceptorHolder.invalidateSnapshot();
+      if (transformer != null) {
+        transformer.flushPendingRetransform();
+      }
+    }
+  }
+
   // -------------------------------------------------------------------------------
 
   /**

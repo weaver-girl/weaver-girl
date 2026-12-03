@@ -432,8 +432,66 @@ public class WeaverTransformer {
    * installed transformer unreferenced and never reset. Reinstalling is not a hot path, so a monitor
    * is the right cost.
    */
+  /**
+   * Coalescing window for rapid changes.
+   *
+   * <p>A burst of small pointcut edits is far worse than one large edit: each retransform throws away
+   * the compiled code of a class, recompiles it, and the next retransform throws the recompiled code
+   * away again before C2 can take over. Measured on one hot method: one retransform recompiled it and
+   * it reached C2; ten back-to-back retransforms produced 28 invalidations and the method never got
+   * back to C2. The window turns "N edits" into "one retransform" without changing what the caller
+   * does.
+   *
+   * <p>While a window is open a change only marks work pending; the retransform happens once when the
+   * window closes (or on the next explicit {@link #flushPendingRetransform}).
+   */
+  private volatile boolean coalescing;
+  private volatile boolean pendingRetransform;
+
+  /**
+   * Open a coalescing window: changes until {@link #flushPendingRetransform} only mark work pending.
+   *
+   * <p>Used by a caller that knows it is about to apply several edits (a config reload that replaces
+   * N definitions, a plugin directory scan that loads M jars). It is not required for correctness:
+   * a change outside a window applies immediately, exactly as before.
+   */
+  private int coalesceDepth;
+
+  public synchronized void beginCoalescing() {
+    coalesceDepth++;
+    coalescing = true;
+  }
+
+  /**
+   * Close the window and apply the accumulated change once.
+   *
+   * @return the number of classes retransformed, or 0 when nothing was pending
+   */
+  public synchronized int flushPendingRetransform() {
+    if (coalesceDepth > 0) {
+      coalesceDepth--;
+    }
+    // Only the outermost flush applies the change; an inner caller's return is its own count and
+    // the outer one reports the real one.
+    if (coalesceDepth > 0) {
+      return 0;
+    }
+    coalescing = false;
+    if (!pendingRetransform) {
+      return 0;
+    }
+    pendingRetransform = false;
+    return reinstallAndRetransform();
+  }
+
   public synchronized int reinstallAndRetransform() {
     if (instrumentation == null) {
+      return 0;
+    }
+    if (coalescing) {
+      // A window is open: remember that a change arrived and apply it once, at flush. Retransforming
+      // now would only add an invalidation the flush is about to repeat.
+      pendingRetransform = true;
       return 0;
     }
     // The cap is per install, not per transformer lifetime. Without this, every runtime reload
