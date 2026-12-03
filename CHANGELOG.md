@@ -8,7 +8,7 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 Audited the loader model against the case it exists for: many APM/IAST products built on the
 same hook base in one JVM, with colliding class names and libraries. Built a real-JVM range
-in the separate `weaver-girl-isolation-range` repository that runs colliding products and asserts
+in the separate `weaver-girl-isolation-goat` repository that runs colliding products and asserts
 the contract.
 
 Fixed, each reproduced on a real JVM before and after:
@@ -30,11 +30,11 @@ Added:
 - **`lib/<plugin-name>/` and `lib/` dependency jars** for a plugin's compiled-in dependencies, so a
   product ships its library inside its plugin's class loader instead of the application's class
   path. A jar duplicated between the plugin and `lib/` is logged by FQN.
-- **`weaver-girl-isolation-range` (own repository)** — seven scenarios over a real JVM (two products shipping the
+- **`weaver-girl-isolation-goat` (own repository)** — seven scenarios over a real JVM (two products shipping the
   same class name, twenty products vendoring the same FQN, a non-exporting product's vendor copy,
   a core-bundling jar refused, a missing dependency named, an explicit directory loaded once, and
   `lib/` resolving the dependency). `docs/classloader-architecture.md` documents it; the range lives
-  in `weaver-girl/weaver-girl-isolation-range`, not this repository.
+  in `weaver-girl/weaver-girl-isolation-goat`, not this repository.
 
 ---
 

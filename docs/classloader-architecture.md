@@ -168,7 +168,7 @@ Known, accepted reaches (not vulnerabilities, recorded so a change is visible):
 
 ## Stress range: N products, same names, same FQNs
 
-`../weaver-girl-isolation-range` (its own repository, `weaver-girl/weaver-girl-isolation-range`) builds
+`../weaver-girl-isolation-goat` (its own repository, `weaver-girl/weaver-girl-isolation-goat`) builds
 a real JVM fixture and asserts the claims above, so a regression in the loader policy fails the run
 instead of going unnoticed. Run it with `scripts/run-range.sh` there, or point
 `WEAVER_GIRL_AGENT` at a release jar. It generates and skins (compiles + jars) a handful of products
