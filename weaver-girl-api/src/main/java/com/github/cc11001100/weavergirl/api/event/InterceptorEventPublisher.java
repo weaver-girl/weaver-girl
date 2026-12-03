@@ -39,8 +39,15 @@ public class InterceptorEventPublisher {
 
   private final CopyOnWriteArrayList<InterceptorEventListener> listeners =
       new CopyOnWriteArrayList<>();
-  private final java.util.concurrent.CopyOnWriteArrayList<InterceptorEvent> history =
-      new java.util.concurrent.CopyOnWriteArrayList<>();
+  /**
+   * Recent events, bounded. A CopyOnWriteArrayList here copied its whole backing array on every
+   * add and again on every {@code remove(0)}, so publishing N lifecycle events (a bulk registration
+   * of N pointcuts) paid O(N * MAX_HISTORY). A synchronized ArrayDeque appends and evicts in O(1),
+   * which is what keeps the publisher off the registration hot path.
+   */
+  private final java.util.Deque<InterceptorEvent> history =
+      new java.util.ArrayDeque<>(MAX_HISTORY);
+  private final Object historyLock = new Object();
 
   private InterceptorEventPublisher() {}
 
@@ -75,20 +82,26 @@ public class InterceptorEventPublisher {
 
   /** Record an event to local history for observability endpoints. */
   private void recordHistory(InterceptorEvent event) {
-    history.add(event);
-    while (history.size() > MAX_HISTORY) {
-      history.remove(0);
+    synchronized (historyLock) {
+      history.addLast(event);
+      while (history.size() > MAX_HISTORY) {
+        history.removeFirst();
+      }
     }
   }
 
   /** Get recent event history, most recent last. */
   public List<InterceptorEvent> getHistory() {
-    return Collections.unmodifiableList(new ArrayList<>(history));
+    synchronized (historyLock) {
+      return Collections.unmodifiableList(new ArrayList<>(history));
+    }
   }
 
   /** Clear all recorded event history. */
   public void clearHistory() {
-    history.clear();
+    synchronized (historyLock) {
+      history.clear();
+    }
   }
 
   /**

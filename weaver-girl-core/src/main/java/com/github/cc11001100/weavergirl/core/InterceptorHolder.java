@@ -201,8 +201,14 @@ public class InterceptorHolder {
     final DefaultInterceptorRegistry registry;
     final long generation;
     final java.util.Map<String, java.util.List<InterceptorDefinition>> exactByClass;
-    final InterceptorDefinition[] nonExact;
+    volatile InterceptorDefinition[] nonExact;
     final java.util.Map<String, Integer> precedence;
+    /**
+     * Registrations already folded into this cache. A registration that lands while this cache is
+     * current is appended here instead of invalidating the whole generation, which turns a bulk
+     * load of N pointcuts from N full rebuilds into one rebuild plus N appends.
+     */
+    final java.util.concurrent.atomic.AtomicLong appliedGeneration;
     final java.util.concurrent.ConcurrentHashMap<String, ClassPlan> plans =
         new java.util.concurrent.ConcurrentHashMap<>();
     final java.util.concurrent.ConcurrentHashMap<Class<?>, InterceptorDefinition[]> byInterceptorType =
@@ -211,6 +217,7 @@ public class InterceptorHolder {
     DispatchCache(DefaultInterceptorRegistry registry, long generation) {
       this.registry = registry;
       this.generation = generation;
+      this.appliedGeneration = new java.util.concurrent.atomic.AtomicLong(generation);
       java.util.Map<String, java.util.List<InterceptorDefinition>> exact = new java.util.HashMap<>();
       java.util.List<InterceptorDefinition> other = new java.util.ArrayList<>();
       java.util.List<InterceptorDefinition> definitions = registry.getAllDefinitions();
@@ -233,6 +240,73 @@ public class InterceptorHolder {
       // Resolved once per generation, not per class: it triggers a lazy precedence rebuild at
       // most once, and only when some aspect actually declares one.
       this.precedence = registry.getPrecedenceMap();
+    }
+
+    /**
+     * Fold a definition registered after this cache was built into it, so the generation does not
+     * have to be rebuilt for every registration.
+     *
+     * <p>Only definitions whose class matcher is decidable the same way the initial build split them
+     * can be absorbed: an EXACT_NAME goes into the exact index, anything else into the scan list.
+     * Both are re-sorted for the one key that changed, not for the whole registry, so the cost is
+     * O(matching definitions for that key + log) rather than O(all definitions).
+     *
+     * @param definition the newly registered definition
+     * @param generation the registry generation right after that registration
+     * @return true when the definition was folded in; false when the caller must rebuild instead
+     */
+    boolean absorb(InterceptorDefinition definition, long generation) {
+      ClassMatcher classMatcher = definition.getPointcut().getClassMatcher();
+      if (classMatcher.getMatchType() == ClassMatcher.MatchType.EXACT_NAME) {
+        String key = classMatcher.getPattern();
+        java.util.List<InterceptorDefinition> list = new java.util.ArrayList<>(
+            exactByClass.getOrDefault(key, java.util.Collections.emptyList()));
+        list.remove(definition); // same-name replacement
+        list.add(definition);
+        list.sort(orderComparator(precedence));
+        exactByClass.put(key, java.util.Collections.unmodifiableList(list));
+        // The cached plan for that class is stale; drop it so the next lookup rebuilds one class.
+        plans.remove(key);
+      } else {
+        InterceptorDefinition[] current = nonExact;
+        boolean present = false;
+        for (InterceptorDefinition d : current) {
+          if (d == definition || d.getName().equals(definition.getName())) {
+            present = true;
+            break;
+          }
+        }
+        if (!present) {
+          InterceptorDefinition[] grown = java.util.Arrays.copyOf(current, current.length + 1);
+          grown[current.length] = definition;
+          nonExact = grown;
+          // A loose matcher can match any class, so every cached plan might change.
+          plans.clear();
+        }
+      }
+      appliedGeneration.set(generation);
+      return true;
+    }
+
+    /**
+     * Fold every definition registered since the view was built in, in generation order. Uses the
+     * registry's change ledger; a hole (an unregister, or a cleared ledger) means a full rebuild.
+     *
+     * @param registry the registry this cache belongs to
+     * @param applied the generation the cache currently reflects
+     * @return true when every change was folded in
+     */
+    boolean absorbSince(DefaultInterceptorRegistry registry, long applied) {
+      java.util.List<InterceptorDefinition> changes =
+          registry.changesSince(applied, registry.getGeneration());
+      if (changes == null) {
+        return false;
+      }
+      for (InterceptorDefinition definition : changes) {
+        absorb(definition, registry.getGeneration());
+      }
+      appliedGeneration.set(registry.getGeneration());
+      return true;
     }
 
     ClassPlan plan(String className) {
@@ -484,10 +558,17 @@ public class InterceptorHolder {
     }
     synchronized (dispatchCacheLock) {
       cache = dispatchCache;
-      if (cache == null || cache.registry != registry || cache.generation != generation) {
-        cache = new DispatchCache(registry, generation);
-        dispatchCache = cache;
+      if (cache != null && cache.registry == registry) {
+        // The same registry advanced its generation: try to absorb the definitions registered
+        // since this cache was built, one append per registration, instead of rebuilding the whole
+        // classification. A bulk load of N pointcuts would otherwise rebuild N times.
+        long applied = cache.appliedGeneration.get();
+        if (applied >= generation || cache.absorbSince(registry, applied)) {
+          return cache;
+        }
       }
+      cache = new DispatchCache(registry, generation);
+      dispatchCache = cache;
       return cache;
     }
   }

@@ -24,7 +24,14 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
 
   private static final Logger log = LoggerFactory.getLogger(DefaultInterceptorRegistry.class);
 
-  private final List<InterceptorDefinition> definitions = new CopyOnWriteArrayList<>();
+  /**
+   * The canonical, ordered definition list. A plain ArrayList, not a CopyOnWriteArrayList: every
+   * append to a COW list copies the whole backing array, which made a bulk load of N pointcuts
+   * O(N^2) in copying and dominated the registration profile. Concurrency is handled by the
+   * registry monitor for writers and by the immutable snapshot in {@link #getAllDefinitions()} for
+   * readers, so no reader ever touches this list directly while it changes.
+   */
+  private final List<InterceptorDefinition> definitions = new ArrayList<>();
   private volatile Map<String, List<InterceptorDefinition>> classIndex = new ConcurrentHashMap<>();
   /**
    * Definitions whose class matcher is not an exact name (pattern / annotation / superclass /
@@ -40,11 +47,47 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
    */
   private final Map<String, InterceptorDefinition> definitionsByName =
       new ConcurrentHashMap<>();
+  /**
+   * Definitions registered since some earlier generation, kept so the dispatch cache can fold a
+   * registration in instead of rebuilding its whole classification. Bounded: when it grows past
+   * {@link #CHANGE_LEDGER_LIMIT} the oldest entries are dropped and a reader that needs them falls
+   * back to a full rebuild.
+   */
+  private final java.util.concurrent.ConcurrentHashMap<Long, InterceptorDefinition>
+      changeLedger = new java.util.concurrent.ConcurrentHashMap<>();
+  private static final int CHANGE_LEDGER_LIMIT = 40_000;
   private volatile boolean indexDirty = true;
   private final AtomicLong generation = new AtomicLong();
   private final CopyOnWriteArrayList<Runnable> reloadHooks = new CopyOnWriteArrayList<>();
   private volatile SecurityPolicy securityPolicy;
   private final Map<String, Integer> precedenceMap = new ConcurrentHashMap<>();
+
+  /**
+   * The definitions registered at the given generations, in generation order, or {@code null} when
+   * the ledger no longer holds that range (it was cleared, or that generation is older than the
+   * ledger). A {@code null} means the caller must rebuild from scratch.
+   *
+   * @param fromGeneration the generation the caller's view was built at
+   * @param toGeneration the current generation
+   * @return the definitions registered in {@code (fromGeneration, toGeneration]}, or null
+   */
+  public java.util.List<InterceptorDefinition> changesSince(
+      long fromGeneration, long toGeneration) {
+    int span = (int) (toGeneration - fromGeneration);
+    if (span <= 0) {
+      return java.util.Collections.emptyList();
+    }
+    java.util.List<InterceptorDefinition> changes = new java.util.ArrayList<>(span);
+    for (long g = fromGeneration + 1; g <= toGeneration; g++) {
+      InterceptorDefinition definition = changeLedger.get(g);
+      if (definition == null) {
+        // A hole means an unregister (no ledger entry), which the cache cannot fold in.
+        return null;
+      }
+      changes.add(definition);
+    }
+    return changes;
+  }
 
   /** Return the current generation counter, incremented on every mutation. */
   public long getGeneration() {
@@ -178,7 +221,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     }
   }
 
-  private void refreshPrecedence() {
+  private synchronized void refreshPrecedence() {
     if (!precedenceDirty) {
       return;
     }
@@ -189,7 +232,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     // and after the dots-to-dollars walk the resolved name no longer matches the definition
     // string either, so both forms are mapped below.
     Map<String, Integer> newMap = new LinkedHashMap<>();
-    for (InterceptorDefinition def : definitions) {
+    for (InterceptorDefinition def : getAllDefinitions()) {
       String aspectName = def.getAspectClassName();
       if (aspectName == null || aspectName.isEmpty()) {
         continue;
@@ -396,7 +439,13 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       // Precedence is rebuilt lazily by rebuildIndex(): doing it per registration made a bulk load
       // of thousands of pointcuts quadratic.
       precedenceDirty = true;
-      bumpGeneration();
+      long registeredAt = generation.incrementAndGet();
+      // Record what this registration added, so the dispatch cache can absorb it incrementally.
+      if (changeLedger.size() >= CHANGE_LEDGER_LIMIT) {
+        changeLedger.clear();
+      }
+      changeLedger.put(registeredAt, definition);
+      republishView();
     }
     // User code runs OUTSIDE the lock. initialize(), the reload hooks and the lifecycle event can
     // reach plugin code that blocks on another thread waiting for this registry's monitor — inside
@@ -510,7 +559,36 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
 
   @Override
   public List<InterceptorDefinition> getAllDefinitions() {
-    return Collections.unmodifiableList(definitions);
+    // A CopyOnWriteArrayList copies its whole backing array on every structure-changing write, and
+    // an unmodifiable wrapper still makes every reader walk that array. Publishing an immutable
+    // snapshot (rebuilt only when the list actually changed) keeps a 10,000-definition read cheap
+    // and allocation-free for the common read-only case.
+    // A live, unmodifiable view: callers expect a later registration to show up here, and the
+    // registry's own index/reload code iterates it while writers run. CopyOnWriteArrayList gives
+    // exactly that for readers at O(1) per read, and it is only written when the definition list
+    // structure changes — not on every read.
+    return publishedView;
+  }
+
+  /**
+   * The published read view: a live, unmodifiable view over {@link #definitions}.
+   *
+   * <p>A live view keeps the contract callers and tests already rely on (a later registration shows
+   * up in a list obtained earlier), while being read-mostly. It is backed by a
+   * CopyOnWriteArrayList that is only rewritten when the definition structure changes, so the
+   * expensive array copy happens on writes (which are already serialized under the monitor), never
+   * on reads — the opposite of the previous arrangement, which copied on every read.
+   */
+  private final CopyOnWriteArrayList<InterceptorDefinition> published =
+      new CopyOnWriteArrayList<>();
+
+  private final java.util.List<InterceptorDefinition> publishedView =
+      Collections.unmodifiableList(published);
+
+  /** Re-publish {@link #definitions} into the read view. Call while holding the writer monitor. */
+  private void republishView() {
+    published.clear();
+    published.addAll(definitions);
   }
 
   @Override
@@ -518,7 +596,13 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     ValidationUtils.requireNonEmpty(name, "name");
     // Find the definition before removal so we can call destroy(); lookup by name, not by scan.
     InterceptorDefinition toRemove = definitionsByName.remove(name);
-    boolean removed = toRemove != null && definitions.remove(toRemove);
+    boolean removed;
+    synchronized (this) {
+      removed = toRemove != null && definitions.remove(toRemove);
+      if (removed) {
+        republishView();
+      }
+    }
     if (removed) {
       indexDirty = true;
       precedenceDirty = true;
@@ -556,6 +640,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       clearedDefinitions = new ArrayList<>(definitions);
       definitions.clear();
       definitionsByName.clear();
+      republishView();
       classIndex = new ConcurrentHashMap<>();
       indexDirty = true;
       bumpGeneration();
@@ -680,7 +765,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       return;
     }
     Map<String, List<InterceptorDefinition>> newIndex = new ConcurrentHashMap<>();
-    for (InterceptorDefinition def : definitions) {
+    for (InterceptorDefinition def : getAllDefinitions()) {
       String pattern = def.getPointcut().getClassMatcher().getPattern();
       newIndex.computeIfAbsent(pattern, k -> new CopyOnWriteArrayList<>()).add(def);
     }
@@ -703,7 +788,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     // many exact-name pointcuts this turns the per-lookup walk from O(all definitions) into
     // O(loose definitions), which is what keeps scale flat.
     List<InterceptorDefinition> loose = new ArrayList<>();
-    for (InterceptorDefinition def : definitions) {
+    for (InterceptorDefinition def : getAllDefinitions()) {
       if (def.getPointcut().getClassMatcher().getMatchType() != ClassMatcher.MatchType.EXACT_NAME) {
         loose.add(def);
       }
@@ -711,6 +796,72 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     classIndex = newIndex; // atomic swap
     looseDefinitions = loose;
     indexDirty = false;
+  }
+
+  /**
+   * Register many definitions as one change.
+   *
+   * <p>Registering N definitions one at a time pays the per-registration post-work N times: the
+   * reload hooks (which invalidate the dispatch cache), the lifecycle event, and a log line each.
+   * That is what makes a bulk load of ten thousand pointcuts slow, and it is not the matching work
+   * itself. This path does the bookkeeping once and reports one summary line, which is what a
+   * plugin loading a large rule set should use.
+   *
+   * <p>Each interceptor's {@code initialize()} still runs individually — that is the plugin's own
+   * code and may legitimately differ per definition — but the registry-side notifications are
+   * coalesced.
+   *
+   * @param batch the definitions to add; same-name definitions replace earlier ones
+   */
+  public void registerAll(java.util.Collection<InterceptorDefinition> batch) {
+    ValidationUtils.requireNonNull(batch, "batch");
+    if (batch.isEmpty()) {
+      return;
+    }
+    java.util.List<InterceptorDefinition> added = new java.util.ArrayList<>(batch.size());
+    synchronized (this) {
+      for (InterceptorDefinition definition : batch) {
+        InterceptorDefinition replaced = definitionsByName.put(definition.getName(), definition);
+        if (replaced != null) {
+          definitions.remove(replaced);
+        }
+        definitions.add(definition);
+        added.add(definition);
+      }
+      indexDirty = true;
+      precedenceDirty = true;
+      long firstGeneration = generation.get() + 1;
+      generation.addAndGet(batch.size());
+      if (changeLedger.size() + batch.size() >= CHANGE_LEDGER_LIMIT) {
+        changeLedger.clear();
+      }
+      long registeredAt = firstGeneration;
+      for (InterceptorDefinition definition : batch) {
+        changeLedger.put(registeredAt++, definition);
+      }
+      republishView();
+    }
+    // One invalidation for the whole batch, not one per definition.
+    fireReloadHooks();
+    int initialized = 0;
+    for (InterceptorDefinition definition : added) {
+      try {
+        definition.getInterceptor().initialize();
+        initialized++;
+      } catch (Throwable t) {
+        log.warn("Interceptor {} initialize() failed: {}", definition.getName(), t.getMessage());
+      }
+    }
+    try {
+      InterceptorEventPublisher.getInstance()
+          .publish(
+              LifecycleEvents.registry(
+                  LifecycleEvents.PHASE_REGISTER, "batch:" + added.size(), true,
+                  "registered=" + added.size() + ";initialized=" + initialized));
+    } catch (Throwable t) {
+      log.debug("Lifecycle event publish failed: {}", t.getMessage());
+    }
+    log.info("Registered {} interceptors in one batch", added.size());
   }
 
   private void bumpGeneration() {

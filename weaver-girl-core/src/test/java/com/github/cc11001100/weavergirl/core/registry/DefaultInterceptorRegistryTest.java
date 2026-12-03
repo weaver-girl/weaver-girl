@@ -966,4 +966,60 @@ class DefaultInterceptorRegistryTest {
     assertEquals(0, registry.getAllDefinitions().size(), "and removes it");
   }
 
+
+  /**
+   * Bulk registration must be a linear number of operations, not one reload notification per
+   * definition.
+   *
+   * <p>{@code registerAll} exists because a per-definition registration pays the reload hook (which
+   * invalidates the dispatch cache), a lifecycle event and a log line N times. Rebuilding the cache
+   * is O(all definitions), so a bulk load of N pointcuts used to be O(N^2). The assertion is on the
+   * observable outcome (all definitions present, exactly one batch line) plus a generous wall-clock
+   * ceiling that only an O(N^2) regression would break.
+   */
+  @Test
+  void bulkRegistrationAddsAllDefinitions() {
+    DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();
+    java.util.List<InterceptorDefinition> batch = new java.util.ArrayList<>();
+    for (int i = 0; i < 5_000; i++) {
+      batch.add(
+          new InterceptorDefinition(
+              "bulk-" + i,
+              new Pointcut(ClassMatcher.byName("scale.U" + i), MethodMatcher.byName("handle")),
+              new Interceptor() {},
+              0));
+    }
+    long started = System.nanoTime();
+    registry.registerAll(batch);
+    long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+
+    assertEquals(5_000, registry.getAllDefinitions().size(), "every definition is registered");
+    assertEquals(
+        1,
+        registry.getInterceptorsForClass("scale.U0").size(),
+        "an exact-name definition resolves through the index after a bulk load");
+    // An O(N^2) path (a cache rebuild per definition) on 5,000 entries measured ~700 ms on the
+    // development machine and grows quadratically; this ceiling only catches that class of bug.
+    assertTrue(elapsedMs < 3_000, "bulk registration must not be quadratic, took " + elapsedMs + " ms");
+  }
+
+  /** A bulk load hides the per-definition reload hook, but the registry still sees one change. */
+  @Test
+  void bulkRegistrationFiresTheReloadHookOnce() {
+    DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();
+    java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+    registry.addReloadHook(calls::incrementAndGet);
+    java.util.List<InterceptorDefinition> batch = new java.util.ArrayList<>();
+    for (int i = 0; i < 100; i++) {
+      batch.add(
+          new InterceptorDefinition(
+              "b-" + i,
+              new Pointcut(ClassMatcher.byName("scale.B" + i), MethodMatcher.byName("handle")),
+              new Interceptor() {},
+              0));
+    }
+    registry.registerAll(batch);
+    assertEquals(1, calls.get(), "one notification for the whole batch");
+  }
+
 }

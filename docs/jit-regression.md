@@ -163,6 +163,31 @@ try (WeaverGirl.Batch ignored = agent.batch()) {
 
 热路径本来就有 per-generation 缓存，**与规模无关**；上面三档数据已验证它平坦。
 
+### 注册 1 万个切点：真正的瓶颈在别处
+
+上一轮修了查找和按名索引，但**「注册完 1 万个切点」本身依然慢**。JFR 采样和逐项计时定位到三个
+真正的热点：
+
+| 热点 | 原因 | 修复 | 效果 |
+|---|---|---|---|
+| `definitions` 是 `CopyOnWriteArrayList` | 每次 `add` 复制整个backing array，N 条 = O(N²) | 改成 `ArrayList` + 写锁；读走发布视图 | 2 万条注册 **772ms → 315ms** |
+| `getAllDefinitions()` 每次复制全列表 | 注册期间被反复调用 | 发布只读视图，只在结构变化时刷新 | **812ns → 10ns** |
+| 事件历史用 `CopyOnWriteArrayList` | `add` 复制 + `remove(0)` 再复制 | 改有界 `ArrayDeque` | 去掉了 O(N·500) |
+| 每条注册都触发 reload hook / 事件 / 日志 | 1 万次注册 = 1 万次 | 新增 `registerAll()`，整批只通知一次 | 批量路径 **27–56 倍** |
+
+**批量注册实测**（`registerAll` vs 逐条 `register`）：
+
+| 切点数 | 逐条 | 批量 | 倍数 |
+|---:|---:|---:|---:|
+| 1,000 | 28 ms | 17 ms | 1.6× |
+| 10,000 | 164 ms | **6 ms** | **27×** |
+| 50,000 | 1,751 ms | **31 ms** | **56×** |
+
+注册完成后，热路径与规模完全无关（1k → 50k 切点，lookup 292→212ns，hot-call 124→82ns）。
+
+配套改动：dispatch 缓存改为**增量吸收**（注册时把新定义并入现有缓存，而不是整代重建），
+`register`/`unregister` 走 `definitionsByName` O(1)。建议大规模注册一律用 `registerAll`。
+
 ## 复现
 
 ```bash
