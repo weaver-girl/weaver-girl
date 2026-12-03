@@ -85,12 +85,30 @@ public class ConfigWatcher {
                       lastReloadTime = now;
                       log.info("Config file changed, reloading: {}", configPath);
                       try {
-                        // Unregister all YAML interceptors first
-                        registry.getAllDefinitions().stream()
-                            .filter(d -> d.getName().startsWith("yaml-"))
-                            .forEach(d -> registry.unregister(d.getName()));
-                        // Reload
-                        configLoader.loadFromFile(configPath, registry);
+                        // A reload replaces N definitions at once. Coalesce it: one retransform per
+                        // definition would invalidate the code the previous one just recompiled,
+                        // and the next file change would do it again before C2 could take over.
+                        Runnable begin =
+                            com.github.cc11001100.weavergirl.core.InterceptorHolder
+                                .getCoalesceBeginHook();
+                        if (begin != null) {
+                          begin.run();
+                        }
+                        try {
+                          // Unregister all YAML interceptors first
+                          registry.getAllDefinitions().stream()
+                              .filter(d -> d.getName().startsWith("yaml-"))
+                              .forEach(d -> registry.unregister(d.getName()));
+                          // Reload
+                          configLoader.loadFromFile(configPath, registry);
+                        } finally {
+                          Runnable flush =
+                              com.github.cc11001100.weavergirl.core.InterceptorHolder
+                                  .getCoalesceFlushHook();
+                          if (flush != null) {
+                            flush.run();
+                          }
+                        }
                         log.info(
                             "Config reloaded with {} interceptors",
                             registry.getAllDefinitions().size());

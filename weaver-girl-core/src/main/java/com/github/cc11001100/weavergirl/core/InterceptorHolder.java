@@ -391,6 +391,39 @@ public class InterceptorHolder {
   }
 
   /**
+   * Callback that opens a coalescing window on the agent's transformer, or {@code null}.
+   *
+   * <p>A reload path that makes several edits (a config reload replacing N definitions) should
+   * batch them: a retransform per edit invalidates the code the previous one just recompiled, so
+   * N small edits cost far more than one. Lives here for the same reason as the retransform hook —
+   * a plugin-side watcher has no agent instance of its own.
+   */
+  public static void setCoalesceBeginHook(Runnable hook) {
+    coalesceBeginHook = hook;
+  }
+
+  /** The installed coalesce-begin callback, or {@code null} when none is installed. */
+  public static Runnable getCoalesceBeginHook() {
+    return coalesceBeginHook;
+  }
+
+  /**
+   * Callback that closes the coalescing window and applies the batched change once, or
+   * {@code null}.
+   */
+  public static void setCoalesceFlushHook(Runnable hook) {
+    coalesceFlushHook = hook;
+  }
+
+  /** The installed coalesce-flush callback, or {@code null} when none is installed. */
+  public static Runnable getCoalesceFlushHook() {
+    return coalesceFlushHook;
+  }
+
+  private static volatile Runnable coalesceBeginHook;
+  private static volatile Runnable coalesceFlushHook;
+
+  /**
    * Callback that unweaves and tears down the agent — removes every interceptor, releases the
    * transformer and restores already-woven classes to their original bytecode.
    *

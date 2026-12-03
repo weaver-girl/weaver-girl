@@ -113,8 +113,16 @@ try (WeaverGirl.Batch ignored = agent.batch()) {
 
 实测（`BatchDemo`，同一类上两次真实新增方法）：非批量 **2 次**重织，批量 **1 次**。
 
-`DynamicRefreshPlugin` 的每个 tick 本身就是一次变更，间隔即下限；调用方若在 tick 之外还要
-批量改切点，用 `batch()` 包起来即可。
+底座内部的高频路径已经自动合并，调用方无需关心：
+
+| 路径 | 行为 |
+|---|---|
+| `ConfigWatcher` 配置重载（注销 N 个 + 加载 M 个） | 整次重载合并为 1 次重织 |
+| `reloadPluginDirectory` 插件目录扫描 | 整次扫描合并为 1 次重织 |
+| `DynamicRefreshPlugin` 定时 tick | 每个 tick 本身是一次变更 |
+| 调用方连续 `install()` | 可用 `agent.batch()` 包起来 |
+
+实测（`CFG`，已加载目标类上 3 轮 × 3 次 `install()`，共 9 次编辑）：**只发生 1 次重织**。
 
 ## 调用方的约束（唯一需要运维配合的点）
 

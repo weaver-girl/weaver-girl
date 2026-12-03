@@ -646,25 +646,39 @@ public class WeaverGirl {
    */
   void reloadPluginDirectory(String pluginDir, java.util.Map<String, String> pluginConfig) {
     int before = pluginLoader.getLoadedPlugins().size();
-    pluginLoader.loadPluginsFromDirectory(pluginDir, registry, pluginConfig);
-    java.util.List<com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin> removed =
-        pluginLoader.unloadMissingJars(pluginDir);
-    if (pluginLoader.getLoadedPlugins().size() != before || !removed.isEmpty()) {
-      if (transformer != null) {
-        // A newly loaded plugin's definitions were registered after install, so the matcher chain
-        // has to be rebuilt before the retransform is worth anything.
-        transformer.reinstallAndRetransform();
-      } else {
+    // One scan can register definitions for many jars, and unload others. Coalesce the whole scan
+    // into one retransform: a retransform per definition would invalidate the code the previous one
+    // had just recompiled, and the next scan would do it again before C2 could take over.
+    if (transformer != null) {
+      transformer.beginCoalescing();
+    }
+    try {
+      pluginLoader.loadPluginsFromDirectory(pluginDir, registry, pluginConfig);
+      java.util.List<com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin> removed =
+          pluginLoader.unloadMissingJars(pluginDir);
+      int loaded = pluginLoader.getLoadedPlugins().size();
+      int applied = transformer != null ? transformer.flushPendingRetransform() : 0;
+      if (transformer == null) {
+        // A reload reaching the agent only through the shared holder (a plugin-side watcher) has no
+        // transformer of its own; the holder's hook is the fallback.
         Runnable retransform =
             com.github.cc11001100.weavergirl.core.InterceptorHolder.getRetransformHook();
-        if (retransform != null) {
+        if (retransform != null && (loaded != before || !removed.isEmpty())) {
           retransform.run();
         }
       }
-      log.info(
-          "Plugin directory changed: {} loaded, {} removed",
-          pluginLoader.getLoadedPlugins().size(),
-          removed.size());
+      if (loaded != before || !removed.isEmpty()) {
+        log.info(
+            "Plugin directory changed: {} loaded, {} removed, {} classes retransformed",
+            loaded,
+            removed.size(),
+            applied);
+      }
+    } finally {
+      if (transformer != null) {
+        // No-op when the scan already flushed; closes the window if loadPluginsFromDirectory threw.
+        transformer.flushPendingRetransform();
+      }
     }
   }
 
@@ -768,6 +782,11 @@ public class WeaverGirl {
     if (transformer != null) {
       reloadAndRetransform();
     }
+  }
+
+  /** The transformer this engine installed, or {@code null} when it was never installed. */
+  public WeaverTransformer getTransformer() {
+    return transformer;
   }
 
   public int reloadAndRetransform() {

@@ -206,6 +206,20 @@ public class WeaverGirlAgent {
       // plugin registering at runtime), and the chain installed at startup cannot see them.
       com.github.cc11001100.weavergirl.core.InterceptorHolder.setRetransformHook(
           () -> weaverGirl.reloadAndRetransform());
+      // Reload paths that make several edits at once (a config reload replacing N definitions) open
+      // a window and flush it, so they cost one retransform instead of one per definition.
+      com.github.cc11001100.weavergirl.core.InterceptorHolder.setCoalesceBeginHook(
+          () -> {
+            if (weaverGirl.getTransformer() != null) {
+              weaverGirl.getTransformer().beginCoalescing();
+            }
+          });
+      com.github.cc11001100.weavergirl.core.InterceptorHolder.setCoalesceFlushHook(
+          () -> {
+            if (weaverGirl.getTransformer() != null) {
+              weaverGirl.getTransformer().flushPendingRetransform();
+            }
+          });
 
       // Now register interceptors from YAML config (registry is available)
       if (launch.configPath != null) {
