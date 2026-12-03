@@ -476,4 +476,65 @@ class WeaverGirlBootstrapTest {
     }
   }
 
+
+  /**
+   * Re-registering the same pointcut with new logic ("hot-swap the hook") must leave the class
+   * woven. Before this was pinned, the reload reset the transformer with the default discovery,
+   * which retransformed every class back to its original bytecode — the swap silently turned the
+   * interception off. Re-registering by the same definition name replaces it in place, so the
+   * matching set does not change and no retransform of that class is needed at all.
+   */
+  @Test
+  void swappingHookLogicOnTheSamePointcutKeepsInterceptionActive() throws Exception {
+    Class<?> target = defineProbeClass("probe.swap.Target");
+    Object instance = target.getDeclaredConstructor().newInstance();
+    java.lang.reflect.Method work = target.getMethod("work", long.class);
+    java.util.concurrent.atomic.AtomicInteger hits =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      agent
+          .intercept("probe.swap.Target")
+          .method("work")
+          .before(inv -> hits.incrementAndGet())
+          .install();
+      work.invoke(instance, 1L);
+      work.invoke(instance, 2L);
+      org.junit.jupiter.api.Assertions.assertEquals(2, hits.get(), "the hook fires before the swap");
+
+      // Same pointcut, new callback: the definition name is matcher-derived, so this replaces the
+      // existing one. Nothing about the woven bytes changes.
+      agent
+          .intercept("probe.swap.Target")
+          .method("work")
+          .before(inv -> hits.incrementAndGet())
+          .install();
+      hits.set(0);
+      work.invoke(instance, 3L);
+      work.invoke(instance, 4L);
+      org.junit.jupiter.api.Assertions.assertEquals(
+          2, hits.get(), "the hook must still fire after a same-pointcut logic swap");
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+    }
+  }
+
+  /** A class outside the agent's own package, so the transform screening accepts it. */
+  private static Class<?> defineProbeClass(String name) {
+    return new net.bytebuddy.ByteBuddy()
+        .subclass(Object.class)
+        .name(name)
+        .defineMethod(
+            "work", long.class, net.bytebuddy.description.modifier.Visibility.PUBLIC)
+        .withParameter(long.class)
+        .intercept(net.bytebuddy.implementation.FixedValue.value(7L))
+        .make()
+        .load(
+            WeaverGirlBootstrapTest.class.getClassLoader(),
+            net.bytebuddy.dynamic.loading.ClassLoadingStrategy.Default.CHILD_FIRST)
+        .getLoaded();
+  }
+
 }

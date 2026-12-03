@@ -673,14 +673,15 @@ public class WeaverGirl {
    * InterceptorHolder} to rebuild its cached class→interceptors mapping on the next interception,
    * ensuring dynamic register/unregister changes take effect immediately.
    *
-   * <p>Also retransforms already-loaded classes so new/removed interceptors are applied to them.
+   * <p>Also weaves in any definition registered since the last install: {@code
+   * reinstallAndRetransform()} rebuilds the matcher chain and retransforms only classes whose
+   * matching set changed. When nothing changed it deliberately does nothing — retransforming an
+   * unchanged class would be byte-identical and only deoptimize its compiled code, which is the
+   * opposite of what a "refresh" should cost.
    */
   public void refresh() {
     InterceptorHolder.invalidateSnapshot();
     if (transformer != null) {
-      // A definition registered since the last install needs a rebuilt matcher chain, not just a
-      // retransform: the installed chain cannot see it. reinstallAndRetransform() is a no-op
-      // rebuild when nothing changed.
       transformer.reinstallAndRetransform();
     }
     log.info("Interceptor registry manually refreshed");
