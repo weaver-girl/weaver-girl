@@ -54,6 +54,12 @@ public class WeaverGirlAgent {
    * #init} directly on the system loader, so the agent always still functions.
    */
   private static void run(String agentArgs, Instrumentation instrumentation, boolean isAttach) {
+    // Put the taint bridge on the bootstrap loader BEFORE anything else loads it. weaver-girl-api
+    // is parent-first, so a copy defined by the system loader (the agent fat jar) would otherwise
+    // win and split TaintBridge (system) from TaintBridge$Scope (bootstrap) — an IllegalAccessError
+    // that silently disables every JDK string/process taint advice. Appending here, at premain time
+    // and before the isolated loader exists, lets the bootstrap copy win the parents-first lookup.
+    bootstrapTaintBridge(instrumentation);
     try {
       // Only the jars for enabled capabilities go on the isolated loader, so a capability that is
       // switched off is never loaded. The selection reads the config up front, but only as text:
@@ -88,6 +94,72 @@ public class WeaverGirlAgent {
           .warning("Isolated agent ClassLoader unavailable; running on the system loader: " + t);
     }
     init(agentArgs, instrumentation, isAttach);
+  }
+
+  /** The append-only taint classes that must live on the bootstrap loader, from this jar. */
+  private static final String[] TAINT_BRIDGE_RESOURCES = {
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Range.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Scope.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SnapshotData.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SinkObserver.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedRunnable.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedCallable.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintPropagation.class",
+    "com/github/cc11001100/weavergirl/api/taint/TaintConcat.class"
+  };
+
+  /** A strong reference to the bootstrap bridge jar; the bootstrap loader reads it lazily. */
+  private static java.util.jar.JarFile taintBridgeJar;
+
+  /**
+   * Append the taint bridge to the bootstrap loader from this agent jar. Idempotent: if the classes
+   * are already bootstrap-resolvable this does nothing. Failure is non-fatal (logged, taint stays
+   * off) so the agent still attaches.
+   */
+  private static synchronized void bootstrapTaintBridge(Instrumentation instrumentation) {
+    if (instrumentation == null || TAINT_BRIDGE_RESOURCES.length == 0) {
+      return;
+    }
+    try {
+      // Already on bootstrap? Then nothing to do.
+      Class.forName("com.github.cc11001100.weavergirl.api.taint.TaintBridge", false, null);
+      return;
+    } catch (ClassNotFoundException notYet) {
+      // fall through to append
+    }
+    try {
+      java.io.File jar = java.io.File.createTempFile("weaver-taint-bridge-", ".jar");
+      jar.deleteOnExit();
+      java.util.jar.JarOutputStream out =
+          new java.util.jar.JarOutputStream(new java.io.FileOutputStream(jar));
+      try {
+        byte[] buf = new byte[4096];
+        for (String resource : TAINT_BRIDGE_RESOURCES) {
+          java.io.InputStream in = WeaverGirlAgent.class.getClassLoader().getResourceAsStream(resource);
+          if (in == null) {
+            throw new IllegalStateException("missing taint bridge class: " + resource);
+          }
+          try {
+            out.putNextEntry(new java.util.jar.JarEntry(resource));
+            int n;
+            while ((n = in.read(buf)) != -1) {
+              out.write(buf, 0, n);
+            }
+            out.closeEntry();
+          } finally {
+            in.close();
+          }
+        }
+      } finally {
+        out.close();
+      }
+      taintBridgeJar = new java.util.jar.JarFile(jar);
+      instrumentation.appendToBootstrapClassLoaderSearch(taintBridgeJar);
+    } catch (Throwable failed) {
+      java.util.logging.Logger.getLogger(WeaverGirlAgent.class.getName())
+          .warning("Bootstrap taint bridge append failed (taint stays off): " + failed);
+    }
   }
 
   private static void init(String agentArgs, Instrumentation instrumentation, boolean isAttach) {
