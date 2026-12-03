@@ -54,6 +54,21 @@ public class WeaverGirlAgent {
    * #init} directly on the system loader, so the agent always still functions.
    */
   private static void run(String agentArgs, Instrumentation instrumentation, boolean isAttach) {
+    // Only one agent instance per JVM: a second dynamic attach (or an attach onto a
+    // -javaagent-started agent) would install another transformer and load every plugin a second
+    // time. Both copies write into the same parent-first InterceptorHolder, so events fire twice
+    // and shutdown work is doubled. The flag lives in InterceptorHolder, not on this class: run()
+    // executes on the system-loaded agent, but detach() runs on the isolated copy, so a static
+    // here would be two fields and the detach would clear the wrong one. A repeated attach becomes
+    // a no-op instead of corrupting the running agent.
+    if (!com.github.cc11001100.weavergirl.core.InterceptorHolder.claimAgentInstance()) {
+      java.util.logging.Logger.getLogger(WeaverGirlAgent.class.getName())
+          .info(
+              "WeaverGirl agent is already attached to this JVM; ignoring the repeated "
+                  + (isAttach ? "dynamic attach" : "premain")
+                  + ". Use POST /agent/uninstall to detach first.");
+      return;
+    }
     // Put the taint bridge on the bootstrap loader BEFORE anything else loads it. weaver-girl-api
     // is parent-first, so a copy defined by the system loader (the agent fat jar) would otherwise
     // win and split TaintBridge (system) from TaintBridge$Scope (bootstrap) — an IllegalAccessError
@@ -176,6 +191,13 @@ public class WeaverGirlAgent {
 
       WeaverGirl weaverGirl = WeaverGirl.bootstrap(instrumentation, launch.args, launch.weaverConfig);
 
+      // Detach path: the diagnostics plugin's POST /agent/uninstall calls this hook to unweave and
+      // tear the engine down without a process restart. The plugin is loaded inside the isolated
+      // loader, so the hook is published on parent-first InterceptorHolder, which both sides share.
+      // detach() also releases the one-instance guard so a later attach is accepted again.
+      com.github.cc11001100.weavergirl.core.InterceptorHolder.setUnweaveHook(
+          () -> detach(weaverGirl));
+
       // A config reload (the config-watch plugin) retransforms already-loaded classes through this
       // hook. The plugin has no agent instance of its own, so the agent installs the callback here,
       // once the transformer exists. It goes on InterceptorHolder because that class is resolved
@@ -221,6 +243,8 @@ public class WeaverGirlAgent {
     } catch (Throwable t) {
       // Agent init failure must NOT crash the target application
       // Log the error but allow the JVM to continue
+      // Release the one-instance guard so a corrected re-attach is not silently ignored.
+      com.github.cc11001100.weavergirl.core.InterceptorHolder.releaseAgentInstance();
       try {
         System.err.println("[weaver-girl] FATAL: Agent initialization failed: " + t.getMessage());
         t.printStackTrace(System.err);
@@ -419,4 +443,21 @@ public class WeaverGirlAgent {
     return pluginDir.isDirectory() ? pluginDir : null;
   }
 
+  /**
+   * Full detach after {@code POST /agent/uninstall}: unweave, tear the engine down, drop the
+   * callbacks and release the one-instance guard so a later attach is accepted. Runs on the
+   * isolated copy of this class; every field it touches lives on parent-first InterceptorHolder so
+   * the system-loaded {@code run()} sees the release.
+   */
+  static void detach(WeaverGirl weaverGirl) {
+    // Unweave before shutdown so the transformer is reset (classes restored) while the engine
+    // still owns it; shutdown then destroys plugins and clears the registry.
+    weaverGirl.uninstall();
+    // Everything the inlined advice could reach is now empty. Clear the registry so a straggler
+    // call in the gap before a re-attach reads "no interceptors" rather than a torn-down registry.
+    com.github.cc11001100.weavergirl.core.InterceptorHolder.setRegistry(null);
+    com.github.cc11001100.weavergirl.core.InterceptorHolder.setUnweaveHook(null);
+    com.github.cc11001100.weavergirl.core.InterceptorHolder.setRetransformHook(null);
+    com.github.cc11001100.weavergirl.core.InterceptorHolder.releaseAgentInstance();
+  }
 }

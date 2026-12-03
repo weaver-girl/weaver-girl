@@ -95,8 +95,51 @@ public class DiagnosticsPlugin implements WeaverPlugin {
     server.createContext("/stats", EndpointBinding.authenticate(DiagnosticsPlugin::stats, authToken));
     server.createContext(
         "/metrics", EndpointBinding.authenticate(DiagnosticsPlugin::metrics, authToken));
+    // Detach path: unweave and tear the engine down without a process restart. Same token gate as
+    // the kill-switch — this endpoint is strictly more powerful, it removes the agent entirely.
+    server.createContext(
+        "/agent/uninstall", EndpointBinding.authenticate(DiagnosticsPlugin::uninstall, authToken));
     server.start();
     return server;
+  }
+
+  /**
+   * {@code POST /agent/uninstall} unweaves the agent: removes every interceptor, releases the
+   * transformer, restores already-woven classes to their original bytecode, and tears the engine
+   * down (the HTTP server this request is being served from included).
+   *
+   * <p>The work runs on a separate daemon thread and the response is sent after it is queued:
+   * shutting down stops this server's own exchange handler, so doing it inline would deadlock the
+   * request that triggered it. One-way — the same JVM cannot re-attach, so the caller must be
+   * prepared for the agent to be gone.
+   */
+  private static void uninstall(HttpExchange exchange) throws IOException {
+    if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+      exchange.sendResponseHeaders(405, -1);
+      return;
+    }
+    Runnable hook = InterceptorHolder.getUnweaveHook();
+    if (hook == null) {
+      respond(
+          exchange,
+          503,
+          "application/json",
+          "{\"uninstalled\":false,\"reason\":\"no unweave hook installed\"}");
+      return;
+    }
+    respond(exchange, 202, "application/json", "{\"uninstalled\":true}");
+    Thread worker =
+        new Thread(
+            () -> {
+              try {
+                hook.run();
+              } catch (Throwable t) {
+                log.warn("Agent uninstall failed: {}", t.toString(), t);
+              }
+            },
+            "weaver-girl-uninstall");
+    worker.setDaemon(true);
+    worker.start();
   }
 
   /** {@code POST /agent/interception {"enabled":true|false}} flips the global kill-switch. */

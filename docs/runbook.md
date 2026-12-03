@@ -242,13 +242,27 @@ jps -l
 #   net.bytebuddy.agent.ByteBuddyAgent.attach(new File("weaver-girl-agent.jar"), pid,
 #       "config=/path/to/weaver.yml")
 
-# agentmain 挂上后会自行 retransformLoadedClasses()；JDK 21+ 默认禁止动态挂载，
-# 目标进程需要 -XX:+EnableDynamicAgentLoading，或改用启动期 -javaagent。
+# agentmain 挂上后会自行 retransformLoadedClasses()。
+#
+# JDK 21+ 的动态 attach：实测当前 JDK（21.0.12）不拒绝，只打一行 WARNING；
+#   -XX:+EnableDynamicAgentLoading 只是消掉那行告警（对 JDK 9-20 是 no-op）。
+# 未来 JDK 若把该 flag 的默认改为 false，兼容写法有两种，对 agent 都是透明的：
+#   - 在目标进程启动命令行加 -XX:+EnableDynamicAgentLoading；
+#   - 不想改命令行（容器/编排）时，用 JAVA_TOOL_OPTIONS 注入同一 flag，JVM 会打印
+#     "Picked up JAVA_TOOL_OPTIONS" 并生效。
 ```
 
-> 注意两点：同一进程**重复 attach 会再装一层 transformer 并重复加载插件**（当前没有
-> 幂等守卫）；agent 也不提供 detach/反织入入口，卸载需要重启进程。详见
-> [`release-assessment-2026-11-19.md` §4.3](release-assessment-2026-11-19.md)。
+> **重复 attach 已幂等**：同一进程第二次 attach（或对 `-javaagent` 启动的进程再 attach）会被
+> 忽略并打一行 "already attached"，不会再装第二层 transformer、重复加载插件。守卫放在父优先的
+> `InterceptorHolder` 上，因此系统加载的 agent 与隔离加载器里的副本看到同一份状态。
+>
+> **反织入 / 免重启卸载**：`POST /agent/uninstall`（与 `diagnosticsPort` 上的
+> `/agent/interception` 同一端点、同一 token 门禁）会调用 `WeaverGirl.uninstall()`：清空拦截器、
+> 释放 transformer、把已织入的类恢复成原始字节码，并执行一次 `shutdown()` 销毁插件、关闭端点。
+> 这一步是单向的：请求返回 202 后端点随即消失，需要时再重新 attach 即可（卸载会释放单实例占位）。
+> 适合"动态挂进去排查一轮，然后干净退出"的场景，无需重启进程。
+>
+> 以上两点都不需要重启；`-javaagent` 启动的进程同样可以使用 `/agent/uninstall` 反织入。
 
 ## 9. 升级指南
 

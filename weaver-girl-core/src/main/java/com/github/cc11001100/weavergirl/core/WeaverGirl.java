@@ -806,6 +806,27 @@ public class WeaverGirl {
   }
 
   /**
+   * Fully detach: unweave (remove every interceptor, release the transformer, restore woven classes
+   * to their original bytecode) and then tear the engine down the way {@link #shutdown()} does,
+   * without waiting for the JVM to exit.
+   *
+   * <p>This is the "detach without restart" path a dynamically attached agent offers through
+   * {@code POST /agent/uninstall}. It is one-way: the same JVM cannot re-attach afterwards
+   * (an agent might have appended to the bootstrap loader, which the JVM cannot undo), so it is
+   * meant for a clean removal, not a pause.
+   *
+   * @return the number of classes restored to their original bytecode
+   */
+  public synchronized int uninstall() {
+    int restored = unweave();
+    shutdown();
+    // Stale callbacks must not fire into a torn-down engine (this one included).
+    InterceptorHolder.setUnweaveHook(null);
+    InterceptorHolder.setRetransformHook(null);
+    return restored;
+  }
+
+  /**
    * Fluent builder for programmatic interceptor registration.
    *
    * <p>Supports all 5 ClassMatcher types and 5 MethodMatcher types, matching the expressiveness of

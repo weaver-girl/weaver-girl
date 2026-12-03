@@ -137,6 +137,27 @@ class WeaverGirlBootstrapTest {
     assertTrue(hookRan[0], "a removed jar with no transformer must fall back to the retransform hook");
   }
 
+  @Test
+  void uninstallUnweavesAndTearsDownAndFreesTheSlot() {
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      agent.uninstall();
+      // Detach is one-way on the engine: shutdown cleared the registry and the hook.
+      assertNull(InterceptorHolder.getRegistry());
+      assertNull(InterceptorHolder.getUnweaveHook());
+      assertNull(InterceptorHolder.getRetransformHook());
+      // The one-instance slot was released (detach's job; the agent does it, so assert the core
+      // primitive), and re-claiming succeeds for a later attach.
+      InterceptorHolder.releaseAgentInstance();
+      assertTrue(InterceptorHolder.claimAgentInstance());
+      InterceptorHolder.releaseAgentInstance();
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+      InterceptorHolder.releaseAgentInstance();
+    }
+  }
+
   /** Nothing is woven before a transformer is installed, and unweaving removes what bootstrap wove. */
   @Test
   void unweaveReportsNothingBeforeInstallAndRestoresAfter() {

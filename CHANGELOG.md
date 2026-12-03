@@ -4,6 +4,32 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — dynamic-attach limits made practical (2026-12-03)
+
+Three "hard limits" of the `agentmain` path were either not real or fixable, verified on a live
+JVM (JDK 21.0.12, a target started without `-javaagent`) before and after each change:
+
+- **JDK 21's dynamic-loading flag was believed to be a hard gate; it is not.** With the current
+  JDK, a dynamic attach succeeds without `-XX:+EnableDynamicAgentLoading` and the flag only
+  silences a one-line warning (it was already a no-op on JDK 9-20). The runbook now documents the
+  flag, the `JAVA_TOOL_OPTIONS` injection alternative for orchestrated deployments that cannot
+  edit the command line, and the fact that launch-time `-javaagent` is the future-proof path.
+- **Repeated attach is now idempotent.** A second `loadAgent` (or an attach onto a
+  `-javaagent`-started process) used to install a second transformer and load every plugin again.
+  `WeaverGirlAgent` claims a single-instance slot on parent-first `InterceptorHolder` — not a
+  static on the agent class, because `premain`/`agentmain` run on the system loader while teardown
+  runs on the isolated copy — and ignores the repeat with an "already attached" line.
+- **Detach without a restart.** `POST /agent/uninstall` (same `diagnosticsPort` endpoint and auth
+  token as `/agent/interception`) calls `WeaverGirl.uninstall()`: unweave, release the
+  transformer, restore woven classes to their original bytecode, then `shutdown()`. Verified on a
+  live JVM: interception stops line-for-line after the call, the process stays up, and a later
+  attach is accepted again (the uninstall releases the single-instance slot).
+
+Automated net: `DynamicAttachE2ETest` compiles a target at runtime, launches it agent-free,
+attaches the packaged jar, and asserts exactly one dynamic bootstrap + a second attach ignored.
+
+---
+
 ## Unreleased — class-loader isolation audit and stress range (2026-12-03)
 
 Audited the loader model against the case it exists for: many APM/IAST products built on the

@@ -178,6 +178,62 @@ class DiagnosticsPluginTest {
     }
   }
 
+  @Test
+  void uninstallRunsTheHookAndReleasesTheLiveSlot() throws Exception {
+    ServerSocket free = new ServerSocket(0);
+    int port = free.getLocalPort();
+    free.close();
+
+    // Stand in for the agent's detach path: the hook must actually be invoked (unweave + teardown)
+    // and the one-instance slot released, or a later attach would be refused.
+    assertTrue(
+        InterceptorHolder.claimAgentInstance(), "test starts with no agent instance claimed");
+    CountingHook hook = new CountingHook();
+    InterceptorHolder.setUnweaveHook(hook);
+    DiagnosticsPlugin plugin = new DiagnosticsPlugin();
+    try {
+      plugin.init(context(config("diagnosticsPort", Integer.toString(port))));
+
+      HttpURLConnection post =
+          post("http://localhost:" + port + "/agent/uninstall", "{}");
+      assertEquals(202, post.getResponseCode());
+      assertTrue(read(post.getInputStream()).contains("\"uninstalled\":true"));
+
+      // The work is on a background thread; wait for it, then assert both effects.
+      hook.await();
+      assertTrue(
+          InterceptorHolder.claimAgentInstance(),
+          "releaseAgentInstance must have freed the slot for a later attach");
+      InterceptorHolder.releaseAgentInstance();
+
+      assertEquals(405, get("http://localhost:" + port + "/agent/uninstall").getResponseCode());
+    } finally {
+      plugin.destroy();
+      InterceptorHolder.setUnweaveHook(null);
+      InterceptorHolder.releaseAgentInstance();
+    }
+  }
+
+  @Test
+  void uninstallWithoutAHookAnswers503() throws Exception {
+    ServerSocket free = new ServerSocket(0);
+    int port = free.getLocalPort();
+    free.close();
+
+    InterceptorHolder.setUnweaveHook(null);
+    DiagnosticsPlugin plugin = new DiagnosticsPlugin();
+    try {
+      plugin.init(context(config("diagnosticsPort", Integer.toString(port))));
+
+      HttpURLConnection post =
+          post("http://localhost:" + port + "/agent/uninstall", "{}");
+      assertEquals(503, post.getResponseCode());
+      assertTrue(read(post.getErrorStream()).contains("no unweave hook installed"));
+    } finally {
+      plugin.destroy();
+    }
+  }
+
   private static HttpURLConnection get(String url) throws Exception {
     return get(url, null);
   }
@@ -236,5 +292,21 @@ class DiagnosticsPluginTest {
 
   private static InterceptorRegistry registry() {
     return new com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry();
+  }
+
+  /** The hook the agent would install; records that it ran and releases the live slot like detach. */
+  private static final class CountingHook implements Runnable {
+    private final java.util.concurrent.CountDownLatch ran =
+        new java.util.concurrent.CountDownLatch(1);
+
+    @Override
+    public void run() {
+      InterceptorHolder.releaseAgentInstance();
+      ran.countDown();
+    }
+
+    void await() throws InterruptedException {
+      assertTrue(ran.await(5, java.util.concurrent.TimeUnit.SECONDS), "uninstall hook must run");
+    }
   }
 }

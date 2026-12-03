@@ -75,9 +75,14 @@ with all of them off a matched call went from ~335 ns to ~88 ns on the reference
 [docs/observability.md](observability.md) §4.2.4a for the measured cost of each.
 
 The endpoint defaults are loopback-only because the endpoints have no authentication: anyone who
-can reach the port can read `/events`, `/traces`, `/audit` and flip the global interception
-switch with `POST /agent/interception`. Set `endpointBindAddress=0.0.0.0` only behind a firewall
-or a proxy, and set `endpointAuthToken` when you do.
+can reach the port can read `/events`, `/traces`, `/audit`, flip the global interception
+switch with `POST /agent/interception`, and detach the agent with `POST /agent/uninstall`. Set
+`endpointBindAddress=0.0.0.0` only behind a firewall or a proxy, and set `endpointAuthToken` when
+you do.
+
+`POST /agent/uninstall` is the detach path: it unweaves (restores woven classes to their original
+bytecode), tears the engine down and closes the endpoints, without a process restart. It answers
+`202` and is one-way — the endpoints disappear, and a later attach starts fresh.
 
 Opt into hot reload by adding `watch=true` to the same argument list:
 

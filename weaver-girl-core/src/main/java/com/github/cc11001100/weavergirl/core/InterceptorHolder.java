@@ -390,6 +390,54 @@ public class InterceptorHolder {
     return retransformHook;
   }
 
+  /**
+   * Callback that unweaves and tears down the agent — removes every interceptor, releases the
+   * transformer and restores already-woven classes to their original bytecode.
+   *
+   * <p>Lives here for the same reason as {@link #setRetransformHook}: the agent installs it from
+   * outside the isolated ClassLoader, while the diagnostics plugin that calls it is loaded inside
+   * it, and this class is resolved parent-first so both sides share the one field. Lets an operator
+   * "detach" a dynamically attached agent without restarting the JVM.
+   */
+  private static volatile Runnable unweaveHook;
+
+  /** Install the callback that fully unweaves the agent. {@code null} clears it. */
+  public static void setUnweaveHook(Runnable hook) {
+    unweaveHook = hook;
+  }
+
+  /** The installed unweave callback, or {@code null} when none is installed. */
+  public static Runnable getUnweaveHook() {
+    return unweaveHook;
+  }
+
+  /**
+   * Whether one agent instance is live in this JVM. The flag lives here, not on the agent class,
+   * because {@code premain}/{@code agentmain} run on the system-loaded agent while the teardown
+   * path runs on the isolated copy inside {@code AgentClassLoader} — a static on the agent class
+   * would be two separate fields and the detach would clear the wrong one. Parent-first resolution
+   * keeps this a single value across both loaders.
+   */
+  private static volatile boolean agentInstanceLive;
+
+  /**
+   * Claim the single agent slot for this JVM.
+   *
+   * @return true when the caller may start; false when an agent is already live (a repeated attach)
+   */
+  public static synchronized boolean claimAgentInstance() {
+    if (agentInstanceLive) {
+      return false;
+    }
+    agentInstanceLive = true;
+    return true;
+  }
+
+  /** Release the agent slot after a full uninstall, allowing a later re-attach. */
+  public static synchronized void releaseAgentInstance() {
+    agentInstanceLive = false;
+  }
+
   public static InterceptorRegistry getRegistry() {
     return registry;
   }
