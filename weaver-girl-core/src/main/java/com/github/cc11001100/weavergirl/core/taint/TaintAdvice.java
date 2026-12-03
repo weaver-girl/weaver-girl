@@ -990,6 +990,42 @@ public final class TaintAdvice {
   }
 
   /**
+   * {@code StringBuilder.getChars(int,int,char[],int)} (Java 9+): writes the builder's window into
+   * a caller-owned array, exactly as String.getChars does, so the same range math moves the taint.
+   */
+  public static class StringBuilderGetCharsAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This CharSequence builder,
+        @Advice.Argument(0) int srcBegin,
+        @Advice.Argument(1) int srcEnd,
+        @Advice.Argument(2) char[] dest,
+        @Advice.Argument(3) int destOffset,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (dest != null) {
+          TaintPropagation.propagateToCharArray(dest, builder, srcBegin, srcEnd, destOffset);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
    * {@code StringBuilder.substring(from,to)} / {@code subSequence(from,to)}: a fresh String carrying
    * the builder's window, so the standard substring range math applies.
    */

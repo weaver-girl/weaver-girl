@@ -150,6 +150,10 @@ public final class TaintTransformers {
                   .on(named("substring").and(takesArguments(int.class, int.class))
                       .and(ElementMatchers.returns(String.class))))
           .visit(
+              Advice.to(TaintAdvice.StringBuilderGetCharsAdvice.class)
+                  .on(named("getChars").and(
+                      takesArguments(int.class, int.class, char[].class, int.class))))
+          .visit(
               Advice.to(TaintAdvice.StringBuilderToStringAdvice.class)
                   .on(named("toString").and(takesArguments(0))))
           // Mutations move text, so the ranges must move with it; a stale range would report a
