@@ -502,4 +502,57 @@ class YamlConfigLoaderTest {
       throw new IllegalStateException("advice failed");
     }
   }
+
+  /**
+   * The full load path must collect top-level plugin options exactly as the parse-only path does.
+   *
+   * <p>{@code loadFromFile} reads options out of the text instead of running a second YAML parse,
+   * and this pins that the two paths agree on the shapes that matter: scalar values (quoted and
+   * bare), keys under a block that must NOT become options, and agent keys that are excluded.
+   */
+  @Test
+  void fullLoadCollectsTheSameTopLevelScalarOptionsAsAParse() throws Exception {
+    Path file = Files.createTempFile("weaver-girl", ".yml");
+    try {
+      Files.write(
+          file,
+          ("metricsPort: 9400\n"
+                  + "watch: true\n"
+                  + "otlpEndpoint: \"http://collector\"\n"
+                  + "samplingThreshold: 50\n"
+                  + "interceptors:\n"
+                  + "  - className: com.example.Service\n"
+                  + "    method: handle\n")
+              .getBytes(StandardCharsets.UTF_8));
+
+      java.util.Map<String, String> options =
+          loader.loadFromFile(file.toString(), registry).getPluginOptions();
+
+      assertEquals("9400", options.get("metricsPort"), "a bare scalar becomes an option");
+      assertEquals("true", options.get("watch"), "a boolean becomes an option");
+      assertEquals(
+          "http://collector", options.get("otlpEndpoint"), "quotes are stripped");
+      // samplingThreshold is bound onto the config, so it is an agent key and not a plugin option.
+      assertNull(options.get("samplingThreshold"), "agent keys are excluded");
+      // The interceptor list is nested; its members are not top-level options.
+      assertNull(options.get("className"), "indented keys are not options");
+    } finally {
+      Files.deleteIfExists(file);
+    }
+  }
+
+  /** A block-valued top-level key is not a scalar option, matching the parse-only path. */
+  @Test
+  void aBlockValuedTopLevelKeyIsNotAPluginOption() throws Exception {
+    Path file = Files.createTempFile("weaver-girl", ".yml");
+    try {
+      Files.write(file, "customBlock:\n  nested: 1\n".getBytes(StandardCharsets.UTF_8));
+      assertNull(
+          loader.loadFromFile(file.toString(), registry).getPluginOptions().get("customBlock"),
+          "a key with a nested block is not a scalar plugin option");
+    } finally {
+      Files.deleteIfExists(file);
+    }
+  }
+
 }

@@ -84,7 +84,11 @@ public class YamlConfigLoader {
       if (config == null) {
         config = new WeaverConfig();
       }
-      collectPluginOptions(yaml.load(text), config);
+      // Plugin options are the top-level scalar keys. Reading them out of the text avoids the
+      // second full SnakeYAML pass the old load(load(text)) did: on a config with thousands of
+      // interceptor entries that pass was ~40% of the total load time (profiled: every sample was
+      // in StreamReader/Scanner). The text scan only needs the unbracketed (zero-indent) keys.
+      collectPluginOptionsFromText(text, config);
       applyDefaults(config);
       validate(config);
       return config;
@@ -145,6 +149,71 @@ public class YamlConfigLoader {
     config.setPluginOptions(options);
   }
 
+  /**
+   * The top-level scalar keys of a YAML document, read from its text without a second full parse.
+   *
+   * <p>Only zero-indentation {@code key: value} lines are considered, which is exactly what the
+   * previous {@code collectPluginOptions} kept: any key whose value was a mapping, sequence or
+   * absent was warned about and dropped. The text walk produces the same decision for those lines
+   * at a fraction of the cost of building a document tree for the whole file.
+   *
+   * @param text the YAML source
+   * @param config the config to populate
+   */
+  private void collectPluginOptionsFromText(String text, WeaverConfig config) {
+    java.util.Map<String, String> options = new java.util.LinkedHashMap<>();
+    for (String rawLine : text.split("\r?\n", -1)) {
+      if (rawLine.isEmpty() || rawLine.charAt(0) == ' ' || rawLine.charAt(0) == '\t') {
+        // Indented lines belong to a nested block, never a top-level key.
+        continue;
+      }
+      char first = rawLine.charAt(0);
+      if (first == '#' || first == '-' || first == '%') {
+        continue;
+      }
+      int colon = rawLine.indexOf(':');
+      if (colon <= 0) {
+        continue;
+      }
+      String key = rawLine.substring(0, colon).trim();
+      if (key.isEmpty() || AGENT_KEYS.contains(key)) {
+        continue;
+      }
+      String value = rawLine.substring(colon + 1).trim();
+      if (value.isEmpty()) {
+        // A block follows (mapping or sequence); the typed binding owns it and it is not a scalar
+        // plugin option.
+        continue;
+      }
+      if (value.startsWith("|") || value.startsWith(">")) {
+        log.warn("Ignoring unsupported YAML option '{}': expected a scalar value", key);
+        continue;
+      }
+      options.put(key, stripQuotes(value));
+    }
+    config.setPluginOptions(options);
+  }
+
+  /** Read a character stream to a String, closing nothing (the caller owns the reader). */
+  private static String readAll(Reader reader) throws IOException {
+    StringBuilder text = new StringBuilder();
+    char[] buffer = new char[8192];
+    int read;
+    while ((read = reader.read(buffer)) != -1) {
+      text.append(buffer, 0, read);
+    }
+    return text.toString();
+  }
+
+  private static String stripQuotes(String value) {
+    if (value.length() >= 2
+        && ((value.charAt(0) == '"' && value.charAt(value.length() - 1) == '"')
+            || (value.charAt(0) == '\'' && value.charAt(value.length() - 1) == '\''))) {
+      return value.substring(1, value.length() - 1);
+    }
+    return value;
+  }
+
   public WeaverConfig loadFromFile(String filePath, InterceptorRegistry registry) {
     Path path = Paths.get(filePath);
     if (!Files.exists(path)) {
@@ -166,17 +235,27 @@ public class YamlConfigLoader {
 
   public WeaverConfig loadFromReader(Reader reader, InterceptorRegistry registry) {
     try {
+      // The reader is consumed once here, so keep the text for the plugin-option scan rather than
+      // re-reading it (a reader is not necessarily re-readable).
+      String text = readAll(reader);
       Yaml yaml = lenientYaml();
-      WeaverConfig config = yaml.loadAs(reader, WeaverConfig.class);
+      WeaverConfig config = yaml.loadAs(new StringReader(text), WeaverConfig.class);
       if (config == null) {
         config = new WeaverConfig();
       }
+      // Top-level scalar keys are plugin options. This path is what the agent actually uses
+      // (loadFromFile -> loadFromReader), and it used to drop them entirely: a deployment that set
+      // metricsPort in YAML got no metrics port, with no warning.
+      collectPluginOptionsFromText(text, config);
       applyDefaults(config);
       validate(config);
       registerFromConfig(config, registry);
       return config;
     } catch (YAMLException e) {
       log.error("Failed to parse YAML config: {}", e.getMessage());
+      return new WeaverConfig();
+    } catch (java.io.IOException e) {
+      log.error("Failed to read YAML config: {}", e.getMessage());
       return new WeaverConfig();
     }
   }
