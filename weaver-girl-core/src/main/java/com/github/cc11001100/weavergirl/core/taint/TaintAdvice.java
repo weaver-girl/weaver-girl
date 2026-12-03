@@ -891,6 +891,139 @@ public final class TaintAdvice {
     }
   }
 
+  /**
+   * {@code new String(String)} / {@code new String(StringBuilder|StringBuffer)} / the
+   * {@code CharSequence} overloads: the result's text is the argument's text, so it whole-inherits
+   * the argument's flow. Offsets are preserved one-to-one only when the argument is the same
+   * length; whole-value is the safe choice for the copy constructors. (char[]/byte[] constructors
+   * are handled by {@link StringArrayConstructorAdvice}.)
+   */
+  public static class StringCharSequenceConstructorAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      boolean active = TaintBridge.tryEnter();
+      TaintBridge.release(active);
+      return active;
+    }
+
+    @Advice.OnMethodExit
+    public static void exit(
+        @Advice.This String self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (!active || self == null || args == null || args.length == 0) {
+        return;
+      }
+      try {
+        if (args[0] instanceof CharSequence) {
+          TaintPropagation.propagateTransform(self, new Object[] {args[0]});
+        }
+      } catch (Throwable ignored) {
+        // a copy constructor must never fail the call
+      }
+    }
+  }
+
+  /**
+   * {@code new String(int[] codePoints, int offset, int count)} and {@code new String(int[])}:
+   * the code points came from the caller's array, so the result whole-inherits the array's flow.
+   */
+  public static class StringCodePointConstructorAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      boolean active = TaintBridge.tryEnter();
+      TaintBridge.release(active);
+      return active;
+    }
+
+    @Advice.OnMethodExit
+    public static void exit(
+        @Advice.This String self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (!active || self == null || args == null || args.length == 0) {
+        return;
+      }
+      try {
+        // propagateFromArray understands char[]/byte[] windows; for int[] code points fall back
+        // to whole-value inheritance, which keeps the flow without reconstructing offsets.
+        if (args[0] instanceof int[]) {
+          TaintPropagation.propagateTransform(self, new Object[] {args[0]});
+        } else {
+          TaintPropagation.propagateFromArray(self, args);
+        }
+      } catch (Throwable ignored) {
+        // see above
+      }
+    }
+  }
+
+  /**
+   * {@code new StringBuilder(String|CharSequence)} / {@code new StringBuffer(...)} /
+   * {@code new ArrayList(...)} style constructors that copy an input: the new container
+   * whole-inherits the input's flow so a builder built from a tainted value stays tainted.
+   */
+  public static class CharSequenceContainerConstructorAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      boolean active = TaintBridge.tryEnter();
+      TaintBridge.release(active);
+      return active;
+    }
+
+    @Advice.OnMethodExit
+    public static void exit(
+        @Advice.This Object self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (!active || self == null || args == null || args.length == 0) {
+        return;
+      }
+      try {
+        if (self instanceof CharSequence && args[0] instanceof CharSequence) {
+          TaintPropagation.propagateTransform((CharSequence) self, new Object[] {args[0]});
+        }
+      } catch (Throwable ignored) {
+        // a container constructor must never fail
+      }
+    }
+  }
+
+  /**
+   * {@code StringBuilder.substring(from,to)} / {@code subSequence(from,to)}: a fresh String carrying
+   * the builder's window, so the standard substring range math applies.
+   */
+  public static class StringBuilderSubstringAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This CharSequence builder,
+        @Advice.Argument(0) int begin,
+        @Advice.Argument(1) int end,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateSubstring(result, builder, begin, end);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
   public static class StringBuilderReverseAdvice {
     @Advice.OnMethodEnter
     public static boolean enter() {
@@ -918,11 +1051,22 @@ public final class TaintAdvice {
   }
 
   public static class ProcessBuilderStartAdvice {
+    /**
+     * {@code @Advice.This Object}, not {@code ProcessBuilder}: advice is inlined into
+     * {@code java.lang.ProcessBuilder}, which the bootstrap loader defines, and a parameter typed
+     * {@code ProcessBuilder} forces the inlined code to resolve that type where it is not (and
+     * would define a second copy if it were). The command list is read reflectively instead.
+     */
     @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
-    public static boolean enter(@Advice.This ProcessBuilder builder) {
+    public static boolean enter(@Advice.This Object builder) {
       boolean entered = TaintBridge.beginExecObservation();
       if (entered) {
-        TaintPropagation.observeCommandList(builder.command());
+        try {
+          TaintPropagation.observeCommandValue(
+              ((ProcessBuilder) builder).command());
+        } catch (Throwable ignored) {
+          // A ProcessBuilder the advice cannot read: no command finding, never an app error.
+        }
       }
       return TaintBridge.suppressProcessStart;
     }

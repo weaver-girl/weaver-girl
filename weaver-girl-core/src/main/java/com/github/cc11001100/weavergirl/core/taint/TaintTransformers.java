@@ -71,6 +71,22 @@ public final class TaintTransformers {
                           .and(
                               takesArguments(
                                   int.class, int.class, char[].class, int.class))))
+          // Copy constructors: String(String|StringBuilder|StringBuffer|CharSequence) and
+          // String(int[] codePoints). The result inherits the argument's flow.
+          .visit(
+              Advice.to(TaintAdvice.StringCharSequenceConstructorAdvice.class)
+                  .on(
+                      ElementMatchers.isConstructor()
+                          .and(
+                              ElementMatchers.takesArgument(0, java.lang.String.class)
+                                  .or(ElementMatchers.takesArgument(0, java.lang.StringBuilder.class))
+                                  .or(ElementMatchers.takesArgument(0, java.lang.StringBuffer.class))
+                                  .or(ElementMatchers.takesArgument(0, java.lang.CharSequence.class)))))
+          .visit(
+              Advice.to(TaintAdvice.StringCodePointConstructorAdvice.class)
+                  .on(ElementMatchers.isConstructor().and(ElementMatchers.takesArgument(0, int[].class))))
+          // String.intern() hands back a canonical instance of the same text.
+          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("intern")))
           // String.valueOf(object/char[]) is the non-concat way application code renders a value.
           .visit(
               Advice.to(TaintAdvice.StringValueOfAdvice.class)
@@ -122,6 +138,17 @@ public final class TaintTransformers {
                   .on(
                       named("append")
                           .and(takesArguments(CharSequence.class, int.class, int.class))))
+          .visit(
+              Advice.to(TaintAdvice.CharSequenceContainerConstructorAdvice.class)
+                  .on(
+                      ElementMatchers.isConstructor()
+                          .and(
+                              ElementMatchers.takesArgument(0, java.lang.String.class)
+                                  .or(ElementMatchers.takesArgument(0, java.lang.CharSequence.class)))))
+          .visit(
+              Advice.to(TaintAdvice.StringBuilderSubstringAdvice.class)
+                  .on(named("substring").and(takesArguments(int.class, int.class))
+                      .and(ElementMatchers.returns(String.class))))
           .visit(
               Advice.to(TaintAdvice.StringBuilderToStringAdvice.class)
                   .on(named("toString").and(takesArguments(0))))
