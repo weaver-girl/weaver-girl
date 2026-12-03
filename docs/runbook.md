@@ -279,6 +279,16 @@ java -jar attach-cli.jar detach 1234 diagnosticsPort=9402
 > `plugins/` 且未传 `plugins=<dir>`，agent 会 WARNING 说明"将运行 0 个拦截器、不织入任何东西"，
 > 而不是静默挂上。
 
+### 定时刷新与 JIT 回退
+
+`refreshIntervalSeconds` 会周期性地调用 `reloadAndRetransform()`。早期实现无论定义集是否变化
+都会把已织入的类全部 retransform 一遍：JVM 会因此丢弃这些已编译方法（`-XX:+PrintCompilation`
+里可见 `made not entrant`），CPU 型应用在热路径上会看到性能抖动。现在：
+
+- 定义集未变化 → 刷新直接返回 0，不动任何字节码、不产生去优化。
+- 新增定义 → 只重织"新命中"的类；已织入且定义集未变化的类保持已编译状态。
+- 用 `-XX:+PrintCompilation` 可自行验证；`JitRegressionProbe` 是仓库里可复现的测量工具。
+
 ## 9. 升级指南
 
 1. 构建新版本 Agent JAR

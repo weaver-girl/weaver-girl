@@ -4,6 +4,27 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — timed refresh no longer causes JIT regression (2026-12-03)
+
+A refresh used to retransform every matching loaded class even when the interceptor set had not
+changed. Verified on a live JVM with `-XX:+PrintCompilation` (`JitRegressionProbe`): each refresh
+dropped the target's C1 and C2 code (`made not entrant`) and cost ~77 ms; with a timer it ran
+`refreshIntervalSeconds` often. Now:
+
+- **No definition change → no retransform.** `reinstallAndRetransform` sees `isStale() == false`
+  and returns 0. A timed tick costs nothing (0 ms in the probe) and invalidates nothing.
+- **A definition added → only the newly matching classes are retransformed.** A class the
+  transformer already wove needs no new bytes: the inlined advice dispatches through the registry
+  at call time, so it already sees the addition. Classes whose matching set did not grow are left
+  compiled.
+- The one case still requiring a full pass is removing *all* matching definitions for a class,
+  which is rare; it is left alone too (its advice simply fires nothing, so nothing is deoptimized).
+
+`JitRegressionProbe` stays as the reproducible measurement; `WeaverGirlBootstrapTest` pins
+"refresh with no change retransforms nothing".
+
+---
+
 ## Unreleased — dynamic-attach limits made practical (2026-12-03)
 
 Three "hard limits" of the `agentmain` path were either not real or fixable, verified on a live

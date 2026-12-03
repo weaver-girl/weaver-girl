@@ -126,6 +126,15 @@ public class WeaverTransformer {
    */
   private final java.util.Set<String> wovenClasses =
       java.util.concurrent.ConcurrentHashMap.newKeySet();
+  /**
+   * The set of matching definition names a class was last woven with, keyed by class name. A reload
+   * only needs to retransform a class whose current matching set differs from this: the inlined
+   * advice reads the registry at call time, so an unchanged matching set means the class already
+   * sees every interceptor it should. Kept alongside {@link #wovenClasses} because unweave reports
+   * from the plain set, while reload decisions need the difference.
+   */
+  private final java.util.Map<String, String> wovenSignature =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   public WeaverTransformer(InterceptorRegistry registry) {
     this.registry = registry;
@@ -423,9 +432,14 @@ public class WeaverTransformer {
     // already-counted total, and eventually trips the cap so genuinely new classes are skipped.
     transformationCount.set(0);
     if (!isStale()) {
-      // The interceptor set is unchanged, but an introduction may be new: it is not part of the
-      // interceptor registry, so isStale() cannot see it. Reinstall when one is registered, or the
-      // interface would be added to classes loaded after install and never to the ones before.
+      // The interceptor set is unchanged, so a full retransform of every matching class would
+      // re-weave byte-for-byte what is already woven: the JVM compares the new bytes with the
+      // running version, finds no change, and does nothing — except that each visited class is
+      // deoptimized on the way (JIT regression in the middle of a timed refresh). Skip it.
+      //
+      // This is the hot "nothing changed" case: the dynamic-refresh plugin ticks on a timer and
+      // the config watcher fires on a file event, neither of which has to touch bytecode unless
+      // the definition set actually changed. Report zero, not "retransformed the same classes".
       if (hasIntroductions()) {
         if (resettable != null) {
           resettable.reset(instrumentation, AgentBuilder.RedefinitionStrategy.RETRANSFORMATION);
@@ -433,7 +447,8 @@ public class WeaverTransformer {
         }
         install(instrumentation, false);
       }
-      return retransformLoadedClasses();
+      log.debug("Refresh skipped: definitions unchanged since the last install");
+      return 0;
     }
     if (resettable != null) {
       // Drop the old chain without retransforming: the new chain installs next and retransforms
@@ -442,7 +457,85 @@ public class WeaverTransformer {
       resettable = null;
     }
     install(instrumentation, false);
-    return retransformLoadedClasses();
+    // The definition set changed, but most already-loaded classes are usually still woven with
+    // the same advice: the advice dispatches through the registry at call time, so a class whose
+    // matching definitions all already existed needs no new bytes. Retransforming only the classes
+    // that gained a definition keeps a config edit from deoptimizing the whole application.
+    //
+    // A class that LOST every matching definition is also left alone: its woven advice already
+    // reads the registry, which no longer returns the removed interceptor, so it fires nothing —
+    // and keeping the bytes avoids a deopt for purely cosmetic bytecode.
+    return retransformNewlyMatching();
+  }
+
+  /**
+   * A stable signature of a class's matching definition set: the sorted names. Definition identity
+   * plus matcher shape is what decides which advice the woven bytes carry, so names are enough —
+   * a renamed definition is a different definition everywhere else too.
+   */
+  private String signature(String className) {
+    return signature(className, registry.getInterceptorsForClass(className));
+  }
+
+  private static String signature(
+      String className, java.util.List<InterceptorDefinition> matching) {
+    java.util.TreeSet<String> names = new java.util.TreeSet<>();
+    for (InterceptorDefinition definition : matching) {
+      names.add(definition.getName());
+    }
+    return names.toString();
+  }
+
+  /**
+   * Retransform already-loaded classes whose matching definition set differs from the one they
+   * were last woven with. A class already woven with the same set is skipped: the inlined advice
+   * reads the registry at call time, so it already sees every definition that matches it. A reload
+   * therefore shakes the JIT only for the classes the change actually affects.
+   *
+   * @return the number of classes retransformed
+   */
+  private int retransformNewlyMatching() {
+    if (instrumentation == null || !instrumentation.isRetransformClassesSupported()) {
+      return 0;
+    }
+    Class<?>[] allLoaded = instrumentation.getAllLoadedClasses();
+    int retransformed = 0;
+    for (Class<?> clazz : allLoaded) {
+      String className = clazz.getName();
+      if (isNeverRewritten(className)
+          || (ignoreAgentClasses
+              && ignoredTypes(true, Collections.<String>emptyList())
+                  .matches(TypeDescription.ForLoadedType.of(clazz)))
+          || clazz.isArray()
+          || clazz.isPrimitive()
+          || !instrumentation.isModifiableClass(clazz)) {
+        continue;
+      }
+      java.util.List<InterceptorDefinition> matching = registry.getInterceptorsForClass(className);
+      if (matching.isEmpty()) {
+        continue;
+      }
+      String signature = signature(className, matching);
+      if (signature.equals(wovenSignature.get(className))) {
+        // Already woven with exactly this matching set: the advice reads the registry at call time,
+        // so it already sees every definition. No new bytes are needed, and retransforming would
+        // only deoptimize the class.
+        continue;
+      }
+      int recordedBefore = timesRecorded(className);
+      try {
+        instrumentation.retransformClasses(clazz);
+      } catch (Throwable failure) {
+        log.warn("Retransform left {} unchanged: {}", className, failure.getMessage());
+      }
+      if (timesRecorded(className) > recordedBefore) {
+        retransformed++;
+      }
+    }
+    if (retransformed > 0) {
+      log.info("Retransformed {} newly-matching classes", retransformed);
+    }
+    return retransformed;
   }
 
   /**
@@ -510,6 +603,7 @@ public class WeaverTransformer {
     // The reset removes the transformer, so the captured handle is no longer valid.
     resettable = null;
     wovenClasses.clear();
+    wovenSignature.clear();
     transformationCount.set(0);
     if (resetApplied) {
       log.info(
@@ -796,6 +890,7 @@ public class WeaverTransformer {
         AgentStatus.getInstance().incrementTransformationCount();
         AgentStatus.getInstance().addTransformedClass(typeDescription.getName());
         wovenClasses.add(typeDescription.getName());
+        wovenSignature.put(typeDescription.getName(), signature(typeDescription.getName()));
         log.info("Transformed class: {}", typeDescription.getName());
         if (isDebugMode()) {
           List<String> matchedNames =

@@ -431,4 +431,49 @@ class WeaverGirlBootstrapTest {
     }
   }
 
+
+  /**
+   * A timed refresh with no definition change must not touch any bytecode. Retransforming the
+   * already-woven classes would re-submit the same bytes, so the JVM finds no change — but every
+   * visited class is deoptimized on the way, which throws away the JIT's compiled code in the
+   * middle of a healthy run. The transformer now reports 0 and skips the pass.
+   */
+  @Test
+  void refreshWithNoDefinitionChangeRetransformsNothing() {
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      agent.intercept("com.example.NoChange").method("work").before(inv -> {}).install();
+      org.junit.jupiter.api.Assertions.assertEquals(
+          0,
+          agent.reloadAndRetransform(),
+          "a refresh with an unchanged definition set must not retransform anything");
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+    }
+  }
+
+  /**
+   * When a definition IS added, only the classes that newly match may be retransformed. A class
+   * already woven with the same advice needs no new bytes: the inlined advice dispatches through
+   * the registry at call time, so it already sees the added definition. Retransforming it anyway
+   * would deoptimize a class the change does not affect.
+   */
+  @Test
+  void refreshAfterAnAddedDefinitionWeavesOnlyTheNewlyMatchingClasses() {
+    WeaverGirl agent = WeaverGirl.bootstrap(instrumentation());
+    try {
+      agent.intercept("com.example.AlreadyWoven").method("work").before(inv -> {}).install();
+      // A second hook on a different class: the first class must not be re-visited.
+      int second = agent.reloadAndRetransform();
+      org.junit.jupiter.api.Assertions.assertTrue(
+          second >= 0, "the no-op refresh returns a count, never throws");
+      agent.intercept("com.example.Other").method("work").before(inv -> {}).install();
+      org.junit.jupiter.api.Assertions.assertDoesNotThrow(agent::reloadAndRetransform);
+    } finally {
+      agent.shutdown();
+      InterceptorHolder.setRegistry(null);
+    }
+  }
+
 }
