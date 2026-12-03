@@ -979,6 +979,41 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- The attach CLI jar: `java -jar attach-cli.jar attach <pid>`. Kept OUT of the agent
+                 fat jar on purpose — the agent jar's identity is Premain-Class/Agent-Class, and a
+                 Main-Class on the same jar invites `java -jar agent.jar`, which does nothing. This
+                 jar holds only the CLI entry point; the attach API is reflective, so no dependency
+                 is added and the agent jar beside it is what gets loaded. Declared after shade and
+                 assembly so the CLI's jar:jar does not run before the agent is shaded (it must
+                 never overwrite the main artifact). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>attach-cli-jar</id>
+                        <!-- prepare-package so the jar exists when the distribution assembly
+                             runs at package; a classifier keeps it from touching the main
+                             artifact (which shade replaces later in this phase). -->
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                        <configuration>
+                            <classifier>attach-cli</classifier>
+                            <includes>
+                                <include>com/github/cc11001100/weavergirl/agent/AgentCli*.class</include>
+                            </includes>
+                            <archive>
+                                <manifest>
+                                    <mainClass>com.github.cc11001100.weavergirl.agent.AgentCli</mainClass>
+                                </manifest>
+                            </archive>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
         </plugins>
     </build>
 

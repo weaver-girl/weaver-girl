@@ -17,6 +17,12 @@
             <source>${project.build.directory}/${project.build.finalName}.jar</source>
             <outputDirectory>/</outputDirectory>
         </file>
+        <!-- Operator CLI: java -jar attach-cli.jar attach <pid>. Loads the agent jar beside it. -->
+        <file>
+            <source>${project.build.directory}/${project.build.finalName}-attach-cli.jar</source>
+            <outputDirectory>/</outputDirectory>
+            <destName>attach-cli.jar</destName>
+        </file>
         <file>
             <source>${project.basedir}/../weaver-example.yml</source>
             <outputDirectory>/</outputDirectory>

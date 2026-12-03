@@ -112,6 +112,11 @@ jobs:
           echo "Premain-Class:"
           unzip -p "$AGENT_JAR" META-INF/MANIFEST.MF | grep Premain-Class
           unzip -p "$AGENT_JAR" META-INF/MANIFEST.MF | grep -q '^Agent-Class:'
+          # The CLI is a separate jar; the agent jar must not claim Main-Class.
+          ! unzip -p "$AGENT_JAR" META-INF/MANIFEST.MF | grep -q '^Main-Class:'
+          CLI_JAR=$(find weaver-girl-agent/target -maxdepth 1 -name 'weaver-girl-agent-*-attach-cli.jar' | head -1)
+          test -n "$CLI_JAR"
+          unzip -p "$CLI_JAR" META-INF/MANIFEST.MF | grep -q '^Main-Class: com.github.cc11001100.weavergirl.agent.AgentCli'
           # The agent carries no built-in plugin classes; capabilities are separate jars under
           # plugins/ (shipped in the dist archive and validated by release-check.sh).
           echo "Plugin jars in dist archive:"

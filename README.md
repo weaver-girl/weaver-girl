@@ -80,10 +80,31 @@ java -javaagent:weaver-girl-agent/target/weaver-girl-agent-1.0.0-SNAPSHOT.jar -j
 
 The agent starts immediately with all built-in plugins active. No config file required.
 
+### Attach to a Running JVM (no restart)
+
+A dynamic attach used to need hand-written Java against the attach API. The distribution ships
+`attach-cli.jar` for exactly that:
+
+```bash
+# From the unpacked release directory (attach-cli.jar and the agent jar side by side)
+jps -l                                            # find the target pid
+java -jar attach-cli.jar attach 1234 diagnosticsPort=9402
+java -jar attach-cli.jar detach 1234 diagnosticsPort=9402   # unweave + shut down, process stays up
+```
+
+- A second `attach` to the same JVM is ignored (no second transformer, no duplicated plugins).
+- `detach` is one-way: it restores the original bytecode and closes the endpoints. Re-attach to
+  start again.
+- Dynamic loading is a JDK concern, not the agent's: JDK 21+ warns but still allows it unless a
+  future release flips the default. If attach is refused, add `-XX:+EnableDynamicAgentLoading`
+  (or inject it via `JAVA_TOOL_OPTIONS`).
+
 > **Packaging:** the agent jar contains no built-in plugin classes. It loads one jar per
-> capability from the `plugins/` directory next to it, so a jar-only copy instruments nothing.
-> Releases ship `weaver-girl-agent-<version>-dist.zip`, which contains both. If you embed the
-> agent in an image, copy `plugins/` alongside the jar (see the `Dockerfile`).
+> capability from the `plugins/` directory next to it, so a jar-only copy instruments nothing —
+> the agent now warns loudly when that directory is missing. Releases ship
+> `weaver-girl-agent-<version>-dist.zip`, which contains the agent jar, `attach-cli.jar` and
+> `plugins/`. If you embed the agent in an image, copy `plugins/` alongside the jar (see the
+> `Dockerfile`).
 
 ## With Configuration
 

@@ -42,6 +42,13 @@ agent_jar="$(find weaver-girl-agent/target -maxdepth 1 -type f -name 'weaver-gir
 manifest="$(unzip -p "$agent_jar" META-INF/MANIFEST.MF)"
 [[ "$manifest" == *"Premain-Class:"* ]] || { echo "FAIL: agent jar has no Premain-Class" >&2; exit 1; }
 [[ "$manifest" == *"Agent-Class:"* ]] || { echo "FAIL: agent jar has no Agent-Class" >&2; exit 1; }
+# The operator CLI ships as its own jar; the agent jar must NOT carry a Main-Class (that invites
+# `java -jar agent.jar`, which does nothing).
+[[ "$manifest" != *"Main-Class:"* ]] || { echo "FAIL: agent jar must not declare Main-Class (the CLI is attach-cli.jar)" >&2; exit 1; }
+cli_jar="$(find weaver-girl-agent/target -maxdepth 1 -type f -name 'weaver-girl-agent-*-attach-cli.jar' | head -1)"
+[[ -n "$cli_jar" ]] || { echo "FAIL: attach-cli jar missing" >&2; exit 1; }
+unzip -p "$cli_jar" META-INF/MANIFEST.MF | grep -q '^Main-Class:' \
+  || { echo "FAIL: attach-cli jar has no Main-Class" >&2; exit 1; }
 sha256sum "$agent_jar" > "$agent_jar.sha256"
 
 # The agent carries no built-in plugin classes: it discovers them from the plugins/ directory
@@ -52,6 +59,10 @@ dist_zip="weaver-girl-agent/target/weaver-girl-agent-${version}-dist.zip"
 dist_listing="$(unzip -l "$dist_zip")"
 [[ "$dist_listing" == *"weaver-girl-agent-${version}.jar"* ]] \
   || { echo "FAIL: distribution archive has no agent jar" >&2; exit 1; }
+# The operator CLI travels with the agent: without attach-cli.jar the distribution has no
+# supported way to attach to a running JVM.
+[[ "$dist_listing" == *"/attach-cli.jar"* ]] \
+  || { echo "FAIL: distribution archive has no attach-cli.jar" >&2; exit 1; }
 plugin_count="$(printf '%s\n' "$dist_listing" | grep -c 'plugins/weaver-girl-plugin-.*\.jar$')"
 [[ "$plugin_count" -gt 0 ]] || { echo "FAIL: distribution archive has no plugin jars" >&2; exit 1; }
 for required in servlet jdbc; do

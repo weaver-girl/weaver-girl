@@ -330,6 +330,18 @@ public class WeaverGirlAgent {
       if (shipped != null) {
         args.put("plugins", shipped.getAbsolutePath());
         log.info("No plugins=<dir> given; isolating the shipped plugin directory {}", shipped);
+      } else {
+        // The agent jar carries no capability classes of its own: without plugins/ beside it every
+        // built-in plugin is absent and the agent runs with zero interceptors. Silently "attaching
+        // and instrumenting nothing" is the worst possible outcome, so say it loudly and name the
+        // fix. Use JUL: slf4j may not even be configured yet at this point.
+        java.util.logging.Logger.getLogger(WeaverGirlAgent.class.getName())
+            .warning(
+                "No plugins/ directory beside the agent jar ("
+                    + agentLocation(WeaverGirlAgent.class)
+                    + "). The agent carries no built-in capability classes, so it will run with "
+                    + "ZERO interceptors and instrument nothing. Place the plugins/ directory next "
+                    + "to the jar, or pass plugins=<dir> explicitly.");
       }
     }
 
@@ -426,21 +438,33 @@ public class WeaverGirlAgent {
     }
   }
 
+  /** The file or directory the agent was loaded from, for operator-facing messages. */
+  private static String agentLocation(Class<?> anchor) {
+    java.net.URL location = agentUrl(anchor);
+    return location == null ? "(unknown location)" : new java.io.File(location.getPath()).getPath();
+  }
+
   /** {@code plugins/} directory sitting next to the agent jar, or {@code null} when it isn't there. */
   private static java.io.File resolvePluginDirectory(Class<?> anchor) {
-    java.security.CodeSource cs =
-        anchor.getProtectionDomain() != null ? anchor.getProtectionDomain().getCodeSource() : null;
-    java.net.URL location = cs != null ? cs.getLocation() : null;
-    if (location == null || !"file".equals(location.getProtocol())) {
+    java.net.URL location = agentUrl(anchor);
+    if (location == null) {
       return null;
     }
     java.io.File agentPath = new java.io.File(location.getPath());
-    java.io.File parent = agentPath.isDirectory() ? agentPath.getParentFile() : agentPath.getParentFile();
+    java.io.File parent = agentPath.getParentFile();
     if (parent == null) {
       return null;
     }
     java.io.File pluginDir = new java.io.File(parent, "plugins");
     return pluginDir.isDirectory() ? pluginDir : null;
+  }
+
+  /** The file URL of the jar a class in this agent was loaded from, or {@code null}. */
+  private static java.net.URL agentUrl(Class<?> anchor) {
+    java.security.CodeSource cs =
+        anchor.getProtectionDomain() != null ? anchor.getProtectionDomain().getCodeSource() : null;
+    java.net.URL location = cs != null ? cs.getLocation() : null;
+    return location != null && "file".equals(location.getProtocol()) ? location : null;
   }
 
   /**

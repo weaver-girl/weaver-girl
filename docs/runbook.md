@@ -229,12 +229,22 @@ jsonEvents=true \
 
 ## 8. 动态挂载（无需重启）
 
-agent jar 没有 `Main-Class`，不能用 `java -jar` 启动；`agentmain` 需要由 attach API 调用。
+推荐直接用发行包里的 `attach-cli.jar`（与 agent jar 同一目录）：
 
 ```bash
 # 查找目标 JVM PID
 jps -l
 
+# 挂载（agent jar 在 CLI 旁边时自动识别；跨目录时用 -Dweaver.agent.jar=... 指定）
+java -jar attach-cli.jar attach 1234 config=/path/to/weaver.yml,diagnosticsPort=9402
+
+# 卸载（反织入 + 关停引擎，进程本身继续运行；单向，需要时重新 attach）
+java -jar attach-cli.jar detach 1234 diagnosticsPort=9402
+```
+
+没有 CLI 时的等价做法（需要自己写 Java 或 shell 包装）：
+
+```bash
 # 方式一：JDK 自带的 jdk.attach（JDK 9+），或在代码里用
 #   com.sun.tools.attach.VirtualMachine.attach(pid).loadAgent("/path/to/weaver-girl-agent.jar",
 #       "config=/path/to/weaver.yml")
@@ -260,9 +270,14 @@ jps -l
 > `/agent/interception` 同一端点、同一 token 门禁）会调用 `WeaverGirl.uninstall()`：清空拦截器、
 > 释放 transformer、把已织入的类恢复成原始字节码，并执行一次 `shutdown()` 销毁插件、关闭端点。
 > 这一步是单向的：请求返回 202 后端点随即消失，需要时再重新 attach 即可（卸载会释放单实例占位）。
-> 适合"动态挂进去排查一轮，然后干净退出"的场景，无需重启进程。
+> 适合"动态挂进去排查一轮，然后干净退出"的场景，无需重启进程。上面的
+> `attach-cli.jar detach` 就是对这个端点的封装。
 >
 > 以上两点都不需要重启；`-javaagent` 启动的进程同样可以使用 `/agent/uninstall` 反织入。
+>
+> **缺少 plugins/ 会显式告警**：agent jar 本身不含任何内置插件类。若 jar 旁边没有
+> `plugins/` 且未传 `plugins=<dir>`，agent 会 WARNING 说明"将运行 0 个拦截器、不织入任何东西"，
+> 而不是静默挂上。
 
 ## 9. 升级指南
 

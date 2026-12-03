@@ -28,6 +28,17 @@ JVM (JDK 21.0.12, a target started without `-javaagent`) before and after each c
 Automated net: `DynamicAttachE2ETest` compiles a target at runtime, launches it agent-free,
 attaches the packaged jar, and asserts exactly one dynamic bootstrap + a second attach ignored.
 
+Operator experience:
+
+- **`attach-cli.jar` in the distribution.** `java -jar attach-cli.jar attach <pid>` and
+  `detach <pid> diagnosticsPort=<port>` replace hand-written attach-API code. It finds the
+  versioned agent jar beside it, prints plain-language errors for a nonexistent pid, a non-agent
+  jar, an unreachable endpoint, and an old agent build without `/agent/uninstall`. The agent
+  fat jar deliberately carries no `Main-Class`; CI and `release-check.sh` assert both manifests.
+- **A missing `plugins/` directory is now a loud warning**, not a silent "attached, instruments
+  nothing": the agent carries no built-in plugin classes, and that failure mode is named with
+  the fix.
+
 ---
 
 ## Unreleased — class-loader isolation audit and stress range (2026-12-03)

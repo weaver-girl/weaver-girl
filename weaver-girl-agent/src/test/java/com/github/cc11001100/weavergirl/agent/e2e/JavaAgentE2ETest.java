@@ -83,7 +83,8 @@ class JavaAgentE2ETest {
                 name.startsWith("weaver-girl-agent-")
                     && name.endsWith(".jar")
                     && !name.contains("-sources")
-                    && !name.contains("-javadoc"));
+                    && !name.contains("-javadoc")
+                    && !name.contains("attach-cli"));
     return (jars != null && jars.length > 0) ? jars[0].toPath() : null;
   }
 
