@@ -1,0 +1,130 @@
+# weaver-girl-weave：Hook 底座引擎
+
+这是整个切面框架的**核心**。所有插件、所有 advice、所有 trace/MDC/指标能力，最终都落在这个
+模块生成的字节码上。它不依赖 Byte Buddy，直接读写 ASM。
+
+## 为什么独立成模块
+
+早期这个能力是散在引擎里的 `MethodWeaver` + 一堆 advice 类，和业务引擎（注册表、插件加载、
+配置）混在一个模块里。结果是：
+
+- 没人能说清"切面底座本身"是哪一块代码；
+- 任何对织入的改动都会牵连业务模块的依赖图；
+- 织入层的坑（下面每一条）没有地方记录，反复踩。
+
+现在它是 `weaver-girl-weave`，只依赖 `org.ow2.asm:asm` 和 `slf4j-api`。业务引擎依赖它，而不是反过来。
+
+## 模块边界
+
+```
+weaver-girl-weave          引擎：改写字节码、插入 hook 调用、决定哪个方法被织
+    ↑
+weaver-girl-core           业务：拦截器注册表、插件加载、配置、trace 上下文
+    ↑
+weaver-girl-agent          进程入口：classloader 隔离、config 装载
+```
+
+`weave` 不认识"拦截器"、"切点"、"插件"。它只知道三件事：**这个方法的什么位置插入什么调用**。
+这个边界是刻意的：引擎的每次改动都可以只用本模块的测试验证，不用起整个 agent。
+
+## 生成的字节码形状
+
+```java
+// 原方法
+long work(long v) { ... return x; }
+
+// 织入后
+long work(long v) {
+    try {
+        hookEnter();                    // visitCode 处，方法体第一条
+        ... 原方法体 ...
+        long tmp = x; hookExit(); return tmp;   // 每个 RETURN 处
+    } catch (Throwable t) {
+        hookThrowable(t);               // 记录后原样抛出
+        throw t;
+    }
+}
+```
+
+## 踩过的坑（每条都对应一个测试）
+
+### 1. enter 必须插在 `visitCode`，不能懒插在第一条指令
+
+第一版在"遇到第一条真正的指令时"插入 enter。看起来等价，实际**不等价**：一条指令可能已经在
+`if` 分支里（条件已被消费），于是 hook 只落在一条路径上。
+
+实测症状：一个有两个返回路径的方法被调用两次，`hookEnter` 只执行了 **1 次**。对应
+`MethodWeaverTest.everyReturnPathOfABranchingMethodRunsTheExitHook`。
+
+### 2. 返回值必须先出栈
+
+`RETURN` 指令到达时返回值已经在操作数栈上。直接插入无参 `invokestatic` 会往已占用的栈上压，
+验证器报 `Operand stack underflow`。必须先 `store` 到新局部变量、调用、再 `load`。
+每种返回类型对应不同的 store/load 指令（ISTORE/LSTORE/FSTORE/DSTORE/ASTORE）。
+
+### 3. catch handler 必须重新加载 Throwable
+
+异常处理器入口栈上有 Throwable。若 hook 消费了它，后面的 `ATHROW` 就无值可抛。正确顺序是
+`store → load → 调用 hook → 再 load → athrow`。
+
+### 4. 栈帧重算不能加载被织入的类
+
+`ClassWriter.COMPUTE_FRAMES` 默认会尝试解析类的继承层次来计算公共父类。织入时这些类可能
+还没加载、或加载会触发初始化。覆写 `getCommonSuperClass` 恒返回 `java/lang/Object`：粗但永远合法。
+
+### 5. 绝不能改写 JDK 和自身
+
+`SelfTransformer.mustNotRewrite` 是一道硬闸：`java/`、`javax/`、`jdk/`、`sun/`、
+以及 `com/github/cc11001100/weavergirl/` 自身包全部拒绝。改写 `java.lang` 或框架自身会导致
+递归、类加载失败或 JVM 崩溃。对应 `SelfTransformerTest.theFrameworkAndJdkAreNeverRewritten`。
+
+**注意**：因为自身包被拒绝，测试必须用框架包之外的类（`src/test/java/appfixture/`）来验证
+真实织入路径，否则 transformer 直接返回 null。
+
+### 6. transformer 不能抛异常
+
+`ClassFileTransformer` 抛出的异常会被 JVM 当作该类加载的致命错误。引擎里所有路径都 `catch Throwable`
+并返回 `null`（= 未修改），宁可这一个类没织上，也不能让应用的类加载失败。
+对应 `SelfTransformerTest.aTransformerThatFailsAnswersNullInsteadOfThrowing`。
+
+### 7. plan 必须索引，不能每个方法扫全表
+
+每织一个类就遍历全部 plan，在几千个切点下退化成 O(方法数 × 切点数)。改为构造时按方法名建索引
+（外加"任意方法名"的 plan 单列）：41 个 plan 织一个类 **108µs → 80µs**。
+这与早期 `getInterceptorsForClass` 全表扫描是同一类问题。
+
+## 与 ByteBuddy 的对比（为什么自研）
+
+ByteBuddy 把 advice **内联**进被织入方法。HotSpot 在内联调用者超预算后停止优化：实测整段
+advice 内联后目标方法膨胀到 1495 字节，其中 `InterceptorDefinition.getName()` 这类平凡 getter
+**反而不再被内联**——字节码里出现 13 次真实调用。
+
+自研引擎生成的目标方法只有 **56 字节**，hook 逻辑留在独立方法里由 JIT 正常编译。
+
+| 形态 | 每次调用 | 织入后方法字节码 |
+|---|---:|---:|
+| ByteBuddy 全内联 + 完整功能 | ~60 ns | 1495 字节 |
+| **自研引擎 + 同一完整功能** | **~25–32 ns** | **56 字节** |
+| 自研引擎空脚手架 | +0.5 ns | — |
+
+## 用法
+
+```java
+SelfTransformer transformer = new SelfTransformer(
+    (internalName, loader) -> {
+      // 决定这个类要织哪些方法；返回 null 表示不织
+      return List.of(MethodWeaver.Plan.forMethod("process", HookOwner.class));
+    },
+    instrumentation);
+transformer.install();
+transformer.retransform(new Class<?>[]{ Target.class });
+```
+
+或被 AgentBuilder 之外的任意 `ClassFileTransformer` 宿主直接使用。
+
+## 尚未完成
+
+`weaver-girl-core` 的 `WeaverTransformer` 仍在用 `AgentBuilder`。要接管它，需要把 6 种 advice
+形态（method / constructor / field / catch / static-init / argument-rewrite）逐个迁到本引擎：
+`MethodWeaver` 已覆盖普通方法，其余五种各有不同的方法体形态（构造器无返回值、`<clinit>` 无参数、
+field advice 在 getter/setter 上、catch advice 本身就在 handler 里）。

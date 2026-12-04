@@ -16,6 +16,7 @@
         <module>weaver-girl-annotation</module>
         <module>weaver-girl-annotation-runtime</module>
         <module>weaver-girl-api</module>
+        <module>weaver-girl-weave</module>
         <module>weaver-girl-core</module>
         <module>weaver-girl-testkit</module>
         <module>weaver-girl-bridge-micrometer</module>

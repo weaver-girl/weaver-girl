@@ -415,3 +415,25 @@ ByteBuddy 每次调用都会给 `@Advice.AllArguments` **新建**一个数组（
 改为在 `Weaver` 构造时按方法名建一次索引（并单列"任意方法名"的 plan）：**108 → 80µs**（-26%）。收益随 plan 数量线性放大，这与早期修掉的 `getInterceptorsForClass` 全表扫描是同一类问题。
 
 热态下织入一个类 80µs，而 JVM 一次 `retransformClasses` 的固定开销就在几十 µs 量级——所以这块已不再是批量加载的瓶颈。
+
+## 第十一阶段：抽出独立的 `weaver-girl-weave` 模块
+
+自研引擎此前是 `weaver-girl-core` 里的一个包，和拦截器注册表、插件加载、配置混在一起。问题：
+说不清"切面底座本身"是哪块代码，且织入层的坑没有地方记录。
+
+现在它独立为 `weaver-girl-weave`，只依赖 `asm` 和 `slf4j-api`：
+
+```
+weaver-girl-weave     引擎：改写字节码、插入 hook 调用
+weaver-girl-core      业务：注册表、插件、配置、trace 上下文
+weaver-girl-agent     入口：classloader 隔离、config 装载
+```
+
+`weave` 不认识"拦截器/切点/插件"，只知道"在方法的什么位置插入什么调用"。这样引擎的每次改动
+都能只用本模块的测试验证，不用起整个 agent。
+
+模块 `README.md` 记录了七条织入层的坑（enter 必须插在 visitCode、返回值出栈、handler 重载
+Throwable、栈帧不加载目标类、JDK/自身不可改写、transformer 不可抛异常、plan 必须索引），
+每条都对应一个测试。
+
+模块测试 11 项，core 测试 1521 项，四个模块联动构建通过。

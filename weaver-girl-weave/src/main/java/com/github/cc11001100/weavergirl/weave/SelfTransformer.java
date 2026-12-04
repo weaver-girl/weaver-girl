@@ -1,4 +1,4 @@
-package com.github.cc11001100.weavergirl.core.weave;
+package com.github.cc11001100.weavergirl.weave;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.IllegalClassFormatException;

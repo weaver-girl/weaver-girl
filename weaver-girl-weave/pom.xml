@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-weave</artifactId>
+    <packaging>jar</packaging>
+
+    <name>Weaver Girl - Weave Engine</name>
+    <description>The self-designed hook engine: bytecode rewriting, class transformation, and the
+        weaving lifecycle. This is the core of the whole aspect framework; everything else builds
+        on it.</description>
+
+    <dependencies>
+        <!-- The engine rewrites bytecode itself. ASM is the only thing it needs to do that;
+             it deliberately does not depend on Byte Buddy, because inheriting another library's
+             advice inlining is exactly what this module exists to avoid. -->
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+        </dependency>
+
+        <!-- A logging facade for the lifecycle messages an operator needs to see. -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- The transformer tests drive the real java.lang.instrument API. -->
+        <dependency>
+            <groupId>net.bytebuddy</groupId>
+            <artifactId>byte-buddy-agent</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <version>1.6.8</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

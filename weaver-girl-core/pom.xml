@@ -27,11 +27,12 @@
             <artifactId>byte-buddy</artifactId>
         </dependency>
 
-        <!-- The self-designed weave engine. It rewrites bytecode itself, so the hook path no
-             longer inherits Byte Buddy's inlining limits or its shaded ASM. -->
+        <!-- The self-designed weave engine: bytecode rewriting and the transform lifecycle.
+             It is the core of the hook base; this module builds its business layer on top. -->
         <dependency>
-            <groupId>org.ow2.asm</groupId>
-            <artifactId>asm</artifactId>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-weave</artifactId>
+            <version>${project.version}</version>
         </dependency>
 
         <!-- SLF4J -->
