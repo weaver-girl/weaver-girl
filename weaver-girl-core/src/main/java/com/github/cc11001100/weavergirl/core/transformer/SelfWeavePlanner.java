@@ -439,7 +439,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       case FIELD:
         return MethodWeaver.Mode.FIELD_ACCESSOR;
       case STATIC_INIT:
-        return MethodWeaver.Mode.CARRY;
+        // A class initializer cannot be wrapped in a try/catch and has no receiver: the
+        // NO_THROWABLE pair is what its shape allows.
+        return MethodWeaver.Mode.NO_THROWABLE;
       default:
         return MethodWeaver.Mode.CARRY;
     }

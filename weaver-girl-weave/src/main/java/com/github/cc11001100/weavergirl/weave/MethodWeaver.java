@@ -333,6 +333,13 @@ public final class MethodWeaver {
   public static final String SKIP_CHECK = "hookSkipCheck";
 
   /**
+   * The hook that returns the value a suppressed target must return.
+   *
+   * <p>Read once per suppression, and it clears its thread-local slot as it does.
+   */
+  public static final String SUPPRESSED_VALUE_HOOK = "hookSuppressedValue";
+
+  /**
    * Hook names a plan can carry when the holder does not use the conventional trio.
    *
    * <p>The engine's default names are the bare protocol steps; a holder that offers several
@@ -1260,8 +1267,29 @@ public final class MethodWeaver {
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       Label notSuppressed = new Label();
       super.visitJumpInsn(Opcodes.IFNONNULL, notSuppressed);
-      pushDefaultReturnValue();
-      super.visitInsn(returnOpcodeFor(Type.getReturnType(descriptor)));
+      Type suppressedReturn = Type.getReturnType(descriptor);
+      if (suppressedReturn.getSort() == Type.VOID) {
+        super.visitInsn(Opcodes.RETURN);
+      } else {
+        // Suppressed: the chain may have supplied the value the caller should see (a retry that
+        // eventually succeeded, a @FallbackValue); fall back to the type's default when it did not.
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC,
+            active().hookOwner(),
+            MethodWeaver.SUPPRESSED_VALUE_HOOK,
+            "()Ljava/lang/Object;",
+            false);
+        super.visitVarInsn(Opcodes.ASTORE, catchValueSlot);
+        super.visitVarInsn(Opcodes.ALOAD, catchValueSlot);
+        Label useDefault = new Label();
+        super.visitJumpInsn(Opcodes.IFNULL, useDefault);
+        super.visitVarInsn(Opcodes.ALOAD, catchValueSlot);
+        unbox(suppressedReturn);
+        super.visitInsn(returnOpcodeFor(suppressedReturn));
+        super.visitLabel(useDefault);
+        pushDefaultReturnValue();
+        super.visitInsn(returnOpcodeFor(suppressedReturn));
+      }
       super.visitLabel(notSuppressed);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       super.visitInsn(Opcodes.ATHROW);

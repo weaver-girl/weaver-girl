@@ -273,3 +273,12 @@ enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.comp
 
 失败注入只对**命名真实**的类名计数；它另接受一张"按内部名注入失败"的表，让隔离性测试能在引擎路径下
 复现"一个类失败、兄弟类照常织入"。
+
+### suppress 的值通道与 `<clinit>` 模式（10 → 8 项）
+
+| 修复 | 说明 |
+|---|---|
+| `hookSuppressedValue()` | 抑制时链上存的值（retry 成功的结果、`@FallbackValue` 的静态值）通过一个线程槽回传，handler 读一次并清空，null 则用类型默认值 |
+| `STATIC_INIT` 映射到 `NO_THROWABLE` | `<clinit>` 不能被 try/catch 包裹也没有 receiver；此前错误地映射到 CARRY，导致 `duplicate class definition` |
+
+顺带修了 `retransform` 的计数：只统计 `WOVEN_CLASSES` 里存在的类，失败类不再被算作已织入。

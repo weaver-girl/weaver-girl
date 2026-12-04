@@ -115,7 +115,9 @@ public final class SelfWeaveHooks {
       InterceptAdvice.exitOutOfLine(
           carried, targetClass, null, null, replaced, methodName, descriptor);
       // The exit chain may replace the exception (a retry reports its last attempt's failure) or
-      // suppress it (the method then returns its default); the caller sees what it decided.
+      // suppress it (the method then returns the value the chain stored). The stored value is put
+      // on the suppressed-value slot for the engine's handler to read.
+      SUPPRESSED_VALUE.set(replaced[1]);
       return (Throwable) replaced[0];
     } catch (Throwable ignored) {
       return thrown;
@@ -134,6 +136,23 @@ public final class SelfWeaveHooks {
    */
   public static boolean hookSkipCheck(Object carried) {
     return carried instanceof com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
+  }
+
+  /** The value a suppressing interceptor supplied, read by the engine after a suppression. */
+  private static final ThreadLocal<Object> SUPPRESSED_VALUE = new ThreadLocal<>();
+
+  /**
+   * The value a suppressed target should return, or null when the chain supplied none.
+   *
+   * <p>Only meaningful immediately after {@link #methodThrowable} returned null on this thread: the
+   * engine then returns this value instead of the method's type default.
+   *
+   * @return the suppressed value, or null
+   */
+  public static Object hookSuppressedValue() {
+    Object value = SUPPRESSED_VALUE.get();
+    SUPPRESSED_VALUE.remove();
+    return value;
   }
 
   // --- Constructors: NO_THROWABLE ---------------------------------------------------------------
