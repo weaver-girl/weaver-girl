@@ -236,3 +236,14 @@ hookSkipCheck(Object carried) -> boolean
 | `constructorExit` 接受 `EnterState` | 之前只认 `MethodInvocation`，而 `methodEnter` 返回的是 `EnterState`，`after()` 从不执行 |
 
 core 在引擎路径下从 76 项失败降到 15 项；默认路径 1521 项全绿。
+
+### 多实例生命周期（15 → 12 项）
+
+两个泄漏让越来越多次 `bootstrap` 叠加 transformer：
+
+| 缺陷 | 后果 | 修复 |
+|---|---|---|
+| `WeaverGirl.shutdown()` 从不调 `unweave()` | transformer 永不移除；第二次 bootstrap 后每次调用命中两次 hook（实测 2 次 invoke → 4 次命中） | `shutdown` 里 unweave |
+| `reinstallAndRetransform` 只 reset ByteBuddy 链 | 引擎的 `selfTransformer` 留着，`install` 又装一个 → 同一方法被两个 transformer 各织一次 | 先 `engine.uninstall()` 再 install |
+
+探针记录了 transform 实例 id：修复前同一类被 **两个不同 tx** 各织一次，修复后每轮只有一个。

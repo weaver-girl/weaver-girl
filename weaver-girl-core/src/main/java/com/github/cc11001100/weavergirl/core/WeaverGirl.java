@@ -412,6 +412,15 @@ public class WeaverGirl {
       }
     }
 
+    // Uninstall the weaver before the registry goes away: a transformer left registered keeps
+    // weaving every class loaded afterwards, and a second bootstrap would stack another one on
+    // top, so each method would run its hooks once per transformer.
+    try {
+      unweave();
+    } catch (Throwable unwoven) {
+      log.warn("Failed to uninstall the weaver: {}", unwoven.getMessage());
+    }
+
     // The agent status MBean is removed by the jmx plugin, inside destroyAll() above.
     AgentInstrumentation.set(null);
     InterceptorHolder.setRegistry(null);

@@ -585,6 +585,14 @@ public class WeaverTransformer {
       log.debug("Refresh skipped: definitions unchanged since the last install");
       return 0;
     }
+    com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    if (engine != null) {
+      // Remove the engine's transformer before installing the next one. Leaving it registered
+      // would stack a second transformer on the same classes, and every woven method would then
+      // run its hooks once per instance.
+      engine.uninstall();
+      selfTransformer = null;
+    }
     if (resettable != null) {
       // Drop the old chain WITHOUT pushing any class back to its original bytecode. A plain
       // reset() with the default discovery retransforms every class this chain had woven, and
@@ -971,7 +979,9 @@ public class WeaverTransformer {
         introductionRegistry.clear();
       }
       com.github.cc11001100.weavergirl.core.InterceptorHolder.invalidateSnapshot();
-      return 0;
+      // Report the classes the engine wove: a caller uses this to decide whether anything was
+      // undone, and zero would say "nothing was installed" even though interception was live.
+      return engine.wovenClassCount();
     }
     if (resettable == null) {
       return 0;

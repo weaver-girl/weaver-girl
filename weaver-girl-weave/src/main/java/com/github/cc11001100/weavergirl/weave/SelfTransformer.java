@@ -109,6 +109,15 @@ public final class SelfTransformer implements ClassFileTransformer {
   }
 
   /**
+   * How many distinct classes this process has woven.
+   *
+   * @return the size of the woven-class record
+   */
+  public static int wovenClassCount() {
+    return WOVEN_CLASSES.size();
+  }
+
+  /**
    * Creates the transformer.
    *
    * @param planner decides which methods to weave in a class

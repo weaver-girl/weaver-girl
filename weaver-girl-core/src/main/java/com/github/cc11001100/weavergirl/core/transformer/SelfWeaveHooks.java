@@ -284,10 +284,11 @@ public final class SelfWeaveHooks {
       String className, String methodName, String descriptor, Object[] arguments) {
     try {
       Class<?> targetClass = loadClass(className);
-      AsyncArgumentAdvice.dispatchOutOfLine(
-          targetClass, methodName, descriptor, arguments,
+      Class<?>[] parameterTypes =
           com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
-              .parameterTypesOf(targetClass, descriptor));
+              .parameterTypesOf(targetClass, descriptor);
+      AsyncArgumentAdvice.dispatchOutOfLine(
+          targetClass, methodName, descriptor, arguments, parameterTypes);
     } catch (Throwable ignored) {
       // A rewrite hook must never change whether the target method runs.
     }
