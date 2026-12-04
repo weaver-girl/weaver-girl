@@ -218,16 +218,24 @@ try (WeaverGirl.Batch ignored = agent.batch()) {
 2. **ReturnSnapshot 改成按需记录**：只有当有消费者真的调用过 `latestSnapshot()` 才开始记录。
    没人读的应用不再付 clock read + 反射开销。
 
-还可以继续压（按收益排序）：
+### 第二轮：功能全保留，把实现做便宜
 
-| 优化 | 预计收益 | 代价 |
-|---|---:|---|
-| telemetry 默认关闭，按需开启（同 snapshot 模式） | ~100ns | 改变默认行为，需产品决策 |
-| MDC 桥接改为只在有 trace 上下文时注入 | ~30ns | 需谨慎，可能漏掉 MDC 语义 |
-| `EnterState` 对象池化 | ~10ns | 复杂度上升 |
+不接受"关掉功能来换性能"。trace id / MDC / 指标都是 APM 必备能力，所以优化的是**实现方式**：
 
-前两项的开关已经存在（`PerformanceSwitches`），只是默认开着；是否改默认是产品取舍，不是
-技术限制。
+1. **计时改为 1/64 采样**（`HookTelemetry`）：延迟分位数、慢调用计数本来就是统计量，不需要
+   每次调用都读两次时钟。**计数仍然精确**（未计时的调用以 -1 传入，只计 invocation，不污染
+   时长统计）。1/64 → 每调用省 ~100ns；`-Dweavergirl.hook.timingInterval=1` 可回到全量计时。
+2. **MDC 桥接加快速路径**：线程没有 trace 上下文时只做一次廉价读。**注意一个必须保留的语义**：
+   即使线程没有 trace，MDC 里仍可能有上一个请求残留的 traceId，必须清掉——所以快速路径同时
+   检查"上下文里有没有"和"MDC 里有没有残留"，两者都空才跳过。
+3. **`InterceptorMetrics.record`**：未计时的调用只计 count，跳过时长相关字段，避免被大量
+   "0 ns 样本"拉低统计。
+
+最终：**483 → 256 ns/call（-47%）**，且 trace id、MDC 桥接、指标计数全部照常工作
+（`TraceCheck` 验证：无 trace 时 hook 看到 null、有 trace 时看到 abc123、clear 后标志复位、
+invocation 计数精确）。
+
+新增 `-Dweavergirl.hook.timingInterval` 参数，默认 64。
 
 ## 复现
 

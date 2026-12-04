@@ -53,6 +53,18 @@ public class ThreadContext {
       ThreadLocal.withInitial(HashMap::new);
 
   /**
+   * Whether this thread's context holds at least one of the keys the MDC bridge copies.
+   *
+   * <p>Maintained on {@code put}/{@code clear} rather than recomputed, so the per-call MDC bridge
+   * can ask "is there anything to bridge at all?" with one thread-local read instead of three
+   * reflective MDC reads followed by three more context reads. A thread outside any trace context —
+   * most traffic in most deployments — pays that one read and nothing else.
+   */
+  private static final String[] BRIDGE_KEYS = {"traceId", "spanId", "tenantId"};
+
+  private static final ThreadLocal<boolean[]> HAS_BRIDGE = ThreadLocal.withInitial(() -> new boolean[1]);
+
+  /**
    * Store a value in the current thread's context.
    *
    * @param key the context key
@@ -60,6 +72,26 @@ public class ThreadContext {
    */
   public static void put(String key, Object value) {
     CONTEXT.get().put(key, value);
+    refreshBridgeFlag(key, value);
+  }
+
+  /** Keep the cheap "is there anything to bridge" flag in sync with a write. */
+  private static void refreshBridgeFlag(String key, Object value) {
+    for (int i = 0; i < BRIDGE_KEYS.length; i++) {
+      if (BRIDGE_KEYS[i].equals(key)) {
+        HAS_BRIDGE.get()[0] = value != null && !String.valueOf(value).isEmpty();
+        return;
+      }
+    }
+  }
+
+  /**
+   * Whether this thread currently carries any value the MDC bridge would copy.
+   *
+   * @return true when a trace/span/tenant value is set on this thread's context
+   */
+  public static boolean hasAnyBridgeValue() {
+    return HAS_BRIDGE.get()[0];
   }
 
   /**
@@ -70,6 +102,11 @@ public class ThreadContext {
    */
   public static void putAll(Map<String, Object> values) {
     CONTEXT.get().putAll(values);
+    for (String key : BRIDGE_KEYS) {
+      if (values.containsKey(key)) {
+        refreshBridgeFlag(key, values.get(key));
+      }
+    }
   }
 
   /**
@@ -130,6 +167,7 @@ public class ThreadContext {
    */
   public static void clear() {
     CONTEXT.remove();
+    HAS_BRIDGE.remove();
   }
 
   /**

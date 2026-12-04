@@ -89,6 +89,15 @@ public final class MdcInjector {
     // EMPTY_SNAPSHOT: no array, no snapshot object, nothing for restore to undo. That keeps the
     // per-call MDC bridge allocation-free. A failure while reading means the MDC is unusable: also
     // return EMPTY_SNAPSHOT so the caller's restore is a no-op and no write is ever attempted.
+    // Fast path: a thread that carries no bridge value AND whose MDC has no leftover bridge key
+    // has nothing to write and nothing to clean up. Both halves are required — a thread outside a
+    // trace context can still inherit a stale traceId in MDC (a worker reused from a traced
+    // request), and that key must be cleared, or every log line it emits would carry the wrong
+    // trace. "Nothing in the context" alone is not enough to skip.
+    if (!com.github.cc11001100.weavergirl.api.context.ThreadContext.hasAnyBridgeValue()
+        && !mdcHasAnyBridgeKey()) {
+      return EMPTY_SNAPSHOT;
+    }
     String current0;
     String current1;
     String current2;
@@ -151,6 +160,28 @@ public final class MdcInjector {
   }
 
   /** The bridge value for {@code key}, with an empty string treated as absent. */
+  /**
+   * Whether the MDC currently holds any of the bridge keys.
+   *
+   * <p>Cheap only because it is three reflective gets; it is needed to decide that the fast path is
+   * safe, because an empty thread context does not imply an empty MDC.
+   *
+   * @return true when at least one bridge key has a value in MDC
+   */
+  private static boolean mdcHasAnyBridgeKey() {
+    try {
+      for (String key : BRIDGE_KEYS) {
+        String value = MdcAvailability.get(key);
+        if (value != null && !value.isEmpty()) {
+          return true;
+        }
+      }
+    } catch (Throwable unavailable) {
+      return false;
+    }
+    return false;
+  }
+
   private static String bridgeValue(String key) {
     String value = com.github.cc11001100.weavergirl.api.context.ThreadContext.get(key);
     return value == null || value.isEmpty() ? null : value;

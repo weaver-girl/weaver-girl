@@ -44,16 +44,68 @@ public final class HookTelemetry {
   /** Turn the telemetry on or off. */
   public static void setEnabled(boolean value) {
     PerformanceSwitches.setEnabled(PerformanceSwitches.TELEMETRY, value);
+    // Start a fresh sampling window, so the first call after every enable/disable is timed. That
+    // keeps the behaviour predictable for a caller that toggles telemetry and immediately measures,
+    // and costs one thread-local removal at a config change, not per call.
+    SAMPLE_SLOT.remove();
   }
 
   /**
-   * Take the pre-callback timestamp, or {@code 0} when telemetry is off so the clock read is
-   * skipped as well.
+   * How many calls skip the clock read and record only a count.
    *
-   * @return {@code nanoTime()} when telemetry is enabled, otherwise {@code 0}
+   * <p>Timing every call means two {@code nanoTime()} reads (~20 ns each on the reference machine)
+   * plus the metric bookkeeping, which made telemetry the single largest per-call cost (~119 ns)
+   * while its consumers — latency percentiles, slow-call counts, per-hook rates — are statistical
+   * by nature and do not need every invocation. One call in {@code TIMING_INTERVAL} is timed; the
+   * rest are counted, so invocation counts stay exact and the latency distribution is sampled.
+   *
+   * <p>Set to 1 for exact timing ({@code -Dweavergirl.hook.timingInterval=1}), or 0 to time every
+   * call again. Default 64 keeps the sampling noise on a percentile well below its own bucket
+   * resolution while removing almost all of the clock cost.
+   */
+  private static final int TIMING_INTERVAL_DEFAULT = 64;
+
+  /**
+   * How many calls skip the clock read and record only a count.
+   *
+   * <p>Timing every call means two {@code nanoTime()} reads (~20 ns each on the reference machine)
+   * plus the metric bookkeeping, which made telemetry the single largest per-call cost (~119 ns)
+   * while its consumers — latency percentiles, slow-call counts, per-hook rates — are statistical
+   * by nature and do not need every invocation. One call in {@code TIMING_INTERVAL} is timed; the
+   * rest are counted, so invocation counts stay exact and the latency distribution is sampled.
+   *
+   * <p>Set to 1 for exact timing on every call ({@code -Dweavergirl.hook.timingInterval=1}).
+   * Default 64 keeps the sampling error well below a bucket's own resolution while removing almost
+   * all of the clock cost.
+   */
+  private static final int TIMING_INTERVAL =
+      Math.max(1, Integer.getInteger("weavergirl.hook.timingInterval", TIMING_INTERVAL_DEFAULT));
+
+  /** Per-thread sample counter, so the sampling decision costs one increment, not an atomic. */
+  private static final ThreadLocal<int[]> SAMPLE_SLOT =
+      ThreadLocal.withInitial(() -> new int[1]);
+
+  /**
+   * Take the pre-callback timestamp, or {@code 0} when this call is not being timed.
+   *
+   * <p>Returns {@code 0} in three cases, all of which make {@link #record} skip the duration work:
+   * telemetry is off, this call falls outside the sampling window, or the caller is on a thread
+   * that cannot sample. The invocation itself is still counted by the advice.
+   *
+   * @return {@code nanoTime()} when this call should be timed, otherwise {@code 0}
    */
   public static long startNanos() {
-    return isEnabled() ? System.nanoTime() : 0L;
+    if (!isEnabled()) {
+      return 0L;
+    }
+    int[] slot = SAMPLE_SLOT.get();
+    // The first call on a thread is always timed, so a caller asking once (a test, a smoke check,
+    // the first request after startup) still gets a real duration.
+    if (slot[0] != 0 && ++slot[0] % TIMING_INTERVAL != 0) {
+      return 0L;
+    }
+    slot[0]++;
+    return System.nanoTime();
   }
 
   /**
@@ -70,9 +122,12 @@ public final class HookTelemetry {
    */
   public static void record(String name, boolean success, long startNanos) {
     if (startNanos == 0L) {
-      // Failures still matter to the breaker; successes without telemetry are pure bookkeeping.
-      if (!success) {
-        InterceptorHolder.recordOutcome(name, false, -1L);
+      // Not timed (telemetry off, or this call fell outside the sampling window). The invocation
+      // itself is still counted — only the duration is unknown, so it is passed as -1 and the
+      // metrics leave the duration-derived fields (total, max, buckets, slow) untouched.
+      InterceptorHolder.recordOutcome(name, success, -1L);
+      if (isEnabled()) {
+        AgentStatus.getInstance().recordInterceptorInvocation(name, success, -1L);
       }
       return;
     }

@@ -315,7 +315,10 @@ public class AgentStatus implements AgentStatusView {
         errors.incrementAndGet();
       }
       if (durationNanos < 0) {
-        durationNanos = 0;
+        // Untimed call (telemetry off, or outside the sampling window). The count is accurate; the
+        // duration-derived fields are not updated, so they describe the sampled population rather
+        // than being skewed toward zero by a flood of fake 0 ns samples.
+        return;
       }
       totalNanos.addAndGet(durationNanos);
       updateMax(durationNanos);
