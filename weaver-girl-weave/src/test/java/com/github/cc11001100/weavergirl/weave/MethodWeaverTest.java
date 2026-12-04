@@ -54,9 +54,10 @@ class MethodWeaverTest {
       return new Object[] {thrown, returned};
     }
 
-    public static void methodThrowable(
+    public static Throwable methodThrowable(
         Object carried, Throwable thrown, String c, String m, String d) {
       throwables++;
+      return thrown;
     }
 
     /** The constructor / class-initializer pair: enter(className), exitOnly(carried). */

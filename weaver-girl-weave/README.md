@@ -256,3 +256,12 @@ core 在引擎路径下从 76 项失败降到 15 项；默认路径 1521 项全�
 `Plan` 现在可以携带一个 `then` 组合计划：rewrite 协议先执行（改写入参），随后组合计划的
 enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.composeSameMethodPlans` 负责折叠
 同一方法的计划——rewrite 必须排在链首。
+
+### 异常出口的返回值（12 → 10 项）
+
+`methodThrowable` 之前是 `void`：它跑完 onException 链后，引擎**无条件 `ATHROW` 原来的 Throwable**。于是
+`@RetryOnException` 无法把"第 3 次尝试的失败"传给调用方（调用方看到的总是第 1 次的异常），
+`@SuppressException` 也无法抑制。
+
+改为 `Throwable methodThrowable(...)`：引擎把返回值存回 throwable 槽，非 null 则抛它、null 则以类型
+默认值正常返回。修好后 Retry 的 3 项里 2 项转绿。

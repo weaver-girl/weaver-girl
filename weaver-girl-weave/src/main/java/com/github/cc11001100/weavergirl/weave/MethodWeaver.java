@@ -1252,7 +1252,17 @@ public final class MethodWeaver {
       super.visitMethodInsn(
           Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().throwable,
           "(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/lang/String;Ljava/lang/String;"
-              + "Ljava/lang/String;)V", false);
+              + "Ljava/lang/String;)Ljava/lang/Throwable;", false);
+      // The hook answers with the exception the caller must see: a retry interceptor replaces the
+      // failure with its last attempt's, and a suppressing one answers null (nothing is thrown and
+      // the method returns its default).
+      super.visitVarInsn(Opcodes.ASTORE, throwableSlot);
+      super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
+      Label notSuppressed = new Label();
+      super.visitJumpInsn(Opcodes.IFNONNULL, notSuppressed);
+      pushDefaultReturnValue();
+      super.visitInsn(returnOpcodeFor(Type.getReturnType(descriptor)));
+      super.visitLabel(notSuppressed);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       super.visitInsn(Opcodes.ATHROW);
     }

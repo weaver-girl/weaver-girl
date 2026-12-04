@@ -101,11 +101,11 @@ public final class SelfWeaveHooks {
    * @param carried what {@link #methodEnter} returned
    * @param thrown the exception leaving the method
    */
-  public static void methodThrowable(
+  public static Throwable methodThrowable(
       Object carried, Throwable thrown, String className, String methodName, String descriptor) {
     try {
       if (carried == InterceptAdvice.NOTHING || thrown == null) {
-        return;
+        return thrown;
       }
       // The exceptional exit must run the same after/onException/finally callbacks a normal return
       // does: an interceptor that acquired something on entry releases it there, and one that
@@ -114,8 +114,11 @@ public final class SelfWeaveHooks {
       Object[] replaced = {thrown, null};
       InterceptAdvice.exitOutOfLine(
           carried, targetClass, null, null, replaced, methodName, descriptor);
+      // The exit chain may replace the exception (a retry reports its last attempt's failure) or
+      // suppress it (the method then returns its default); the caller sees what it decided.
+      return (Throwable) replaced[0];
     } catch (Throwable ignored) {
-      // A release failure must not affect the thrown exception.
+      return thrown;
     }
   }
 
