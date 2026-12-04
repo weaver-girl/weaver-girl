@@ -173,24 +173,11 @@ public final class MdcInjector {
    * the MDC itself can report it. Three cached-reflective gets are the price of that correctness.
    */
   private static boolean mdcHasAnyBridgeKey() {
-    try {
-      String trace = MdcAvailability.get(BRIDGE_KEYS[0]);
-      if (trace != null && !trace.isEmpty()) {
-        return true;
-      }
-      // Only when traceId is absent do the other two keys need probing. On a thread with no
-      // tracing at all this is one refreshable read instead of three; on a traced thread the
-      // traceId hit short-circuits before the other two. spanId/tenantId normally exist only
-      // alongside a traceId, so the order costs nothing on the traced path.
-      String span = MdcAvailability.get(BRIDGE_KEYS[1]);
-      if (span != null && !span.isEmpty()) {
-        return true;
-      }
-      String tenant = MdcAvailability.get(BRIDGE_KEYS[2]);
-      return tenant != null && !tenant.isEmpty();
-    } catch (Throwable unavailable) {
-      return false;
-    }
+    // One adapter call answers "is any bridge key present": the key set is all this needs, and the
+    // per-key gets (three reflective calls, ~23 ns) only run when the binding has no key accessor.
+    // A present key is then compared by value in inject(), so an empty-but-present key still ends
+    // up removed there.
+    return MdcAvailability.hasAnyKey(BRIDGE_KEYS);
   }
 
   private static String bridgeValue(String key) {

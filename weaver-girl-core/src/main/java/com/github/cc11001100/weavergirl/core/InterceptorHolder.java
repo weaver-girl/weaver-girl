@@ -834,6 +834,20 @@ public class InterceptorHolder {
   private static final ThreadLocal<int[]> CALLBACK_DEPTH =
       ThreadLocal.withInitial(() -> new int[1]);
 
+  /**
+   * Per-thread carrier the exit shell fills with {@code [throwable, returnValue]} for the
+   * out-of-line exit path, which may replace both. Reused so exit allocates nothing — the
+   * allocation was what made the out-of-line shape slower than the inlined one it replaced.
+   *
+   * @return a two-element array owned by this thread
+   */
+  public static Object[] exitResultSlot() {
+    return EXIT_RESULT.get();
+  }
+
+  private static final ThreadLocal<Object[]> EXIT_RESULT =
+      ThreadLocal.withInitial(() -> new Object[2]);
+
   /** True when this thread is inside an interceptor callback; the advice must not re-enter. */
   public static boolean isInCallback() {
     return CALLBACK_DEPTH.get()[0] > 0;

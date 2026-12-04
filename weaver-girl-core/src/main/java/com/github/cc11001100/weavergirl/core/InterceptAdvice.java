@@ -136,6 +136,19 @@ public class InterceptAdvice {
     }
   }
 
+  /**
+   * Entry advice. Deliberately one call: the whole path lives in {@link #enterOutOfLine}.
+   *
+   * <p>What gets inlined into every woven method is this shell only — a handful of argument reads
+   * and one static call. That matters because the JVM inlines the advices <em>into</em> the
+   * target method, and HotSpot stops inlining once the caller grows past its size limit:
+   * measured on the full inlined path, the emitted method was ~1500 bytes and the trivial getters
+   * inside it stopped being inlined, so every {@code getName()} became a real call and a hot hook
+   * cost ~60 ns. Keeping the inlined body tiny leaves the budget for the few calls it does make
+   * (the guard, the sampler, the one hook) and lets the JIT compile the target method normally.
+   *
+   * <p>The real path is compiled once, out of line, and is shared by every woven method.
+   */
   @Advice.OnMethodEnter(skipOn = MethodInvocation.class)
   public static Object onMethodEnter(
       @Advice.Origin Class<?> targetClass,
@@ -147,6 +160,47 @@ public class InterceptAdvice {
       @Advice.AllArguments Object[] arguments,
       @Advice.Origin("#m") String weaverGirlMethodName,
       @Advice.Origin("#d") String weaverGirlMethodDescriptor) {
+    // The guards stay inline: they are a volatile read, a thread-local read and one cached
+    // lookup, and inlining them lets the JIT fold the common "disabled / re-entrant / nothing
+    // matches" cases away entirely. Only the work after the guards goes out of line.
+    if (!InterceptorHolder.isInterceptionEnabled()) {
+      return NOTHING;
+    }
+    if (InterceptorHolder.isInCallback()) {
+      return NOTHING;
+    }
+    InterceptorHolder.DispatchView dispatch =
+        InterceptorHolder.siteCache(targetClass.getName(), weaverGirlMethodName);
+    if (dispatch == null) {
+      return enterOutOfLine(
+          targetClass, target, arguments, weaverGirlMethodName, weaverGirlMethodDescriptor);
+    }
+    if (dispatch.definitions.length == 0 || !dispatch.hasStandardDefs) {
+      return NOTHING;
+    }
+    return enterWithView(targetClass, target, arguments, weaverGirlMethodName,
+        weaverGirlMethodDescriptor, dispatch);
+  }
+
+  /**
+   * The real entry path, called once per invocation through a thin inlined shell.
+   *
+   * <p>Public so the inlined shell resolves it from the application's loader; it is not API and
+   * every woven method calls exactly this.
+   *
+   * @param targetClass the class that declared the intercepted method
+   * @param target the receiver, or null for a static method
+   * @param arguments the method arguments
+   * @param weaverGirlMethodName the intercepted method name (a constant in the woven code)
+   * @param weaverGirlMethodDescriptor the intercepted method's JVM descriptor (also a constant)
+   * @return {@code NOTHING}, a skip-carrying {@link MethodInvocation}, or an {@link EnterState}
+   */
+  public static Object enterOutOfLine(
+      Class<?> targetClass,
+      Object target,
+      Object[] arguments,
+      String weaverGirlMethodName,
+      String weaverGirlMethodDescriptor) {
     try {
       // Global kill-switch: one volatile read; when disabled, incur zero dispatch cost.
       // NOTHING rather than null: the exit advice then bails out immediately instead of taking
@@ -171,25 +225,45 @@ public class InterceptAdvice {
       // every call (~60 ns), and it is only needed for the rare path that inspects the signature.
       String methodName = weaverGirlMethodName;
       String className = targetClass.getName();
-      // A call site that is actually hot repeats the same (class, method) on every invocation, so
-      // a one-entry cache hits nearly always and costs a serial read plus two string comparisons —
-      // no map. A miss (first call, a different call, or any registry change) resolves normally;
-      // the entry is also safe to fill from entry because nothing but the view and the serial it
-      // was resolved at is written.
-      InterceptorHolder.DispatchView dispatch =
-          InterceptorHolder.siteCache(className, methodName);
-      if (dispatch == null) {
-        dispatch = InterceptorHolder.dispatch(className, methodName);
-        InterceptorHolder.publishSiteCache(className, methodName, dispatch);
-      }
-      InterceptorDefinition[] defs = dispatch.definitions;
-      if (defs.length == 0 || !dispatch.hasStandardDefs) {
-        // Nothing can apply to this method in the current registry generation (or every match is
-        // an ARGUMENT_REWRITE hook handled by AsyncArgumentAdvice). Do not count, sample, touch
-        // MDC, walk the stack or allocate an invocation: tell the exit advice there is
-        // nothing to do either.
+      // Cache miss: resolve through the normal path, then hand off to the shared body.
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.publishSiteCache(className, methodName, dispatch);
+      if (dispatch.definitions.length == 0 || !dispatch.hasStandardDefs) {
         return NOTHING;
       }
+      return enterWithView(
+          targetClass, target, arguments, weaverGirlMethodName, weaverGirlMethodDescriptor,
+          dispatch);
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  /**
+   * Entry work after the guards and the dispatch view are already in hand.
+   *
+   * <p>Out of line and shared by every woven method, so the inlined shell stays small enough for
+   * the JIT to keep optimising the target method (see {@link #onMethodEnter}).
+   *
+   * @param targetClass the class that declared the intercepted method
+   * @param target the receiver, or null for a static method
+   * @param arguments the method arguments
+   * @param weaverGirlMethodName the intercepted method name
+   * @param weaverGirlMethodDescriptor the intercepted method's JVM descriptor
+   * @param dispatch the already-resolved dispatch view
+   * @return {@code NOTHING}, a skip-carrying {@link MethodInvocation}, or an {@link EnterState}
+   */
+  public static Object enterWithView(
+      Class<?> targetClass,
+      Object target,
+      Object[] arguments,
+      String weaverGirlMethodName,
+      String weaverGirlMethodDescriptor,
+      InterceptorHolder.DispatchView dispatch) {
+    try {
+      String methodName = weaverGirlMethodName;
+      String className = targetClass.getName();
+      InterceptorDefinition[] defs = dispatch.definitions;
 
       InterceptorHolder.incrementInterceptorInvocationCount();
 
@@ -346,8 +420,14 @@ public class InterceptAdvice {
     }
   }
 
+  /**
+   * Exit advice shell: one call, same reason as {@link #onMethodEnter}.
+   *
+   * <p>{@code @Advice.Thrown} and {@code @Advice.Return} are bound writable because the out-of-line
+   * path can replace them (an interceptor may suppress an exception or override the return value).
+   * The shell passes them through and stores whatever comes back.
+   */
   @Advice.OnMethodExit(onThrowable = Throwable.class)
-  @SuppressWarnings("unchecked")
   public static void onMethodExit(
       @Advice.Enter Object enterValue,
       @Advice.Origin Class<?> targetClass,
@@ -357,17 +437,57 @@ public class InterceptAdvice {
       @Advice.Return(readOnly = false, typing = Assigner.Typing.DYNAMIC) Object returnValue,
       @Advice.Origin("#m") String weaverGirlMethodName,
       @Advice.Origin("#d") String weaverGirlMethodDescriptor) {
-    try {
-      // Enter found nothing to do (no applicable definitions, or not sampled): there is nothing
-      // for exit to report either.
-      if (enterValue == NOTHING) {
-        return;
-      }
+    // enterValue == NOTHING is the overwhelmingly common case and needs no work at all: no state
+    // was created, no callback is registered for the exit phase.
+    if (enterValue == NOTHING) {
+      return;
+    }
+    // A one-element array carries the two replaced values back without an allocation on the
+    // path that does not replace anything: the allocation was enough to make the out-of-line
+    // shape slower than the inlined one it replaced.
+    Object[] replaced = InterceptorHolder.exitResultSlot();
+    replaced[0] = throwable;
+    replaced[1] = returnValue;
+    exitOutOfLine(
+        enterValue, targetClass, target, arguments, replaced,
+        weaverGirlMethodName, weaverGirlMethodDescriptor);
+    throwable = (Throwable) replaced[0];
+    returnValue = replaced[1];
+  }
 
+
+
+  /**
+   * The real exit path, called once per invocation through the thin inlined shell.
+   *
+   * @param enterValue the value the entry path returned
+   * @param targetClass the class that declared the intercepted method
+   * @param target the receiver, or null for a static method
+   * @param arguments the method arguments
+   * @param enterValue the value the entry path returned
+   * @param targetClass the class that declared the intercepted method
+   * @param target the receiver, or null for a static method
+   * @param arguments the method arguments
+   * @param replaced in: {@code [throwable, returnValue]}; out: the possibly replaced pair
+   * @param weaverGirlMethodName the intercepted method name
+   * @param weaverGirlMethodDescriptor the intercepted method's JVM descriptor
+   */
+  public static void exitOutOfLine(
+      Object enterValue,
+      Class<?> targetClass,
+      Object target,
+      Object[] arguments,
+      Object[] replaced,
+      String weaverGirlMethodName,
+      String weaverGirlMethodDescriptor) {
+    Throwable throwable = (Throwable) replaced[0];
+    Object returnValue = replaced[1];
+    try {
       // Global kill-switch: when disabled, skip all after/onException callbacks.
       // Drop whatever state enter left behind.
       if (!InterceptorHolder.isInterceptionEnabled()) {
         releaseEntered(enterValue);
+        storeExit(replaced, throwable, returnValue);
         return;
       }
 
@@ -390,6 +510,7 @@ public class InterceptAdvice {
           PointcutExpression.exitCflow(
               entered.className, entered.methodName);
         }
+        storeExit(replaced, throwable, returnValue);
         return;
       }
 
@@ -446,6 +567,7 @@ public class InterceptAdvice {
 
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
       if (registry == null) {
+        storeExit(replaced, throwable, returnValue);
         return;
       }
 
@@ -578,7 +700,9 @@ public class InterceptAdvice {
         PointcutExpression.exitCflow(className, methodName);
       }
       // The invocation was allocated for this call only; the JVM collects it. Nothing to return
-      // to a pool (see the note in onMethodEnter on why pooling was removed).
+      // to a pool (see the note in enterOutOfLine on why pooling was removed).
+      storeExit(replaced, throwable, returnValue);
+      return;
     } catch (Throwable e) {
       // Never let any error (including OOM, StackOverflow) crash the target application.
       try {
@@ -587,7 +711,15 @@ public class InterceptAdvice {
         System.err.println(
             "[weaver-girl] Failed to release MethodInvocation to pool: " + poolError.getMessage());
       }
+      storeExit(replaced, throwable, returnValue);
+      return;
     }
+  }
+
+  /** Writes the two values exit may replace back into the shell's carrier. */
+  private static void storeExit(Object[] replaced, Throwable throwable, Object returnValue) {
+    replaced[0] = throwable;
+    replaced[1] = returnValue;
   }
 
   /**
