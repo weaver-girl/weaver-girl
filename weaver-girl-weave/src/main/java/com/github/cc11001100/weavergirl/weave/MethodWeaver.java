@@ -126,6 +126,14 @@ public final class MethodWeaver {
     private final String hookOwner;
     private final Mode mode;
     private final HookNames hookNames;
+    /**
+     * A second plan to run on the same method after this one, or null.
+     *
+     * <p>Only the rewrite protocol composes with another: it runs before the body and changes the
+     * arguments, while the composed plan's hooks then see the rewritten values. Weaving the body
+     * twice is not an option — the hooks would fire twice — so the two are emitted in one visitor.
+     */
+    private final Plan then;
 
     /**
      * Creates a plan directly; the named factories cover the common shapes.
@@ -155,11 +163,41 @@ public final class MethodWeaver {
         String hookOwner,
         Mode mode,
         HookNames hookNames) {
+      this(methodName, methodDescriptor, hookOwner, mode, hookNames, null);
+    }
+
+    /**
+     * Creates a plan with a follow-on plan.
+     *
+     * @param methodName the method name to weave
+     * @param methodDescriptor the exact descriptor, or null for any
+     * @param hookOwner the internal name of the hook holder
+     * @param mode which protocol parts to emit
+     * @param hookNames the hook method names the holder offers
+     * @param then a plan to run after this one, or null
+     */
+    public Plan(
+        String methodName,
+        String methodDescriptor,
+        String hookOwner,
+        Mode mode,
+        HookNames hookNames,
+        Plan then) {
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.hookOwner = hookOwner;
       this.mode = mode;
       this.hookNames = hookNames;
+      this.then = then;
+    }
+
+    /**
+     * The follow-on plan for the same method, or null.
+     *
+     * @return the composed plan
+     */
+    public Plan then() {
+      return then;
     }
 
     /**
@@ -513,11 +551,19 @@ public final class MethodWeaver {
         return next;
       }
       wovenAnything = true;
-      // A method selected by more than one plan is still woven once: the first plan decides which
-      // hooks run, because weaving the same body twice would call the hooks twice per invocation.
+      // A method selected by more than one plan is woven once, because weaving the same body
+      // twice would call the hooks twice per invocation. The rewrite plan wins: it changes the
+      // arguments before the body runs, and every later protocol must see the rewritten values.
+      Plan chosen = matching.get(0);
+      for (Plan candidate : matching) {
+        if (candidate.mode() == Mode.REWRITE_ARGUMENTS) {
+          chosen = candidate;
+          break;
+        }
+      }
       Integer originalMaxLocals = maxLocalsByMethod.get(name + descriptor);
       return new WeavingMethodVisitor(
-          next, matching.get(0), access, descriptor, name, owner,
+          next, chosen, access, descriptor, name, owner,
           originalMaxLocals == null ? -1 : originalMaxLocals);
     }
   }
@@ -586,6 +632,19 @@ public final class MethodWeaver {
     private final int carrySlot;
     /** True when this constructor's enter hook still has to be emitted after its super call. */
     private boolean constructorsAwaitingEnter;
+
+    /**
+     * The plan whose enter/exit protocol is active, when it differs from {@link #plan}.
+     *
+     * <p>A rewrite plan composes with a follow-on protocol: the rewrite runs first, then the
+     * follow-on's hooks. Everything after that point behaves as if the follow-on were the plan.
+     */
+    private Plan composed;
+
+    /** The plan driving the enter/exit/throwable protocol right now. */
+    private Plan active() {
+      return composed != null ? composed : plan;
+    }
 
     /** Locals the catch handler uses to hold the hook's answer and its return value. */
     private final int catchResultSlot;
@@ -666,7 +725,7 @@ public final class MethodWeaver {
      * rewrite input — the caller has already decided the call is rare enough to afford it.
      */
     private void emitArgumentRewrite() {
-      if (plan.mode() != Mode.REWRITE_ARGUMENTS && plan.mode() != Mode.FIELD_ACCESSOR) {
+      if (active().mode() != Mode.REWRITE_ARGUMENTS && active().mode() != Mode.FIELD_ACCESSOR) {
         return;
       }
       Type[] argumentTypes = Type.getArgumentTypes(descriptor);
@@ -827,17 +886,23 @@ public final class MethodWeaver {
           return;
         }
         emitArgumentRewrite();
+        if (plan.mode() == Mode.REWRITE_ARGUMENTS && plan.then() != null) {
+          // The rewrite changed the arguments; the composed protocol's hooks must now run, and see
+          // those rewritten values. Its mode decides what is emitted from here on.
+          composed = plan.then();
+          enterOnce();
+        }
         return;
       }
-      if (plan.mode() == Mode.CATCH) {
+      if (active().mode() == Mode.CATCH) {
         // The catch protocol only observes the exceptional exit; the enter call would be an extra
         // hook the caller never asked for. The try range still needs its start label.
         entered = true;
         super.visitLabel(tryStart);
         return;
       }
-      if (plan.mode() != Mode.EXIT_ONLY) {
-        if (isConstructor && (plan.mode() == Mode.CARRY || plan.mode() == Mode.NO_THROWABLE)) {
+      if (active().mode() != Mode.EXIT_ONLY) {
+        if (isConstructor && (active().mode() == Mode.CARRY || active().mode() == Mode.NO_THROWABLE)) {
           // The enter hook passes `this`, which the verifier forbids before the super() call.
           constructorsAwaitingEnter = true;
         } else {
@@ -851,7 +916,7 @@ public final class MethodWeaver {
         return;
       }
       entered = true;
-      if (plan.mode() == Mode.NO_THROWABLE && isConstructor) {
+      if (active().mode() == Mode.NO_THROWABLE && isConstructor) {
         // A constructor has a receiver and arguments like any method, so it uses the full enter
         // protocol; only the try/catch is omitted.
         super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
@@ -860,19 +925,19 @@ public final class MethodWeaver {
         super.visitVarInsn(Opcodes.ALOAD, 0);
         pushArgumentsArray();
         super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
                 + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
-      } else if (plan.mode() == Mode.NO_THROWABLE) {
+      } else if (active().mode() == Mode.NO_THROWABLE) {
         // The static-initializer pair: enter(className), exit(carried). A class initializer has no
         // arguments and its receiver is the class.
         super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
         super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
             "(Ljava/lang/String;)Ljava/lang/Object;", false);
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
-      } else if (plan.mode() == Mode.CARRY) {
+      } else if (active().mode() == Mode.CARRY) {
         // The enter hook returns the state exit needs and receives the method identity plus the
         // receiver and arguments — the class is passed by name because a woven class cannot
         // reference itself as a Class constant from its own bytecode.
@@ -886,7 +951,7 @@ public final class MethodWeaver {
         }
         pushArgumentsArray();
         super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
                 + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
@@ -895,27 +960,27 @@ public final class MethodWeaver {
         // skip every call — the engine asks the hook to classify its own answer instead.
         super.visitVarInsn(Opcodes.ALOAD, carrySlot);
         super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().skipCheck,
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().skipCheck,
             "(Ljava/lang/Object;)Z", false);
         super.visitJumpInsn(Opcodes.IFNE, skipTarget);
         super.visitLabel(tryStart);
-      } else if (plan.mode() == Mode.ENTER_ONLY) {
+      } else if (active().mode() == Mode.ENTER_ONLY) {
         super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
         super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
         super.visitLdcInsn(descriptor);
         super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", false);
       } else {
         super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter, noArgVoid(), false);
-        if (plan.mode() == Mode.STANDARD) {
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter, noArgVoid(), false);
+        if (active().mode() == Mode.STANDARD) {
           // Same reasoning as CARRY: the guard starts after the enter hook, so the handler frame
           // is derived from a state that already has every local it needs.
           super.visitLabel(tryStart);
         }
       }
-      if (plan.mode() == Mode.CATCH) {
+      if (active().mode() == Mode.CATCH) {
         super.visitLabel(tryStart);
       }
     }
@@ -938,10 +1003,10 @@ public final class MethodWeaver {
       // Some producers emit an instruction before visitCode; the enter hook still has to land
       // before the body, so it is also attempted here (enterOnce is idempotent). REWRITE_ARGUMENTS
       // has already emitted its call at visitCode and must not also emit the no-argument one.
-      if (plan.mode() != Mode.EXIT_ONLY
-          && plan.mode() != Mode.REWRITE_ARGUMENTS
-          && plan.mode() != Mode.CATCH
-          && plan.mode() != Mode.FIELD_ACCESSOR) {
+      if (active().mode() != Mode.EXIT_ONLY
+          && active().mode() != Mode.REWRITE_ARGUMENTS
+          && active().mode() != Mode.CATCH
+          && active().mode() != Mode.FIELD_ACCESSOR) {
         enterOnce();
       }
       if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN
@@ -1185,7 +1250,7 @@ public final class MethodWeaver {
       super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
       super.visitLdcInsn(descriptor);
       super.visitMethodInsn(
-          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable,
+          Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().throwable,
           "(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/lang/String;Ljava/lang/String;"
               + "Ljava/lang/String;)V", false);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);

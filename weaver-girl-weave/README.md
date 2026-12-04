@@ -247,3 +247,12 @@ core 在引擎路径下从 76 项失败降到 15 项；默认路径 1521 项全�
 | `reinstallAndRetransform` 只 reset ByteBuddy 链 | 引擎的 `selfTransformer` 留着，`install` 又装一个 → 同一方法被两个 transformer 各织一次 | 先 `engine.uninstall()` 再 install |
 
 探针记录了 transform 实例 id：修复前同一类被 **两个不同 tx** 各织一次，修复后每轮只有一个。
+
+### 同一方法上的多种协议
+
+`@RewriteArg("greet")` 和 `@Before("greet")` 会为同一个方法产生**两个 plan**。引擎原先只取第一个，
+另一个的钩子被静默丢弃。
+
+`Plan` 现在可以携带一个 `then` 组合计划：rewrite 协议先执行（改写入参），随后组合计划的
+enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.composeSameMethodPlans` 负责折叠
+同一方法的计划——rewrite 必须排在链首。

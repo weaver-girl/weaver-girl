@@ -156,7 +156,50 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       // parameter types, and a wildcard plan for it would weave every overload of that method name
       // and intercept the ones the signature excludes. It is decided on the retransform path.
     }
-    return plans.isEmpty() ? null : plans;
+    return plans.isEmpty() ? null : composeSameMethodPlans(plans);
+  }
+
+  /**
+   * Folds plans that select the same method into one, so a method carries a rewrite and a standard
+   * protocol at once instead of the engine picking one and silently dropping the other.
+   *
+   * <p>Only the rewrite protocol composes: it runs before the body, and the standard hooks then see
+   * the rewritten arguments. Two standard protocols on one method are not composed here — their
+   * hooks already dispatch through the registry, so one woven call runs both.
+   */
+  private List<MethodWeaver.Plan> composeSameMethodPlans(List<MethodWeaver.Plan> plans) {
+    java.util.Map<String, MethodWeaver.Plan> byMethod = new java.util.HashMap<>();
+    List<MethodWeaver.Plan> result = new java.util.ArrayList<>(plans.size());
+    for (MethodWeaver.Plan plan : plans) {
+      String key = String.valueOf(plan.methodName()) + '|' + String.valueOf(plan.methodDescriptor());
+      MethodWeaver.Plan existing = byMethod.get(key);
+      if (existing == null) {
+        byMethod.put(key, plan);
+        result.add(plan);
+        continue;
+      }
+      if (plan.mode() == MethodWeaver.Mode.REWRITE_ARGUMENTS
+          && existing.mode() != MethodWeaver.Mode.REWRITE_ARGUMENTS) {
+        // The rewrite must come first in the chain; rebuild the entry with the follow-on.
+        MethodWeaver.Plan composed =
+            new MethodWeaver.Plan(
+                plan.methodName(), plan.methodDescriptor(), plan.hookOwner(),
+                MethodWeaver.Mode.REWRITE_ARGUMENTS, plan.hookNames(), existing);
+        byMethod.put(key, composed);
+        result.set(result.indexOf(existing), composed);
+      } else if (existing.mode() == MethodWeaver.Mode.REWRITE_ARGUMENTS
+          && plan.mode() != MethodWeaver.Mode.REWRITE_ARGUMENTS
+          && existing.then() == null) {
+        MethodWeaver.Plan composed =
+            new MethodWeaver.Plan(
+                existing.methodName(), existing.methodDescriptor(), existing.hookOwner(),
+                MethodWeaver.Mode.REWRITE_ARGUMENTS, existing.hookNames(), plan);
+        byMethod.put(key, composed);
+        result.set(result.indexOf(existing), composed);
+      }
+      // Any other duplicate is already served by one woven call (the hooks dispatch at runtime).
+    }
+    return result;
   }
 
   /**
