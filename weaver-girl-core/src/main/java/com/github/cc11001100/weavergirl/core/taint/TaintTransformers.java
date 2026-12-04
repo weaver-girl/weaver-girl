@@ -113,6 +113,19 @@ public final class TaintTransformers {
     }
   }
 
+  /** {@code Arrays.copyOf(char[],int)}: the new array carries the source window's taint. */
+  public static class ArraysTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(
+          Advice.to(TaintAdvice.ArraysCopyOfCharAdvice.class)
+              .on(named("copyOf").and(takesArguments(char[].class, int.class))));
+    }
+  }
+
   public static class StringBuilderTransformer implements AgentBuilder.Transformer {
     @Override
     public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(

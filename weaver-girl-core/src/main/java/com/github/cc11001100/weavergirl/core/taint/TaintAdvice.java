@@ -1086,6 +1086,35 @@ public final class TaintAdvice {
     }
   }
 
+  /** Arrays.copyOf(char[],int): exact slice copy from the source array's window. */
+  public static class ArraysCopyOfCharAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.Argument(0) char[] source,
+        @Advice.Argument(1) int length,
+        @Advice.Return char[] result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) return;
+      try {
+        if (result != null && source != null) {
+          TaintPropagation.propagateArrayCopy(result, source, 0, Math.min(source.length, length));
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
   public static class ProcessBuilderStartAdvice {
     /**
      * {@code @Advice.This Object}, not {@code ProcessBuilder}: advice is inlined into

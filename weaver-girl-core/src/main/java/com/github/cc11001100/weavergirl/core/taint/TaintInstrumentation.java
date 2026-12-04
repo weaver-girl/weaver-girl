@@ -48,6 +48,8 @@ public final class TaintInstrumentation {
         new AgentBuilder.Default()
             .ignore(ElementMatchers.nameStartsWith("net.bytebuddy."))
             .disableClassFormatChanges()
+            .with(new AgentBuilder.InjectionStrategy.UsingInstrumentation(
+                instrumentation, new java.io.File(System.getProperty("java.io.tmpdir"))))
             .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
             .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)
             .with(AgentBuilder.TypeStrategy.Default.REDEFINE);
@@ -60,6 +62,8 @@ public final class TaintInstrumentation {
             .transform(new TaintTransformers.StringBuilderTransformer())
             .type(named("java.lang.StringBuffer"))
             .transform(new TaintTransformers.StringBuilderTransformer())
+            .type(named("java.util.Arrays"))
+            .transform(new TaintTransformers.ArraysTransformer())
             .type(named("java.lang.ProcessBuilder"))
             .transform(new TaintTransformers.ProcessBuilderTransformer())
             .type(named("java.lang.Runtime"))
