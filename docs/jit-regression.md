@@ -407,3 +407,11 @@ ByteBuddy 每次调用都会给 `@Advice.AllArguments` **新建**一个数组（
 3. **handler 栈平衡**——catch 进来的 Throwable 若被 hook 消费，`athrow` 就无值可抛。必须 store → load → 调用 → 再 load → athrow。
 
 测试：`MethodWeaverTest`（6 项，含返回值等价、分支出口、void/引用返回、异常路径、未匹配返回原字节）+ `SelfTransformerTest`（5 项，含真实 JVM retransform、忽略规则、失败隔离、批处理过滤）。
+
+### 引擎的第二轮：plan 按方法名索引
+
+自研引擎每织入一个类要遍历全部 plan。实测 41 个 plan 织入一个 350 字节的类耗 **108µs**，而其中 40 个 plan 针对的是别的方法名——比较空转。
+
+改为在 `Weaver` 构造时按方法名建一次索引（并单列"任意方法名"的 plan）：**108 → 80µs**（-26%）。收益随 plan 数量线性放大，这与早期修掉的 `getInterceptorsForClass` 全表扫描是同一类问题。
+
+热态下织入一个类 80µs，而 JVM 一次 `retransformClasses` 的固定开销就在几十 µs 量级——所以这块已不再是批量加载的瓶颈。

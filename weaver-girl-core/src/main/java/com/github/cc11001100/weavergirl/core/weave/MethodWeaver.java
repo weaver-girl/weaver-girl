@@ -142,14 +142,37 @@ public final class MethodWeaver {
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
   }
 
-  /** Routes each method to a weaving visitor when a plan selects it. */
+  /**
+   * Routes each method to a weaving visitor when a plan selects it.
+   *
+   * <p>Plans are indexed by method name once, not scanned per method: a bulk install registers
+   * thousands of plans, most of which are for other classes, and comparing every method against
+   * every plan made the cost of weaving a class grow with the size of the whole registry.
+   */
   private static final class Weaver extends ClassVisitor {
-    private final List<Plan> plans;
+    private final java.util.Map<String, List<Plan>> byName;
+    private final List<Plan> wildcard;
     boolean wovenAnything;
 
     Weaver(ClassVisitor next, List<Plan> plans) {
       super(Opcodes.ASM9, next);
-      this.plans = plans;
+      java.util.Map<String, List<Plan>> indexed = new java.util.HashMap<>(plans.size() * 2);
+      List<Plan> anyName = new ArrayList<>(1);
+      for (Plan plan : plans) {
+        String name = plan.methodName;
+        if (name == null) {
+          anyName.add(plan);
+        } else {
+          List<Plan> bucket = indexed.get(name);
+          if (bucket == null) {
+            bucket = new ArrayList<>(1);
+            indexed.put(name, bucket);
+          }
+          bucket.add(plan);
+        }
+      }
+      this.byName = indexed;
+      this.wildcard = anyName;
     }
 
     @Override
@@ -161,15 +184,22 @@ public final class MethodWeaver {
         // of plans, not here: their shapes differ enough that one generic body rewrite is wrong.
         return next;
       }
+      List<Plan> candidates = byName.get(name);
+      if (candidates == null && wildcard.isEmpty()) {
+        return next;
+      }
       List<Plan> matching = new ArrayList<>(1);
-      for (Plan plan : plans) {
-        if (plan.methodName() != null && !plan.methodName().equals(name)) {
-          continue;
+      for (Plan plan : wildcard) {
+        if (plan.methodDescriptor == null || plan.methodDescriptor.equals(descriptor)) {
+          matching.add(plan);
         }
-        if (plan.methodDescriptor() != null && !plan.methodDescriptor().equals(descriptor)) {
-          continue;
+      }
+      if (candidates != null) {
+        for (Plan plan : candidates) {
+          if (plan.methodDescriptor == null || plan.methodDescriptor.equals(descriptor)) {
+            matching.add(plan);
+          }
         }
-        matching.add(plan);
       }
       if (matching.isEmpty()) {
         return next;
