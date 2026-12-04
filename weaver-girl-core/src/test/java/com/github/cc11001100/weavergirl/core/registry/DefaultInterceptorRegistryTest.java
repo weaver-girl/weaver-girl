@@ -9,6 +9,7 @@ import com.github.cc11001100.weavergirl.annotation.Before;
 import com.github.cc11001100.weavergirl.annotation.DeclarePrecedence;
 import com.github.cc11001100.weavergirl.annotation.WeaveClass;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
+import com.github.cc11001100.weavergirl.core.InterceptorHolder;
 import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
@@ -1020,6 +1021,42 @@ class DefaultInterceptorRegistryTest {
     }
     registry.registerAll(batch);
     assertEquals(1, calls.get(), "one notification for the whole batch");
+  }
+
+  @Test
+  void everyStructuralChangeBumpsTheSiteSerial() {
+    // A warm woven call site caches its dispatch view against InterceptorHolder#siteSerial and
+    // re-resolves only when the serial changes. If register, unregister, clear or a bulk load
+    // stopped bumping it, the new hook set would never reach an already-warm method — silently,
+    // because the stale view still looks valid.
+    long before = InterceptorHolder.siteSerial();
+    registry.register(
+        new InterceptorDefinition(
+            "one",
+            new Pointcut(ClassMatcher.byName("serial.One"), MethodMatcher.byName("go")),
+            new Interceptor() {},
+            0));
+    assertTrue(InterceptorHolder.siteSerial() > before, "register must invalidate warm call sites");
+
+    long afterRegister = InterceptorHolder.siteSerial();
+    registry.unregister("one");
+    assertTrue(InterceptorHolder.siteSerial() > afterRegister, "unregister must invalidate them");
+
+    long afterUnregister = InterceptorHolder.siteSerial();
+    registry.registerAll(
+        java.util.Arrays.asList(
+            new InterceptorDefinition(
+                "b",
+                new Pointcut(ClassMatcher.byName("serial.B"), MethodMatcher.byName("go")),
+                new Interceptor() {},
+                0)));
+    assertTrue(InterceptorHolder.siteSerial() > afterUnregister, "a bulk load must invalidate them");
+
+    long beforeSwap = InterceptorHolder.siteSerial();
+    InterceptorHolder.setRegistry(new DefaultInterceptorRegistry());
+    assertTrue(
+        InterceptorHolder.siteSerial() > beforeSwap,
+        "a registry swap must invalidate a view resolved against the previous registry");
   }
 
 }

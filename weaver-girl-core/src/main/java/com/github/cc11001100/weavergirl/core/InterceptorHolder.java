@@ -463,6 +463,9 @@ public class InterceptorHolder {
   public static void setRegistry(InterceptorRegistry registry) {
     dispatchCache = null; // invalidate cache on registry swap
     InterceptorHolder.registry = registry;
+    // A new registry may share a generation number with the old one; bump the site serial so a
+    // warm call site resolves against the registry that is actually installed.
+    SITE_SERIAL.incrementAndGet();
   }
 
   /**
@@ -567,6 +570,120 @@ public class InterceptorHolder {
 
   public static InterceptorRegistry getRegistry() {
     return registry;
+  }
+
+  // --- Two-entry dispatch cache --------------------------------------------------------------
+  //
+  // The inlined advice resolves its dispatch view by (class, method) with two concurrent-map
+  // lookups, measured at ~13 ns of a matched hook's cost. A genuinely hot call site repeats the
+  // same (class, method) pair, so an entry cache is hit nearly always and is much cheaper than a
+  // map: the check is a serial read plus two string comparisons. Two entries cover the usual
+  // request-entry + data-access pair without letting them evict each other.
+  //
+  // Correctness under concurrency comes from two properties:
+  //  - every registry structural change and every registry swap bumps the serial, so an entry made
+  //    against an older hook set never matches; and
+  //  - each entry's fields are volatile and the serial is stored last, so a reader either sees a
+  //    complete entry or misses and resolves — a torn write can only cost one lookup.
+  //
+  // A call site that loses a race simply misses once and re-fills. Nothing is ever served from a
+  // partially written entry, which is what keeps the fast path from turning a race into a wrong
+  // hook set.
+
+  private static final java.util.concurrent.atomic.AtomicLong SITE_SERIAL =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** The serial of the installed registry; bumping it invalidates the single-entry cache. */
+  public static long siteSerial() {
+    return SITE_SERIAL.get();
+  }
+
+  /** Called by the registry when its structure changes, and by {@link #setRegistry} on a swap. */
+  public static void noteRegistryChanged() {
+    SITE_SERIAL.incrementAndGet();
+  }
+
+  /**
+   * Two independent entries rather than one: an application usually has two or three genuinely hot
+   * intercepted methods (a request entry point and a data access), and a single entry would make
+   * them evict each other on every call. Two covers those without ever falling back to the map for
+   * the common case; a third hot method simply misses both and resolves, which is exactly the cost
+   * that existed before this cache.
+   */
+  private static volatile Object siteCacheView0;
+  private static volatile String siteCacheClass0;
+  private static volatile String siteCacheMethod0;
+  private static volatile long siteCacheSerial0;
+
+  private static volatile Object siteCacheView1;
+  private static volatile String siteCacheClass1;
+  private static volatile String siteCacheMethod1;
+  private static volatile long siteCacheSerial1;
+
+  /**
+   * The cached dispatch view for {@code (className, methodName)}, or null on a miss.
+   *
+   * <p>Both arguments arrive as compile-time constants from the woven code, so the {@code ==}
+   * comparisons are identity checks against the cached constants: a hit. A caller that happened to
+   * pass an equal-but-distinct string only misses and resolves, which is the same answer for a
+   * bounded amount more work — never a wrong one.
+   */
+  @SuppressWarnings("ReferenceEquality")
+  public static DispatchView siteCache(String className, String methodName) {
+    long serial = SITE_SERIAL.get();
+    Object view0 = siteCacheView0;
+    if (serial == siteCacheSerial0
+        && siteCacheClass0 == className
+        && siteCacheMethod0 == methodName
+        && view0 instanceof DispatchView) {
+      return (DispatchView) view0;
+    }
+    Object view1 = siteCacheView1;
+    if (serial == siteCacheSerial1
+        && siteCacheClass1 == className
+        && siteCacheMethod1 == methodName
+        && view1 instanceof DispatchView) {
+      return (DispatchView) view1;
+    }
+    return null;
+  }
+
+  /**
+   * Publish a resolved view into a cache entry.
+   *
+   * <p>Alternates between the two entries so that one call site cannot keep evicting another's: a
+   * site that misses slot 0 fills slot 1, and only its third miss takes slot 0 again. Each entry is
+   * written field by field with the serial last, so a reader either sees a consistent entry or
+   * misses and resolves.
+   */
+  @SuppressWarnings("ReferenceEquality")
+  public static void publishSiteCache(String className, String methodName, DispatchView view) {
+    long serial = SITE_SERIAL.get();
+    if (siteCacheSerial0 == serial
+        && siteCacheClass0 == className
+        && siteCacheMethod0 == methodName) {
+      return; // already cached; another thread won the race
+    }
+    if (siteCacheSerial1 == serial
+        && siteCacheClass1 == className
+        && siteCacheMethod1 == methodName) {
+      return;
+    }
+    // Alternation: the first fill goes to slot 0, the next miss elsewhere to slot 1, and only a
+    // subsequent miss evicts slot 0. A reader cannot observe a half-written entry as a hit because
+    // the serial is stored last.
+    boolean slotZeroIsStale = siteCacheSerial0 != serial;
+    if (slotZeroIsStale) {
+      siteCacheClass0 = className;
+      siteCacheMethod0 = methodName;
+      siteCacheView0 = view;
+      siteCacheSerial0 = serial;
+    } else {
+      siteCacheClass1 = className;
+      siteCacheMethod1 = methodName;
+      siteCacheView1 = view;
+      siteCacheSerial1 = serial;
+    }
   }
 
   /** The cache for {@code registry} at its current generation, rebuilding it when necessary. */

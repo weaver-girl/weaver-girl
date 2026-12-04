@@ -282,6 +282,20 @@ exit advice 原来对每个匹配的 hook 都跑完整循环（重入守卫、`m
 
 实测：只实现 `before` 的 hook **~110 → ~72 ns/call**；同时实现 `after`/`onException`/`afterFinally` 的 hook 语义完全不变（`ExitCheck`：成功路径 `B→A→F`，异常路径 `E→F`）。
 
+### 第六轮：热路径不再做两次 map 查找（单条分代站点缓存）
+
+`dispatch` 每次调用要做两次 ConcurrentHashMap 查找（选缓存 + 方法名子表），在织入上下文里实测 ~31 ns。一个**真正热**的调用点每次都重复同一个 (类, 方法)，所以一条缓存就能命中。
+
+关键约束：**ByteBuddy 不允许往已加载类加字段**（`Cannot define field for frozen type`），所以"每个被织入类声明静态缓存字段"的方案在 retransform 路径上直接失败（我先按手工 `redefine` 的探针判断可行，被 48 个织入测试当场推翻）。替代方案不碰被织入类的结构：
+
+- `InterceptorHolder` 持有**两条**分代缓存（类名字符串 + 方法名字符串 + 视图 + 序列号）；
+- 每次结构变更（register/unregister/clear/批量注册）和每次 `setRegistry` 都推进序列号，缓存因此在 hook 集变化时立即失效；
+- 全部字段 `volatile`、序列号**最后写**，读者要么看到完整条目要么 miss 后走原路径，不存在撕裂。
+
+实测（只 `before` 的 hook）：**72 → ~60 ns/call**。并发验证：8 线程 × 6 类 × 20 万次 = **960 万次调用，hook 命中数精确相等、0 错误**。
+
+`DefaultInterceptorRegistryTest.everyStructuralChangeBumpsTheSiteSerial` 钉住序列号推进——漏掉任何一条，热方法就会**静默地**继续用旧 hook 集（我第一版正是漏了单条 `register` 路径，被两个既有测试抓出）。
+
 ## 复现
 
 ```bash

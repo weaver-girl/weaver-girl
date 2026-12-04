@@ -1,6 +1,7 @@
 package com.github.cc11001100.weavergirl.core.registry;
 
 import com.github.cc11001100.weavergirl.api.ValidationUtils;
+import com.github.cc11001100.weavergirl.core.InterceptorHolder;
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.matcher.ClassMatcher;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
@@ -440,6 +441,9 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       // of thousands of pointcuts quadratic.
       precedenceDirty = true;
       long registeredAt = generation.incrementAndGet();
+      // The hot path caches its dispatch view against the site serial; a new hook must invalidate
+      // it or a warm method would never see the registration.
+      InterceptorHolder.noteRegistryChanged();
       // Record what this registration added, so the dispatch cache can absorb it incrementally.
       if (changeLedger.size() >= CHANGE_LEDGER_LIMIT) {
         changeLedger.clear();
@@ -832,6 +836,7 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       precedenceDirty = true;
       long firstGeneration = generation.get() + 1;
       generation.addAndGet(batch.size());
+      InterceptorHolder.noteRegistryChanged();
       if (changeLedger.size() + batch.size() >= CHANGE_LEDGER_LIMIT) {
         changeLedger.clear();
       }
@@ -866,5 +871,8 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
 
   private void bumpGeneration() {
     generation.incrementAndGet();
+    // The hot path caches its dispatch view against this serial; a structural change must
+    // invalidate it or a warm method would keep dispatching to a hook set that no longer exists.
+    InterceptorHolder.noteRegistryChanged();
   }
 }

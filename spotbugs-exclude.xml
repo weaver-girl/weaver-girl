@@ -30,4 +30,20 @@
         <Class name="~.*ThreadContext.*"/>
         <Bug pattern="ST_WRITE_TO_STATIC_FROM_INSTANCE_METHOD"/>
     </Match>
+
+    <!-- The woven advice's dispatch cache compares a class name and a method name by identity
+         against the constants it cached. Both arguments come from compile-time constants in the
+         woven bytecode, so identity is the intended check; an equal-but-distinct string simply
+         misses and resolves through the normal path, which yields the same view at a bounded cost,
+         never a wrong one, so the warning does not describe a defect here. -->
+    <Match>
+        <Class name="com.github.cc11001100.weavergirl.core.InterceptorHolder"/>
+        <Method name="siteCache"/>
+        <Bug pattern="ES_COMPARING_PARAMETER_STRING_WITH_EQ"/>
+    </Match>
+    <Match>
+        <Class name="com.github.cc11001100.weavergirl.core.InterceptorHolder"/>
+        <Method name="publishSiteCache"/>
+        <Bug pattern="ES_COMPARING_PARAMETER_STRING_WITH_EQ"/>
+    </Match>
 </FindBugsFilter>

@@ -171,8 +171,17 @@ public class InterceptAdvice {
       // every call (~60 ns), and it is only needed for the rare path that inspects the signature.
       String methodName = weaverGirlMethodName;
       String className = targetClass.getName();
+      // A call site that is actually hot repeats the same (class, method) on every invocation, so
+      // a one-entry cache hits nearly always and costs a serial read plus two string comparisons —
+      // no map. A miss (first call, a different call, or any registry change) resolves normally;
+      // the entry is also safe to fill from entry because nothing but the view and the serial it
+      // was resolved at is written.
       InterceptorHolder.DispatchView dispatch =
-          InterceptorHolder.dispatch(className, methodName);
+          InterceptorHolder.siteCache(className, methodName);
+      if (dispatch == null) {
+        dispatch = InterceptorHolder.dispatch(className, methodName);
+        InterceptorHolder.publishSiteCache(className, methodName, dispatch);
+      }
       InterceptorDefinition[] defs = dispatch.definitions;
       if (defs.length == 0 || !dispatch.hasStandardDefs) {
         // Nothing can apply to this method in the current registry generation (or every match is
