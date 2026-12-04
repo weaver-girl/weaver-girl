@@ -107,7 +107,11 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * the selected set without the class's method list.
    */
   private List<MethodWeaver.Plan> computePlans(String dottedName, Class<?> loaded) {
-    List<InterceptorDefinition> definitions = registry.getInterceptorsForClass(dottedName);
+    List<InterceptorDefinition> definitions =
+        registry instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry
+            ? ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
+                .matchForClass(dottedName, loaded)
+            : registry.getInterceptorsForClass(dottedName);
     if (definitions == null || definitions.isEmpty()) {
       return null;
     }
@@ -119,7 +123,8 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       // while the class is being defined. A matcher that needs the loaded type (interface,
       // superclass, annotation) only selects a class that is already loaded, and a loaded class
       // reaches the engine through retransform, where the reflection below can run safely.
-      if (!classMatcher.matches(dottedName) && !matchesByReflection(classMatcher, dottedName)) {
+      if (!classMatcher.matches(dottedName)
+          && !(loaded != null ? classMatcher.matches(loaded) : matchesByReflection(classMatcher, dottedName))) {
         continue;
       }
       MethodMatcher methodMatcher = definition.getPointcut().getMethodMatcher();
@@ -133,12 +138,23 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         continue;
       }
       // A matcher that can select several methods (a name pattern, a return type, parameter types)
-      // is decided against the class's real method list. That list is only available for a loaded
-      // class, so this resolves on the retransform path and yields nothing on the definition path —
-      // where the class is still being defined and must not be touched.
+      // is decided against the class's real method list. On the definition path there is no list
+      // yet, so a field accessor matcher emits a wildcard plan instead: the hook derives the field
+      // from the accessor's name, and a method that is not an accessor simply resolves no field and
+      // does nothing. That keeps byFieldGet/byFieldSet working for classes woven as they load,
+      // which is exactly when a plugin's targets are usually first seen.
       if (loaded != null) {
         appendMatchingMethods(plans, loaded, methodMatcher, mode);
+      } else if (mode == MethodWeaver.Mode.FIELD_ACCESSOR) {
+        // A field accessor is decided from the accessor's name at runtime; weaving the whole class
+        // and letting the hook resolve (or not resolve) a field is how a byFieldGet matcher reaches
+        // a class that is still being defined.
+        plans.add(
+            new MethodWeaver.Plan(null, null, HOOK_OWNER, mode, hookNamesFor(mode, false)));
       }
+      // A signature matcher is intentionally NOT planned at definition time: its pattern carries
+      // parameter types, and a wildcard plan for it would weave every overload of that method name
+      // and intercept the ones the signature excludes. It is decided on the retransform path.
     }
     return plans.isEmpty() ? null : plans;
   }
@@ -155,7 +171,16 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     if (isExcluded(dottedName) || loaded.isInterface()) {
       return null;
     }
-    return computePlans(dottedName, loaded);
+    // Cache by generation too: a retransform of an unchanged class repeats every round, and the
+    // planner's per-class work would otherwise grow with the number of reloads.
+    long generation = generation();
+    CachedPlans cached = planCache.get(dottedName);
+    if (cached != null && cached.generation == generation && cached.forLoadedType) {
+      return cached.plans;
+    }
+    List<MethodWeaver.Plan> plans = computePlans(dottedName, loaded);
+    planCache.put(dottedName, new CachedPlans(generation, plans, true));
+    return plans;
   }
 
   /** Emits one plan per declared method the matcher selects. */
@@ -231,8 +256,20 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * loaded; when it cannot be loaded the definition is skipped rather than guessed at.
    */
   private boolean matchesByReflection(ClassMatcher classMatcher, String dottedName) {
+    // Only for classes that are already loaded: a class the VM is defining must not be resolved
+    // by name (doing so can fail or start an initialisation that must not happen yet). The retransform
+    // path passes the real Class and never reaches here.
     try {
-      Class<?> loaded = Class.forName(dottedName, false, ClassLoader.getSystemClassLoader());
+      ClassLoader loader = Thread.currentThread().getContextClassLoader();
+      if (loader == null) {
+        loader = SelfWeavePlanner.class.getClassLoader();
+      }
+      Class<?> loaded;
+      try {
+        loaded = Class.forName(dottedName, false, loader);
+      } catch (ClassNotFoundException notThere) {
+        loaded = Class.forName(dottedName, false, ClassLoader.getSystemClassLoader());
+      }
       return classMatcher.matches(loaded);
     } catch (Throwable unloadable) {
       return false;
@@ -253,6 +290,8 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       case CONSTRUCTOR:
         return "<init>";
       default:
+        // SIGNATURE is deliberately excluded: its pattern carries parameter types, so a name alone
+        // would select every overload of that method. It is decided against the loaded class.
         return null;
     }
   }
@@ -341,10 +380,17 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
   private static final class CachedPlans {
     final long generation;
     final List<MethodWeaver.Plan> plans;
+    /** Whether the plans were computed against a loaded class (and are therefore narrower). */
+    final boolean forLoadedType;
 
     CachedPlans(long generation, List<MethodWeaver.Plan> plans) {
+      this(generation, plans, false);
+    }
+
+    CachedPlans(long generation, List<MethodWeaver.Plan> plans, boolean forLoadedType) {
       this.generation = generation;
       this.plans = plans;
+      this.forLoadedType = forLoadedType;
     }
   }
 

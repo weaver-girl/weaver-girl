@@ -806,7 +806,11 @@ public class WeaverTransformer {
           || !instrumentation.isModifiableClass(clazz)) {
         continue;
       }
-      java.util.List<InterceptorDefinition> matching = registry.getInterceptorsForClass(className);
+      java.util.List<InterceptorDefinition> matching =
+          registry instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry
+              ? ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
+                  .matchForClass(className, clazz)
+              : registry.getInterceptorsForClass(className);
       if (matching.isEmpty()) {
         continue;
       }
@@ -955,7 +959,21 @@ public class WeaverTransformer {
    *     or had woven nothing
    */
   public int unweave() {
-    if (instrumentation == null || resettable == null) {
+    if (instrumentation == null) {
+      return 0;
+    }
+    com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    if (engine != null) {
+      engine.uninstall();
+      selfTransformer = null;
+      registry.clear();
+      if (introductionRegistry != null) {
+        introductionRegistry.clear();
+      }
+      com.github.cc11001100.weavergirl.core.InterceptorHolder.invalidateSnapshot();
+      return 0;
+    }
+    if (resettable == null) {
       return 0;
     }
     registry.clear();
@@ -1026,7 +1044,12 @@ public class WeaverTransformer {
         if (clazz.isArray() || clazz.isPrimitive() || clazz.isInterface()) {
           continue;
         }
-        if (registry.getInterceptorsForClass(className).isEmpty()) {
+        java.util.List<InterceptorDefinition> matching =
+            registry instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry
+                ? ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
+                    .matchForClass(className, clazz)
+                : registry.getInterceptorsForClass(className);
+        if (matching.isEmpty()) {
           continue;
         }
         if (instrumentation.isModifiableClass(clazz)) {

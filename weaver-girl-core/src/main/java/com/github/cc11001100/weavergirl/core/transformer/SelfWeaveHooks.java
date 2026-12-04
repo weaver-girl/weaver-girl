@@ -102,12 +102,18 @@ public final class SelfWeaveHooks {
    * @param thrown the exception leaving the method
    */
   public static void methodThrowable(
-      Object carried, Throwable thrown, String methodName, String descriptor) {
+      Object carried, Throwable thrown, String className, String methodName, String descriptor) {
     try {
       if (carried == InterceptAdvice.NOTHING || thrown == null) {
         return;
       }
-      InterceptAdvice.releaseEntered(carried);
+      // The exceptional exit must run the same after/onException/finally callbacks a normal return
+      // does: an interceptor that acquired something on entry releases it there, and one that
+      // observes failures (retry, suppress, @Synchronized's lock) only sees them here.
+      Class<?> targetClass = loadClass(className);
+      Object[] replaced = {thrown, null};
+      InterceptAdvice.exitOutOfLine(
+          carried, targetClass, null, null, replaced, methodName, descriptor);
     } catch (Throwable ignored) {
       // A release failure must not affect the thrown exception.
     }
@@ -137,8 +143,26 @@ public final class SelfWeaveHooks {
    *
    * @param carried what {@link #constructorEnter} returned
    */
-  public static void constructorExit(Object carried) {
-    methodExit(carried, null, null, null, "<init>", null);
+  public static void constructorExit(Object carried, String className) {
+    Class<?> targetClass = loadClass(className);
+    if (Boolean.getBoolean("weavergirl.weave.debugPlan")) {
+      System.err.println("CTOR-EXIT carried=" + (carried == null ? "null" : carried.getClass().getSimpleName())
+          + " class=" + className + " resolved=" + (targetClass != null));
+    }
+    try {
+      if (!(carried instanceof com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation)) {
+        return;
+      }
+      com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation context =
+          (com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation) carried;
+      // Run the after callbacks the same way the method exit does, against the invocation entry
+      // built. A constructor has no return value to replace, so only the invocation matters.
+      Object[] replaced = {null, null};
+      InterceptAdvice.exitOutOfLine(
+          carried, targetClass, null, null, replaced, "<init>", null);
+    } catch (Throwable ignored) {
+      // A constructor's completion must never be affected by a hook.
+    }
   }
 
   // --- Class initializer: NO_THROWABLE ----------------------------------------------------------
@@ -273,7 +297,8 @@ public final class SelfWeaveHooks {
    * @return the state exit needs, or null
    */
   public static Object fieldEnter(
-      Class<?> targetClass, String methodName, Object target, Object[] arguments) {
+      String className, String methodName, String descriptor, Object[] arguments, Object target) {
+    Class<?> targetClass = loadClass(className);
     try {
       Field field = FieldAdvice.resolveFieldForAccessor(targetClass, methodName);
       if (field == null) {
@@ -305,7 +330,8 @@ public final class SelfWeaveHooks {
    * @return the value the accessor must return
    */
   public static Object fieldExit(
-      Object carried, Class<?> targetClass, String methodName, Object returned) {
+      Object carried, Object returned, String className, String methodName) {
+    Class<?> targetClass = loadClass(className);
     try {
       if (!(carried instanceof FieldInvocation)) {
         return returned;

@@ -169,6 +169,9 @@ public class InterceptAdvice {
     if (InterceptorHolder.isInCallback()) {
       return NOTHING;
     }
+    // siteCache is a one-entry fast path for a call site that repeats the same (class, method).
+    // On a miss it resolves through the normal path below, which applies the registry-generation
+    // and serial checks; the cache never decides freshness on its own.
     InterceptorHolder.DispatchView dispatch =
         InterceptorHolder.siteCache(targetClass.getName(), weaverGirlMethodName);
     if (dispatch == null) {
@@ -313,7 +316,9 @@ public class InterceptAdvice {
         if (def.getAdviceMode() == InterceptorDefinition.AdviceMode.ARGUMENT_REWRITE) {
           continue; // before-only mode, dispatched by AsyncArgumentAdvice on entry
         }
-        if (def.getPointcut().matchRuntime(className, methodName, null, arguments, null, null, target)) {
+        if (def.getPointcut()
+            .matchRuntime(
+                className, methodName, null, arguments, null, null, target)) {
           if (!InterceptorHolder.shouldInvoke(def.getName())) {
             continue; // circuit breaker is open
           }
@@ -721,6 +726,37 @@ public class InterceptAdvice {
     replaced[0] = throwable;
     replaced[1] = returnValue;
   }
+
+  /**
+   * The parameter types of a method descriptor, cached per (class, descriptor).
+   *
+   * <p>Only a signature matcher needs them, and parsing a descriptor allocates: the cache keeps
+   * that off the hot path for every other pointcut shape.
+   */
+  private static Class<?>[] parameterTypesOfDescribedMethod(
+      Class<?> targetClass, String descriptor) {
+    if (targetClass == null || descriptor == null) {
+      return null;
+    }
+    String key = targetClass.getName() + '|' + descriptor;
+    Class<?>[] cached = PARAMETER_TYPES.get(key);
+    if (cached != null) {
+      return cached;
+    }
+    try {
+      Class<?>[] parsed =
+          com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
+              .parameterTypesOf(targetClass, descriptor);
+      PARAMETER_TYPES.put(key, parsed);
+      return parsed;
+    } catch (Throwable unavailable) {
+      return null;
+    }
+  }
+
+  /** Parsed parameter types by {@code class|descriptor}, so a signature matcher costs one lookup. */
+  private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>[]> PARAMETER_TYPES =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   /**
    * Drops any per-call state an enter value still holds so a recycled invocation cannot retain

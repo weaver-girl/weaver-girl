@@ -49,7 +49,8 @@ class MethodWeaverTest {
       return new Object[] {thrown, returned};
     }
 
-    public static void methodThrowable(Object carried, Throwable thrown, String c, String d) {
+    public static void methodThrowable(
+        Object carried, Throwable thrown, String c, String m, String d) {
       throwables++;
     }
 
@@ -60,6 +61,21 @@ class MethodWeaverTest {
     }
 
     public static void methodExitOnly(Object carried) {
+      exits++;
+    }
+
+    /** The constructor variant: exit also receives the declaring class name. */
+    public static void constructorExitOnly(Object carried, String className) {
+      exits++;
+    }
+
+    /** The class-initializer pair: enter(className), exit(className). */
+    public static Object staticInitEnterOnly(String className) {
+      enters++;
+      return null;
+    }
+
+    public static void staticInitExitOnly(Object carried) {
       exits++;
     }
 
@@ -291,7 +307,7 @@ class MethodWeaverTest {
         new MethodWeaver.Plan(
             "<init>", null, Hooks.class.getName().replace('.', '/'),
             MethodWeaver.Mode.NO_THROWABLE,
-            new MethodWeaver.HookNames("methodEnter", "methodExitOnly", "unusedThrowable"));
+            new MethodWeaver.HookNames("methodEnter", "constructorExitOnly", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("appfixture.Constructed", renamed(woven, "appfixture/Constructed"));
 
@@ -310,7 +326,7 @@ class MethodWeaverTest {
         new MethodWeaver.Plan(
             "<clinit>", null, Hooks.class.getName().replace('.', '/'),
             MethodWeaver.Mode.NO_THROWABLE,
-            new MethodWeaver.HookNames("methodEnterOnly", "methodExitOnly", "unusedThrowable"));
+            new MethodWeaver.HookNames("staticInitEnterOnly", "staticInitExitOnly", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType =
         load("appfixture.WithStaticInit", renamed(woven, "appfixture/WithStaticInit"));
@@ -527,13 +543,16 @@ class MethodWeaverTest {
 
   /** Accessor hooks: the write is replaced on entry, the read on exit. */
   public static final class FieldHooks {
-    public static void fieldEnter(String c, String m, String d, Object[] arguments) {
+    public static Object fieldEnter(
+        String c, String m, String d, Object[] arguments, Object target) {
       if (arguments.length > 0 && arguments[0] instanceof Integer) {
         arguments[0] = (Integer) arguments[0] + 10;
       }
+      return null;
     }
 
-    public static Object fieldExit(Object returned) {
+    public static Object fieldExit(
+        Object carried, Object returned, String className, String methodName) {
       return returned instanceof Integer ? (Integer) returned + 100 : returned;
     }
   }

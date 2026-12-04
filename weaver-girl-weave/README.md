@@ -196,3 +196,16 @@ planner 拿不到方法列表，该切点会被静默漏织。默认走旧路径
 
 修复后：`weaver-girl-weave` 22 项测试全绿；core 在默认路径下 1521 项全绿；引擎路径的剩余差距
 集中在 class matcher 的反射形态与签名匹配（见上表「默认关闭」一段）。
+
+### 引擎路径的第二轮（76 → 29 项失败）
+
+| 修复 | 影响 |
+|---|---|
+| 用 `matchForClass(className, clazz)` 而不是只用名字 | byInterface/bySuperClass/byAnnotation 的切点能找到目标类（Field class matcher 5 项转绿） |
+| 构造器在 `super()` 之后才发 enter（`visitMethodInsn` 收尾） | 构造器不再 `VerifyError`，`before()`/`after()` 都能跑（ConstructorHook 5 项转绿） |
+| `constructorExit` 接收类名 | `after()` 能看到构造完成的实例 |
+| 异常出口跑完整 exit 回调（`methodThrowable` → `exitOutOfLine`） | `onException` 真正触发（AgentIntegration 8 项转绿） |
+| SIGNATURE 不按方法名建 plan | 重载方法不再互相误织（SignatureMatching 4 项转绿） |
+
+仍在默认关闭状态。剩余 29 项集中在：**`skipMethod()`（`@CacheResult`/`@DenyAll` 需要跳过方法体）** 尚未实现——
+引擎当前只有 enter/exit，没有 ByteBuddy `skipOn` 的等价物。这是最后一块较大的能力。
