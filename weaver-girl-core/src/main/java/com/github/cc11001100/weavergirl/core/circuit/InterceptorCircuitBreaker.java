@@ -127,23 +127,36 @@ public class InterceptorCircuitBreaker {
 
   /** Check if the interceptor with the given name should be invoked. */
   public boolean shouldInvoke(String interceptorName) {
+    // No interceptor has ever recorded an outcome on this breaker: nothing can be open, so skip
+    // the map lookup entirely. This is the state of every breaker until a hook first completes, and
+    // on a fresh JVM/restart it is the state of the whole hot path. The check is one volatile read.
+    if (states.isEmpty()) {
+      return true;
+    }
     State state = states.get(interceptorName);
     if (state == null) {
       return true; // no state = never failed = allow
     }
-    synchronized (state) {
-      if (state.open) {
-        // Check if cooldown has expired
-        if (System.currentTimeMillis() - state.openedAt > cooldownMillis) {
-          // Half-open: give it another chance
-          state.open = false;
-          state.failures.set(0);
-          log.info("Circuit breaker for '{}' reset after cooldown", interceptorName);
-          return true;
-        }
-        return false; // still in cooldown
-      }
+    // The healthy path must not take a monitor: this runs on every hook invocation, and
+    // synchronized(state) was the single largest frame in a profile of a matched call. `open` is
+    // volatile, so the common "closed" answer is one volatile read. Only a tripped breaker enters
+    // the lock, where the cooldown is checked and possibly reset — a rare transition.
+    if (!state.open) {
       return true;
+    }
+    synchronized (state) {
+      if (!state.open) {
+        // Another thread already reset it while we were waiting.
+        return true;
+      }
+      if (System.currentTimeMillis() - state.openedAt > cooldownMillis) {
+        // Half-open: give it another chance
+        state.open = false;
+        state.failures.set(0);
+        log.info("Circuit breaker for '{}' reset after cooldown", interceptorName);
+        return true;
+      }
+      return false; // still in cooldown
     }
   }
 

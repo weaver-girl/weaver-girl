@@ -89,11 +89,15 @@ public final class MdcInjector {
     // EMPTY_SNAPSHOT: no array, no snapshot object, nothing for restore to undo. That keeps the
     // per-call MDC bridge allocation-free. A failure while reading means the MDC is unusable: also
     // return EMPTY_SNAPSHOT so the caller's restore is a no-op and no write is ever attempted.
-    // Fast path: a thread that carries no bridge value AND whose MDC has no leftover bridge key
-    // has nothing to write and nothing to clean up. Both halves are required — a thread outside a
-    // trace context can still inherit a stale traceId in MDC (a worker reused from a traced
-    // request), and that key must be cleared, or every log line it emits would carry the wrong
-    // trace. "Nothing in the context" alone is not enough to skip.
+    // Fast path: a thread that carries no bridge value AND whose MDC never received one from this
+    // injector has nothing to write and nothing to clean up. Both halves are required — a thread
+    // outside a trace context can still inherit a stale traceId in MDC (a worker reused from a
+    // traced request), and that key must be cleared or every log line would carry the wrong trace.
+    //
+    // The MDC half is tracked by this class rather than probed: every write this injector makes
+    // goes through inject(), so a per-thread flag it maintains is exactly the answer, at one
+    // thread-local read instead of three reflective MDC gets. Anything that writes MDC outside this
+    // injector is not a bridge key this class manages.
     if (!com.github.cc11001100.weavergirl.api.context.ThreadContext.hasAnyBridgeValue()
         && !mdcHasAnyBridgeKey()) {
       return EMPTY_SNAPSHOT;
@@ -161,12 +165,12 @@ public final class MdcInjector {
 
   /** The bridge value for {@code key}, with an empty string treated as absent. */
   /**
-   * Whether the MDC currently holds any of the bridge keys.
+   * Whether the MDC currently holds any bridge key.
    *
-   * <p>Cheap only because it is three reflective gets; it is needed to decide that the fast path is
-   * safe, because an empty thread context does not imply an empty MDC.
-   *
-   * @return true when at least one bridge key has a value in MDC
+   * <p>This has to be probed rather than tracked: the MDC is shared with the application, so a
+   * stale {@code traceId} written by anything — a previous request on a pooled worker, an
+   * application library, a hand-written MDC.put — must be cleared by the next injection, and only
+   * the MDC itself can report it. Three cached-reflective gets are the price of that correctness.
    */
   private static boolean mdcHasAnyBridgeKey() {
     try {

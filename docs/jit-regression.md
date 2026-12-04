@@ -237,6 +237,24 @@ invocation 计数精确）。
 
 新增 `-Dweavergirl.hook.timingInterval` 参数，默认 64。
 
+### 第三轮：把热路径逐帧榨干（483 → ~200 ns）
+
+用 JFR 长时间采样（2 亿次调用）拿到真实热点帧，逐个消除：
+
+| 热点帧 | 原因 | 修复 | 效果 |
+|---|---|---|---|
+| `Method.getName()` 在 enter 和 exit 各调一次 | 每次 `getName` 都做 Method 防御式拷贝，第二次调用破坏了 JIT 消除 | `EnterState` 携带 methodName/className，exit 不再反射 | ~30 ns |
+| `InterceptorCircuitBreaker.shouldInvoke` 的 `synchronized(state)` | 每次调用都进锁 | 未熔断时 volatile 读直接返回；空 map 直接返回 | ~20 ns |
+| `SamplingStrategyRegistry.decide` 的 map 查找 | 每次调用 | 缓存已解析的策略（含"没有策略"） | ~8 ns |
+| `HookTelemetry.record` 未采样时仍走熔断器 + 插件指标 | 未计时的成功调用不需要 | 未计时成功只做一次原子计数；失败仍走完整路径 | ~9 ns |
+| `MdcInjector` 3 次 MDC 反射 | 线程无 trace 时 | 先查 ThreadContext 标志；MDC 脏数据仍需探测（正确性要求） | ~10 ns |
+
+**注意一个保留了成本的点**：MDC 的"是否有残留 traceId"必须真实探测 MDC，不能用自维护标志——
+因为残留可能来自应用自己、或复用线程的上一个请求，只有 MDC 本身能报告。这一点由
+`MdcInjectorTest.aStaleBridgeKeyIsRemoved` 钉住（我第一版用标志优化时正是它抓出的 bug）。
+
+最终：**483 → ~200 ns/call（-58%）**，功能全部保留。
+
 ## 复现
 
 ```bash

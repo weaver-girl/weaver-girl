@@ -44,6 +44,7 @@ public final class SamplingStrategyRegistry {
   public static void register(SamplingStrategy strategy) {
     if (strategy != null && strategy.name() != null) {
       strategies.put(strategy.name(), strategy);
+      invalidateResolution();
     }
   }
 
@@ -75,6 +76,7 @@ public final class SamplingStrategyRegistry {
     sampled.set(0);
     dropped.set(0);
     failures.set(0);
+    invalidateResolution();
   }
 
   /**
@@ -105,6 +107,7 @@ public final class SamplingStrategyRegistry {
   public static boolean setActive(String name) {
     if (name != null && strategies.containsKey(name)) {
       activeStrategy = name;
+      invalidateResolution();
       return true;
     }
     return false;
@@ -129,9 +132,37 @@ public final class SamplingStrategyRegistry {
    *
    * @return true when the invocation should be intercepted
    */
-  public static boolean decide() {
+  /**
+   * The strategy resolve() last found for {@code activeStrategy}, or null when there is none.
+   *
+   * <p>The active strategy's resolution is stable between register/select calls, so caching it
+   * removes a concurrent-map lookup from every sampled call. The unresolved default is cached too
+   * ({@link NO_STRATEGY}), so "no custom strategy" is also a single field read.
+   */
+  private static final SamplingStrategy NO_STRATEGY =
+      new SamplingStrategy() {
+        @Override
+        public String name() {
+          return "__none__";
+        }
+
+        @Override
+        public boolean shouldSample() {
+          return true;
+        }
+      };
+
+  private static volatile SamplingStrategy resolvedStrategy = NO_STRATEGY;
+
+  /** Re-resolve the active strategy after a registration or activation change. */
+  private static void invalidateResolution() {
     SamplingStrategy strategy = strategies.get(activeStrategy);
-    if (strategy == null) {
+    resolvedStrategy = strategy == null ? NO_STRATEGY : strategy;
+  }
+
+  public static boolean decide() {
+    SamplingStrategy strategy = resolvedStrategy;
+    if (strategy == NO_STRATEGY) {
       return true;
     }
     try {

@@ -702,6 +702,17 @@ public class InterceptorHolder {
     return CALLBACK_DEPTH.get()[0] > 0;
   }
 
+  /**
+   * The depth counter for the current thread, for a caller that will increment and decrement it
+   * repeatedly within one call. Fetching it once and holding it avoids a second thread-local
+   * lookup per callback.
+   *
+   * @return the mutable depth slot for this thread
+   */
+  public static int[] callbackDepthSlot() {
+    return CALLBACK_DEPTH.get();
+  }
+
   /** Mark that this thread is entering an interceptor callback (call {@link #exitCallback} after). */
   public static void enterCallback() {
     CALLBACK_DEPTH.get()[0]++;

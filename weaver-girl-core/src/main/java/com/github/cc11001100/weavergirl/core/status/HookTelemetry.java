@@ -122,12 +122,15 @@ public final class HookTelemetry {
    */
   public static void record(String name, boolean success, long startNanos) {
     if (startNanos == 0L) {
-      // Not timed (telemetry off, or this call fell outside the sampling window). The invocation
-      // itself is still counted — only the duration is unknown, so it is passed as -1 and the
-      // metrics leave the duration-derived fields (total, max, buckets, slow) untouched.
-      InterceptorHolder.recordOutcome(name, success, -1L);
-      if (isEnabled()) {
-        AgentStatus.getInstance().recordInterceptorInvocation(name, success, -1L);
+      // Not timed (telemetry off, or this call fell outside the sampling window). A success in
+      // this case is a single counter increment: an untimed success cannot trip the breaker (the
+      // breaker only acts on failures and on explicit slow-call detection, neither of which a
+      // success provides) and the plugin mirror only needs durations and error rates, which the
+      // sampled path already supplies. Only a failure takes the full path, so a hook that throws
+      // still counts and still trips its breaker.
+      AgentStatus.getInstance().recordInterceptorInvocation(name, success, -1L);
+      if (!success) {
+        InterceptorHolder.recordOutcome(name, false, -1L);
       }
       return;
     }
