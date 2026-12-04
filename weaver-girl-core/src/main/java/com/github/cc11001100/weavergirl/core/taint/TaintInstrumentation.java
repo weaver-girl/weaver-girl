@@ -86,19 +86,23 @@ public final class TaintInstrumentation {
       for (Class<?> c : instrumentation.getAllLoadedClasses()) {
         String n = c.getName();
         if ((n.equals("java.util.Base64$Decoder") || n.equals("java.util.Base64$Encoder")
-                || n.equals("java.util.Arrays"))
+                || n.equals("java.util.Arrays")
+                || n.equals("java.lang.StringBuilder") || n.equals("java.lang.StringBuffer"))
             && instrumentation.isModifiableClass(c)) {
           instrumentation.retransformClasses(c);
         }
       }
       java.util.Arrays.copyOf(new char[0], 0); // force-load Arrays
+      new java.lang.StringBuilder("x");        // force-load StringBuilder
+      new java.lang.StringBuffer("x");         // force-load StringBuffer
       // Base64 may not be loaded yet; force-load then retransform so the hooks apply either way.
       java.util.Base64.getEncoder();
       java.util.Base64.getDecoder();
       for (Class<?> c : instrumentation.getAllLoadedClasses()) {
         String n = c.getName();
         if ((n.equals("java.util.Base64$Decoder") || n.equals("java.util.Base64$Encoder")
-                || n.equals("java.util.Arrays"))
+                || n.equals("java.util.Arrays")
+                || n.equals("java.lang.StringBuilder") || n.equals("java.lang.StringBuffer"))
             && instrumentation.isModifiableClass(c)) {
           instrumentation.retransformClasses(c);
         }

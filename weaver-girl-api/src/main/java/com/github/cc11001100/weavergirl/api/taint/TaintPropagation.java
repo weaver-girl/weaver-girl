@@ -14,6 +14,20 @@ public final class TaintPropagation {
   private TaintPropagation() {}
 
   /** Shift each part's ranges by the running length. Clean parts advance the offset only. */
+  /**
+   * Exact slice copy from {@code source} onto a {@code CharSequence} target (a StringBuilder or
+   * StringBuffer built from a value): the target keeps the source's own slices, so a clean prefix
+   * stays clean. Used by container constructors.
+   */
+  public static void propagateSliceCopy(CharSequence result, CharSequence source) {
+    if (result == null || source == null) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyShifted(out, source, 0, 0, Math.min(source.length(), result.length()));
+    TaintBridge.setRanges(result, out);
+  }
+
   public static void propagateConcat(String result, CharSequence... parts) {
     if (result == null || parts == null) {
       return;

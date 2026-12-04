@@ -29,6 +29,9 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
   private static final String PROPAGATE = "(Ljava/lang/Object;Ljava/lang/Object;)V";
   /** {@code (Object dest, Object source, int from, int to)V}. */
   private static final String PROPAGATE_ARRAY = "(Ljava/lang/Object;Ljava/lang/Object;II)V";
+  /** {@code (CharSequence result, CharSequence source)V}. */
+  private static final String SLICE_COPY =
+      "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)V";
 
   private TaintFoldTransformer() {
   }
@@ -217,4 +220,51 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
       super.visitMaxs(maxStack + 3, Math.max(maxLocals, TMP + 1));
     }
   }
+
+  /** {@code StringBuilder(String)} / {@code (CharSequence)} ctor: exact slice copy from the arg. */
+  private static byte[] rewriteBuilder(byte[] classfileBuffer) {
+    ClassReader reader = new ClassReader(classfileBuffer);
+    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+    BuilderVisitor visitor = new BuilderVisitor(writer);
+    reader.accept(visitor, 0);
+    return visitor.changed ? writer.toByteArray() : null;
+  }
+
+  private static final class BuilderVisitor extends ClassVisitor {
+    boolean changed;
+
+    BuilderVisitor(ClassVisitor d) {
+      super(Opcodes.ASM9, d);
+    }
+
+    @Override
+    public MethodVisitor visitMethod(
+        int acc, String name, String desc, String sig, String[] exc) {
+      MethodVisitor d = super.visitMethod(acc, name, desc, sig, exc);
+      if ("<init>".equals(name)
+          && ("(Ljava/lang/String;)V".equals(desc) || "(Ljava/lang/CharSequence;)V".equals(desc))) {
+        changed = true;
+        return new MethodVisitor(Opcodes.ASM9, d) {
+          @Override
+          public void visitInsn(int op) {
+            if (op == Opcodes.RETURN) {
+              super.visitVarInsn(Opcodes.ALOAD, 0); // this
+              super.visitVarInsn(Opcodes.ALOAD, 1); // the argument
+              super.visitMethodInsn(
+                  Opcodes.INVOKESTATIC, PROPAGATION, "propagateSliceCopy", SLICE_COPY, false);
+            }
+            super.visitInsn(op);
+          }
+
+          @Override
+          public void visitMaxs(int ms, int ml) {
+            super.visitMaxs(ms + 2, ml);
+          }
+        };
+      }
+      return d;
+    }
+  }
+
+
 }
