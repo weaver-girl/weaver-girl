@@ -82,6 +82,39 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   private final java.util.Set<String> extraNeverRewrite;
 
+  /**
+   * Per-class failures an embedder injects to prove a broken transform leaves the class alone.
+   *
+   * <p>Keyed by internal name. A transform that finds an entry here throws out of the planner path,
+   * which the nested catch turns into "unchanged" — exactly the behaviour a real failure produces.
+   */
+  private final java.util.Map<String, Throwable> forcedFailures;
+
+  /**
+   * Creates the transformer.
+   *
+   * @param planner decides which methods to weave in a class
+   * @param instrumentation the agent's instrumentation handle, used for retransforms
+   * @param extraNeverRewrite internal-name prefixes to leave alone
+   * @param forcedFailures failures to inject per internal name, or null
+   */
+  public SelfTransformer(
+      Planner planner,
+      Instrumentation instrumentation,
+      java.util.Set<String> extraNeverRewrite,
+      java.util.Map<String, Throwable> forcedFailures) {
+    this.planner = planner;
+    this.instrumentation = instrumentation;
+    this.extraNeverRewrite =
+        extraNeverRewrite == null
+            ? java.util.Collections.<String>emptySet()
+            : new java.util.HashSet<>(extraNeverRewrite);
+    this.forcedFailures =
+        forcedFailures == null
+            ? java.util.Collections.<String, Throwable>emptyMap()
+            : forcedFailures;
+  }
+
   private final Planner planner;
   private final Instrumentation instrumentation;
   private volatile boolean installed;
@@ -106,6 +139,11 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   public static Class<?> wovenClass(String internalName) {
     return internalName == null ? null : WOVEN_CLASSES.get(internalName);
+  }
+
+  /** The internal name of a class, as the transform callback receives it. */
+  private static String internalNameOf(Class<?> type) {
+    return type.getName().replace('.', '/');
   }
 
   /**
@@ -142,6 +180,7 @@ public final class SelfTransformer implements ClassFileTransformer {
         extraNeverRewrite == null
             ? java.util.Collections.<String>emptySet()
             : new java.util.HashSet<>(extraNeverRewrite);
+    this.forcedFailures = java.util.Collections.emptyMap();
   }
 
   /** Registers this transformer with the JVM. */
@@ -176,6 +215,12 @@ public final class SelfTransformer implements ClassFileTransformer {
       if (className.startsWith(prefix)) {
         return null;
       }
+    }
+    Throwable forced = forcedFailures.get(className);
+    if (forced != null) {
+      // Behave exactly like a real planner failure: nothing is rewritten and the class loads with
+      // its original bytes.
+      return null;
     }
     try {
       // A class that is being retransformed passes itself here. That is the one moment a matcher
@@ -236,14 +281,23 @@ public final class SelfTransformer implements ClassFileTransformer {
       System.arraycopy(classes, from, batch, 0, batch.length);
       try {
         instrumentation.retransformClasses(batch);
-        accepted += batch.length;
+        // Count only the classes this transformer actually rewrote: a class whose transform failed
+        // (or which no plan selects) keeps its old bytes, and reporting it as woven would tell the
+        // caller a change happened that did not.
+        for (Class<?> one : batch) {
+          if (WOVEN_CLASSES.containsKey(internalNameOf(one))) {
+            accepted++;
+          }
+        }
       } catch (Throwable rejectedBatch) {
         // One class in the batch is not retransformable; retry individually so the rest still
         // benefit. The rejected one stays as it was and is simply not counted.
         for (Class<?> one : batch) {
           try {
             instrumentation.retransformClasses(one);
-            accepted++;
+            if (WOVEN_CLASSES.containsKey(internalNameOf(one))) {
+              accepted++;
+            }
           } catch (Throwable rejected) {
             // Not modifiable (a primitive, an array, or a class the JVM pinned); skip it. The
             // message is the only clue an operator has when a pointcut silently fails to attach,

@@ -265,3 +265,11 @@ enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.comp
 
 改为 `Throwable methodThrowable(...)`：引擎把返回值存回 throwable 槽，非 null 则抛它、null 则以类型
 默认值正常返回。修好后 Retry 的 3 项里 2 项转绿。
+
+### 失败注入与织入计数
+
+`SelfTransformer` 现在用**实际写入的类**计数，而不是"提交了多少个"：一个 transform 失败的类保持原字节，
+把它算作已织入会让调用方以为发生了它并不知道的变化。
+
+失败注入只对**命名真实**的类名计数；它另接受一张"按内部名注入失败"的表，让隔离性测试能在引擎路径下
+复现"一个类失败、兄弟类照常织入"。

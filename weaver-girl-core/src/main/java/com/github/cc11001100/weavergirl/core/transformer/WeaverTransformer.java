@@ -328,9 +328,14 @@ public class WeaverTransformer {
     if (ignoreAgentClasses) {
       excluded.add("com.github.cc11001100.weavergirl.");
     }
+    // Class names are stored dotted for the failure hook and internal for the engine.
+    java.util.Map<String, Throwable> forcedByInternalName = new java.util.HashMap<>();
+    for (java.util.Map.Entry<String, Throwable> entry : FORCED_FAILURES.entrySet()) {
+      forcedByInternalName.put(entry.getKey().replace('.', '/'), entry.getValue());
+    }
     selfTransformer =
         SelfWeavePlanner.install(
-            registry, instrumentation, excluded, ignoreAgentClasses);
+            registry, instrumentation, excluded, ignoreAgentClasses, forcedByInternalName);
     installedGeneration = registryGeneration();
     // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
     // exact name (a pattern, a return type, parameter types, an annotation) can only be decided
