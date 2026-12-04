@@ -288,6 +288,13 @@ public final class MethodWeaver {
   public static final String THROWABLE = "hookThrowable";
 
   /**
+   * The name of the hook that classifies an enter result.
+   *
+   * @see HookNames#skipCheck
+   */
+  public static final String SKIP_CHECK = "hookSkipCheck";
+
+  /**
    * Hook names a plan can carry when the holder does not use the conventional trio.
    *
    * <p>The engine's default names are the bare protocol steps; a holder that offers several
@@ -303,16 +310,37 @@ public final class MethodWeaver {
     public final String throwable;
 
     /**
-     * Creates a hook-name trio.
+     * The hook that classifies an enter result: true when the body must be skipped.
+     *
+     * <p>Default {@code skipCheck}. A holder that has no such method is only ever woven in a mode
+     * that does not consult it.
+     */
+    public final String skipCheck;
+
+    /**
+     * Creates a hook-name trio with the default skip check.
      *
      * @param enter the entry hook name
      * @param exit the exit hook name
      * @param throwable the throwable hook name
      */
     public HookNames(String enter, String exit, String throwable) {
+      this(enter, exit, throwable, MethodWeaver.SKIP_CHECK);
+    }
+
+    /**
+     * Creates a hook-name set with an explicit skip check.
+     *
+     * @param enter the entry hook name
+     * @param exit the exit hook name
+     * @param throwable the throwable hook name
+     * @param skipCheck the hook that decides whether the enter result means "skip the body"
+     */
+    public HookNames(String enter, String exit, String throwable, String skipCheck) {
       this.enter = enter;
       this.exit = exit;
       this.throwable = throwable;
+      this.skipCheck = skipCheck;
     }
   }
 
@@ -545,6 +573,8 @@ public final class MethodWeaver {
   private static final class WeavingMethodVisitor extends MethodVisitor {
     private final Plan plan;
     private final Label tryStart = new Label();
+    /** Where a skipped CARRY body jumps; sits after the body, before tryEnd. */
+    private final Label skipTarget = new Label();
 
     private final Label tryEnd = new Label();
     private final Label handler = new Label();
@@ -860,9 +890,14 @@ public final class MethodWeaver {
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
                 + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
-        // The try range starts *after the skip check*: the enter hook must not be inside the
-        // guard, and starting it at visitCode made the handler's frame inherit a locals table that
-        // did not yet contain the carry, which the verifier rejected.
+        // skipOn: the hook's answer means "skip the body" only when it is a skip signal, not merely
+        // non-null. A normal enter returns the carrier that exit needs, so testing for null would
+        // skip every call — the engine asks the hook to classify its own answer instead.
+        super.visitVarInsn(Opcodes.ALOAD, carrySlot);
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().skipCheck,
+            "(Ljava/lang/Object;)Z", false);
+        super.visitJumpInsn(Opcodes.IFNE, skipTarget);
         super.visitLabel(tryStart);
       } else if (plan.mode() == Mode.ENTER_ONLY) {
         super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
@@ -1015,7 +1050,14 @@ public final class MethodWeaver {
         // stack map says otherwise, and the entry frame does not contain either slot — so the
         // handler is given an explicit full frame listing them.
         super.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
+        // tryEnd closes the guarded range at the end of the body; the skip tail must sit after it,
+        // or that tail would itself be inside the guard and the handler could catch its own exit
+        // call. It is reached only by the enter-time jump, never by falling through.
         super.visitLabel(tryEnd);
+        if (plan.mode() == Mode.CARRY) {
+          super.visitLabel(skipTarget);
+          emitCarryExitAndReturn();
+        }
         super.visitLabel(handler);
         // The handler runs with every local the body had still live, plus the thrown Throwable on
         // the stack. COMPUTE_FRAMES derives that frame from the body, so the carry local stays
@@ -1100,6 +1142,39 @@ public final class MethodWeaver {
         }
         super.visitLabel(useDefault);
       }
+    }
+
+    /** Runs the exit protocol for a skipped body, then returns what the hook asked for. */
+    private void emitCarryExitAndReturn() {
+      super.visitVarInsn(Opcodes.ALOAD, carrySlot);
+      super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      super.visitInsn(Opcodes.ACONST_NULL);
+      super.visitInsn(Opcodes.ACONST_NULL);
+      super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+      super.visitLdcInsn(descriptor);
+      super.visitMethodInsn(
+          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+          "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;Ljava/lang/Object;"
+              + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;", false);
+      super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
+      Type returnType = Type.getReturnType(descriptor);
+      if (returnType.getSort() == Type.VOID) {
+        super.visitInsn(Opcodes.RETURN);
+        return;
+      }
+      super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+      super.visitInsn(Opcodes.ICONST_1);
+      super.visitInsn(Opcodes.AALOAD);
+      Label useDefault = new Label();
+      super.visitJumpInsn(Opcodes.IFNULL, useDefault);
+      super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+      super.visitInsn(Opcodes.ICONST_1);
+      super.visitInsn(Opcodes.AALOAD);
+      unbox(returnType);
+      super.visitInsn(returnOpcodeFor(returnType));
+      super.visitLabel(useDefault);
+      pushDefaultReturnValue();
+      super.visitInsn(returnOpcodeFor(returnType));
     }
 
     /** The carry protocol's exceptional path: the hook gets the carried state and the exception. */

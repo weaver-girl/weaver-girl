@@ -654,6 +654,15 @@ public class InterceptAdvice {
       // the original/default return value with the override.
       if (context.isReturnOverridden()) {
         returnValue = context.getReturnValue();
+      } else if (context.isSkipped() && throwable == null) {
+        // A hook called skipMethod() but supplied no value. The engine runs the body before it can
+        // know this (it has no skipOn equivalent), so the best it can do here is return the type's
+        // default rather than the body's result — the same observable outcome as skipping, without
+        // rewriting the method's control flow.
+        returnValue =
+            defaultValueOf(
+                com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
+                    .returnType(targetClass, weaverGirlMethodDescriptor));
       }
 
       // Version the return value for downstream consumers (tracing, caching).
@@ -757,6 +766,38 @@ public class InterceptAdvice {
   /** Parsed parameter types by {@code class|descriptor}, so a signature matcher costs one lookup. */
   private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>[]> PARAMETER_TYPES =
       new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** The zero/null value of a return type, used when a skipped hook supplies no override. */
+  private static Object defaultValueOf(Class<?> returnType) {
+    if (returnType == null || returnType == void.class) {
+      return null;
+    }
+    if (returnType == boolean.class) {
+      return Boolean.FALSE;
+    }
+    if (returnType == char.class) {
+      return (char) 0;
+    }
+    if (returnType == byte.class) {
+      return (byte) 0;
+    }
+    if (returnType == short.class) {
+      return (short) 0;
+    }
+    if (returnType == int.class) {
+      return 0;
+    }
+    if (returnType == long.class) {
+      return 0L;
+    }
+    if (returnType == float.class) {
+      return 0f;
+    }
+    if (returnType == double.class) {
+      return 0d;
+    }
+    return null;
+  }
 
   /**
    * Drops any per-call state an enter value still holds so a recycled invocation cannot retain

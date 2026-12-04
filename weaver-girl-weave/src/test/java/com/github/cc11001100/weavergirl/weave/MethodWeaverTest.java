@@ -43,6 +43,11 @@ class MethodWeaverTest {
       return null;
     }
 
+    /** Default skip check: nothing this test's hooks return asks for a skip. */
+    public static boolean hookSkipCheck(Object carried) {
+      return false;
+    }
+
     public static Object[] methodExit(
         Object carried, String c, Throwable thrown, Object returned, String m, String d) {
       exits++;
@@ -594,5 +599,66 @@ class MethodWeaverTest {
         105,
         (int) wovenType.getMethod("getValue").invoke(instance),
         "the read must be replaced by the hook");
+  }
+
+  /** Hooks for the skip test: enter always asks for a skip. */
+  public static final class SkipHooks {
+    public static final StringBuilder bodyRuns = new StringBuilder();
+
+    public static Object hookEnter(String c, String m, String d, Object t, Object[] a) {
+      return "SKIP"; // a value the skip check recognises
+    }
+
+    public static boolean hookSkipCheck(Object carried) {
+      return "SKIP".equals(carried);
+    }
+
+    public static Object[] hookExit(
+        Object carried, String c, Throwable th, Object ret, String m, String d) {
+      return new Object[] {null, "skipped-result"};
+    }
+
+    public static void hookThrowable(
+        Object carried, Throwable th, String c, String m, String d) {}
+  }
+
+  @Test
+  void aSkipSignalJumpsPastTheBodyAndReturnsTheHooksValue() throws Exception {
+    // The engine has no skipOn annotation; it asks the holder to classify the enter result. A true
+    // answer must leave the body unexecuted — not merely overwrite what the body returned, which is
+    // what a hook that guards a side effect (@DenyAll, a cache hit) actually needs.
+    SkipHooks.bodyRuns.setLength(0);
+    byte[] bytes = classBytes(appfixture.SkipBody.class);
+    MethodWeaver.Plan plan =
+        new MethodWeaver.Plan(
+            "work", null, SkipHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.CARRY,
+            new MethodWeaver.HookNames("hookEnter", "hookExit", "hookThrowable", "hookSkipCheck"));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.SkipBody", renamed(woven, "appfixture/SkipBody"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    String result = (String) wovenType.getMethod("work", String.class).invoke(instance, "x");
+    assertEquals("skipped-result", result, "the hook's value must be returned");
+    assertEquals(0, SkipHooks.bodyRuns.length(), "the body must not have run");
+  }
+
+  @Test
+  void aFalseSkipCheckLetsTheBodyRunNormally() throws Exception {
+    // The same weaving, with the check answering false: this is the every-call path, and it must
+    // still compute the method's real result.
+    Hooks.reset();
+    byte[] bytes = classBytes(appfixture.SkipBody.class);
+    MethodWeaver.Plan plan =
+        new MethodWeaver.Plan(
+            "work", null, Hooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.CARRY,
+            new MethodWeaver.HookNames("methodEnter", "methodExit", "methodThrowable",
+                "hookSkipCheck"));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.SkipBody", renamed(woven, "appfixture/SkipBody"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    assertEquals("real:x", wovenType.getMethod("work", String.class).invoke(instance, "x"));
   }
 }

@@ -209,3 +209,19 @@ planner 拿不到方法列表，该切点会被静默漏织。默认走旧路径
 
 仍在默认关闭状态。剩余 29 项集中在：**`skipMethod()`（`@CacheResult`/`@DenyAll` 需要跳过方法体）** 尚未实现——
 引擎当前只有 enter/exit，没有 ByteBuddy `skipOn` 的等价物。这是最后一块较大的能力。
+
+### `skipOn` 的引擎等价物
+
+ByteBuddy 用 `@Advice.OnMethodEnter(skipOn = MethodInvocation.class)` 表达"钩子决定跳过方法体"。引擎没有注解，改为**让 holder 自己分类 enter 的返回值**：
+
+```java
+hookSkipCheck(Object carried) -> boolean
+```
+
+引擎在 enter 之后插入：`if (hookSkipCheck(carry)) goto skipTail`。`skipTail` 位于 `tryEnd` **之后**（守卫范围外），执行 exit 协议后返回钩子给的值或类型默认值。
+
+**为什么不能简单地判 null**：正常的 enter 返回 `EnterState`（每次调用都非 null），判 null 会把**所有调用**都跳过——这是实现过程中真实踩到的坑，`AgentIntegrationTest` 的 8 项一起变红，原因是返回值全变成 null。
+
+**为什么 skip 尾块必须在 try 外**：尾块若落在守卫范围内，handler 会捕获它自己发出的 exit 调用。
+
+两个测试钉住语义：`aSkipSignalJumpsPastTheBodyAndReturnsTheHooksValue`（body 副作用计数为 0）、`aFalseSkipCheckLetsTheBodyRunNormally`。

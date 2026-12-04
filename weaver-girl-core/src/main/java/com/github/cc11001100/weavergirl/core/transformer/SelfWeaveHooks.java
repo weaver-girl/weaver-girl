@@ -119,6 +119,20 @@ public final class SelfWeaveHooks {
     }
   }
 
+  /**
+   * Classifies an enter result: true when the body must be skipped.
+   *
+   * <p>An ordinary enter returns the state exit needs ({@link InterceptAdvice.EnterState}), which is
+   * non-null on every call. The skip signal is a {@link MethodInvocation} returned because the hook
+   * decided the body must not run, so this is what the engine asks instead of testing for null.
+   *
+   * @param carried what the enter hook returned
+   * @return true when the target body must be skipped
+   */
+  public static boolean hookSkipCheck(Object carried) {
+    return carried instanceof com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
+  }
+
   // --- Constructors: NO_THROWABLE ---------------------------------------------------------------
 
   /**
