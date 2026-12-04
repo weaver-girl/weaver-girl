@@ -46,6 +46,16 @@ public final class Taint {
     return TaintBridge.hasScope();
   }
 
+  /**
+   * Id of the innermost scope on this thread, or 0. This is the request identity an exporter uses
+   * when the thread carries no trace id (a pool worker has a scope but no span).
+   *
+   * @since 1.0.0
+   */
+  public static long currentScopeId() {
+    return TaintBridge.currentScopeId();
+  }
+
   public static void tag(Object value, String sourceLabel) {
     TaintBridge.tag(value, sourceLabel);
   }

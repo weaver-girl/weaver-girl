@@ -82,7 +82,16 @@ public final class TaintBridge {
   static final class Scope {
     final IdentityHashMap<Object, ArrayList<Range>> marks =
         new IdentityHashMap<Object, ArrayList<Range>>();
+    /**
+     * Process-unique id, assigned when the scope opens. An exporter de-duplicating per request
+     * needs an identity even when the thread has no trace span (a pool worker has a scope but no
+     * span); this is it, and it dies with the scope.
+     */
+    final long id = SCOPE_IDS.incrementAndGet();
   }
+
+  private static final java.util.concurrent.atomic.AtomicLong SCOPE_IDS =
+      new java.util.concurrent.atomic.AtomicLong();
 
   /** Deep copy of the scope stack, top scope first. Object keys keep identity. */
   static final class SnapshotData {
@@ -227,6 +236,21 @@ public final class TaintBridge {
   public static boolean hasScope() {
     ArrayDeque<Scope> stack = STACK.get();
     return stack != null && !stack.isEmpty();
+  }
+
+  /**
+   * The id of the innermost scope open on this thread, or 0 when none is. Stable for the scope's
+   * life and different for every request, so an exporter can de-duplicate within one request
+   * without a trace id.
+   *
+   * @since 1.0.0
+   */
+  public static long currentScopeId() {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack == null || stack.isEmpty()) {
+      return 0L;
+    }
+    return stack.peekFirst().id;
   }
 
   public static boolean isTainted(Object value) {
