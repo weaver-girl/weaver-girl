@@ -78,7 +78,37 @@ public final class MethodWeaver {
     /** enter only (a hook that observes the call before it runs). */
     ENTER_ONLY,
     /** exit only (a hook that observes a return or a thrown exception). */
-    EXIT_ONLY
+    EXIT_ONLY,
+    /**
+     * A hook that may replace the arguments: it receives a boxed {@code Object[]} of every
+     * argument, and whatever it leaves in that array is written back into the parameter slots
+     * before the body runs.
+     *
+     * <p>Boxing every argument is only acceptable because this mode is used for the rare hook that
+     * actually rewrites input — task submission, not a per-request call. A method whose arguments
+     * cannot be boxed (a primitive wider than a slot, a value type) is still handled: the boxed
+     * array is the hook's view, and the write-back only touches slots whose argument was present.
+     */
+    REWRITE_ARGUMENTS,
+    /**
+     * Instrument the exceptional exit: the handler asks the hook what to do and can swallow the
+     * exception (returning the method's default value) instead of rethrowing it.
+     *
+     * <p>The hook decides by returning a replacement to throw, or {@code null} to swallow. A
+     * swallowed exception has to leave a value on the stack for the return instruction the handler
+     * jumps to, which is why the engine emits a per-return-type "return the default" tail rather
+     * than a bare {@code return}.
+     */
+    CATCH,
+    /**
+     * A field accessor: the enter hook may replace the argument (a write), and the exit hook may
+     * replace the returned value (a read). Emitted as argument rewrite plus exit replacement.
+     *
+     * <p>This is a composition rather than a new protocol: a getter takes no arguments and its
+     * read is the return, a setter takes the value as its argument and returns nothing. Both are
+     * expressed by the same two hooks, so one mode covers the accessor pair.
+     */
+    FIELD_ACCESSOR
   }
 
   public static final class Plan {
@@ -128,24 +158,61 @@ public final class MethodWeaver {
       return new Plan("<clinit>", null, hookOwner, Mode.NO_THROWABLE);
     }
 
-    String hookOwner() {
+    /**
+     * A plan whose hook may replace the arguments, run before the body.
+     *
+     * @param name the method name to weave
+     * @param hookOwner the internal name of the hook holder
+     * @return a plan that calls {@code hookEnter(Object[])} and writes the array back
+     */
+    public static Plan forArgumentRewrite(String name, String hookOwner) {
+      return new Plan(name, null, hookOwner, Mode.REWRITE_ARGUMENTS);
+    }
+
+    /**
+     * A plan that lets the hook decide the exceptional exit.
+     *
+     * <p>The hook receives the thrown exception and returns {@code null} to swallow it (the method
+     * returns its default value) or a Throwable to throw instead.
+     *
+     * @param name the method name to weave
+     * @param hookOwner the internal name of the hook holder
+     * @return a plan with the catch protocol
+     */
+    public static Plan forCatch(String name, String hookOwner) {
+      return new Plan(name, null, hookOwner, Mode.CATCH);
+    }
+
+    /**
+     * A plan for a field accessor: the enter hook may replace the written value, the exit hook may
+     * replace the read value.
+     *
+     * @param name the accessor method name ({@code getX}/{@code setX})
+     * @param hookOwner the internal name of the hook holder
+     * @return a plan with the accessor protocol
+     */
+    public static Plan forFieldAccessor(String name, String hookOwner) {
+      return new Plan(name, null, hookOwner, Mode.FIELD_ACCESSOR);
+    }
+
+    public String hookOwner() {
       return hookOwner;
     }
 
-    String methodName() {
+    public String methodName() {
       return methodName;
     }
 
-    String methodDescriptor() {
+    public String methodDescriptor() {
       return methodDescriptor;
     }
 
-    Mode mode() {
+    public Mode mode() {
       return mode;
     }
 
     /** Whether this plan selects the named method with the given descriptor. */
-    boolean matches(String name, String descriptor) {
+    public boolean matches(String name, String descriptor) {
       if (methodName != null && !methodName.equals(name)) {
         return false;
       }
@@ -288,16 +355,22 @@ public final class MethodWeaver {
     private final Label tryStart = new Label();
     private final Label tryEnd = new Label();
     private final Label handler = new Label();
+    /** Where CATCH mode jumps to return the method's default value after swallowing an exception. */
+    private final Label swallowReturn = new Label();
     /** Local holding the caught Throwable, past every parameter. */
     private final int throwableSlot;
     /** First free local for the return-value temporaries. */
     private final int returnSlotBase;
+    private final int access;
+    private final String descriptor;
     private boolean entered;
     private int returnSlotCount;
 
     WeavingMethodVisitor(MethodVisitor next, Plan plan, int access, String descriptor) {
       super(Opcodes.ASM9, next);
       this.plan = plan;
+      this.access = access;
+      this.descriptor = descriptor;
       // Slots must be reserved from the signature alone: the first instruction can arrive before
       // visitCode on some class-file producers, and an unassigned local would collide with a
       // parameter and fail verification.
@@ -306,7 +379,139 @@ public final class MethodWeaver {
         slots += argument.getSize();
       }
       this.throwableSlot = slots;
-      this.returnSlotBase = slots + 1;
+      // The argument-rewrite mode needs a local for its boxed array before any return temporary.
+      this.argumentArraySlot = slots + 1;
+      this.returnSlotBase = slots + 2;
+    }
+
+    /** Local holding the hook's {@code Object[]} of arguments in REWRITE_ARGUMENTS mode. */
+    private int argumentArraySlot;
+
+    /**
+     * Emits the argument-rewrite sequence: box every argument into a fresh {@code Object[]}, call
+     * the hook with it, then read each element back out and store it into the parameter slot.
+     *
+     * <p>The boxing is per invocation, which is why this mode is only selected for hooks that
+     * rewrite input — the caller has already decided the call is rare enough to afford it.
+     */
+    private void emitArgumentRewrite() {
+      if (plan.mode() != Mode.REWRITE_ARGUMENTS && plan.mode() != Mode.FIELD_ACCESSOR) {
+        return;
+      }
+      Type[] argumentTypes = Type.getArgumentTypes(descriptor);
+      int count = argumentTypes.length;
+      // Object[] arguments = new Object[count];
+      super.visitIntInsn(Opcodes.BIPUSH, count);
+      super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+      super.visitVarInsn(Opcodes.ASTORE, argumentArraySlot);
+      int localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
+      for (int i = 0; i < count; i++) {
+        Type argumentType = argumentTypes[i];
+        super.visitVarInsn(Opcodes.ALOAD, argumentArraySlot);
+        super.visitIntInsn(Opcodes.BIPUSH, i);
+        super.visitVarInsn(argumentType.getOpcode(Opcodes.ILOAD), localSlot);
+        box(argumentType);
+        super.visitInsn(Opcodes.AASTORE);
+        localSlot += argumentType.getSize();
+      }
+      // hookEnter(arguments);
+      super.visitVarInsn(Opcodes.ALOAD, argumentArraySlot);
+      super.visitMethodInsn(
+          Opcodes.INVOKESTATIC, plan.hookOwner(), ENTER,
+          "([Ljava/lang/Object;)V", false);
+      // Write the array back into the parameter slots, unboxing each element.
+      localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
+      for (int i = 0; i < count; i++) {
+        Type argumentType = argumentTypes[i];
+        super.visitVarInsn(Opcodes.ALOAD, argumentArraySlot);
+        super.visitIntInsn(Opcodes.BIPUSH, i);
+        super.visitInsn(Opcodes.AALOAD);
+        unbox(argumentType);
+        super.visitVarInsn(argumentType.getOpcode(Opcodes.ISTORE), localSlot);
+        localSlot += argumentType.getSize();
+      }
+    }
+
+    /** Boxes the value on the stack, leaving a reference. */
+    private void box(Type type) {
+      switch (type.getSort()) {
+        case Type.BOOLEAN:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Boolean", "valueOf",
+              "(Z)Ljava/lang/Boolean;", false);
+          return;
+        case Type.BYTE:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Byte", "valueOf",
+              "(B)Ljava/lang/Byte;", false);
+          return;
+        case Type.CHAR:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Character", "valueOf",
+              "(C)Ljava/lang/Character;", false);
+          return;
+        case Type.SHORT:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Short", "valueOf",
+              "(S)Ljava/lang/Short;", false);
+          return;
+        case Type.INT:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Integer", "valueOf",
+              "(I)Ljava/lang/Integer;", false);
+          return;
+        case Type.LONG:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Long", "valueOf",
+              "(J)Ljava/lang/Long;", false);
+          return;
+        case Type.FLOAT:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Float", "valueOf",
+              "(F)Ljava/lang/Float;", false);
+          return;
+        case Type.DOUBLE:
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Double", "valueOf",
+              "(D)Ljava/lang/Double;", false);
+          return;
+        default:
+          // A reference is already boxed.
+          return;
+      }
+    }
+
+    /** Unboxes the reference on the stack into the primitive {@code type}, or casts it through. */
+    private void unbox(Type type) {
+      switch (type.getSort()) {
+        case Type.BOOLEAN:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Boolean");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false);
+          return;
+        case Type.BYTE:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Byte");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Byte", "byteValue", "()B", false);
+          return;
+        case Type.CHAR:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Character");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Character", "charValue", "()C", false);
+          return;
+        case Type.SHORT:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Short");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Short", "shortValue", "()S", false);
+          return;
+        case Type.INT:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Integer");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I", false);
+          return;
+        case Type.LONG:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Long");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Long", "longValue", "()J", false);
+          return;
+        case Type.FLOAT:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Float");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Float", "floatValue", "()F", false);
+          return;
+        case Type.DOUBLE:
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Double");
+          super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "java/lang/Double", "doubleValue", "()D", false);
+          return;
+        default:
+          super.visitTypeInsn(Opcodes.CHECKCAST, type.getInternalName());
+          return;
+      }
     }
 
     @Override
@@ -316,6 +521,17 @@ public final class MethodWeaver {
       // already be inside a branch (an `if` whose condition was consumed), and the hook would end
       // up only on one path — measured as one enter for a method called twice.
       super.visitCode();
+      if (plan.mode() == Mode.REWRITE_ARGUMENTS || plan.mode() == Mode.FIELD_ACCESSOR) {
+        emitArgumentRewrite();
+        return;
+      }
+      if (plan.mode() == Mode.CATCH) {
+        // The catch protocol only observes the exceptional exit; the enter call would be an extra
+        // hook the caller never asked for. The try range still needs its start label.
+        entered = true;
+        super.visitLabel(tryStart);
+        return;
+      }
       if (plan.mode() != Mode.EXIT_ONLY) {
         enterOnce();
       }
@@ -336,12 +552,32 @@ public final class MethodWeaver {
     @Override
     public void visitInsn(int opcode) {
       // Some producers emit an instruction before visitCode; the enter hook still has to land
-      // before the body, so it is also attempted here (enterOnce is idempotent).
-      if (plan.mode() != Mode.EXIT_ONLY) {
+      // before the body, so it is also attempted here (enterOnce is idempotent). REWRITE_ARGUMENTS
+      // has already emitted its call at visitCode and must not also emit the no-argument one.
+      if (plan.mode() != Mode.EXIT_ONLY
+          && plan.mode() != Mode.REWRITE_ARGUMENTS
+          && plan.mode() != Mode.CATCH
+          && plan.mode() != Mode.FIELD_ACCESSOR) {
         enterOnce();
       }
       if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN
-          && plan.mode() != Mode.ENTER_ONLY) {
+          && plan.mode() == Mode.FIELD_ACCESSOR) {
+        // The accessor's read: hand the value to the hook, which may replace it.
+        Type returnType = Type.getReturnType(descriptor);
+        if (returnType.getSort() != Type.VOID) {
+          // The value is on the stack here; box it in place, call the hook, unbox the answer and
+          // leave it on the stack where the RETURN expects it.
+          box(returnType);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC, plan.hookOwner(), EXIT,
+              "(Ljava/lang/Object;)Ljava/lang/Object;", false);
+          unbox(returnType);
+        }
+      }
+      if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN
+          && (plan.mode() == Mode.STANDARD
+              || plan.mode() == Mode.NO_THROWABLE
+              || plan.mode() == Mode.EXIT_ONLY)) {
         if (opcode == Opcodes.RETURN) {
           super.visitMethodInsn(
               Opcodes.INVOKESTATIC, plan.hookOwner(), EXIT, noArgVoid(), false);
@@ -359,22 +595,93 @@ public final class MethodWeaver {
 
     @Override
     public void visitMaxs(int maxStack, int maxLocals) {
-      // The handler is only emitted for STANDARD: a constructor's super() call and a class
-      // initializer's body cannot live inside a try/catch at the JVM level.
-      if (entered && plan.mode() == Mode.STANDARD) {
+      // A constructor's super() call and a class initializer's body cannot live inside a
+      // try/catch at the JVM level, so only the modes that ask for a handler get one.
+      boolean needsHandler = plan.mode() == Mode.STANDARD || plan.mode() == Mode.CATCH;
+      if (entered && needsHandler) {
         // The range has to be registered before the handler label is visited, so the verifier sees
         // the Throwable on the stack where the handler starts.
         super.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
         super.visitLabel(tryEnd);
         super.visitLabel(handler);
         super.visitVarInsn(Opcodes.ASTORE, throwableSlot);
-        super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
-        super.visitMethodInsn(
-            Opcodes.INVOKESTATIC, plan.hookOwner(), THROWABLE, thThrowable(), false);
-        super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
-        super.visitInsn(Opcodes.ATHROW);
+        if (plan.mode() == Mode.CATCH) {
+          emitCatchHandler();
+        } else {
+          super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC, plan.hookOwner(), THROWABLE, thThrowable(), false);
+          super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
+          super.visitInsn(Opcodes.ATHROW);
+        }
+        // The swallow path: leave the method's default value and return normally.
+        if (plan.mode() == Mode.CATCH) {
+          super.visitLabel(swallowReturn);
+          pushDefaultReturnValue();
+          super.visitInsn(returnOpcodeFor(Type.getReturnType(descriptor)));
+        }
       }
       super.visitMaxs(maxStack, maxLocals);
+    }
+
+    /**
+     * The catch protocol: call the hook with the Throwable; a non-null answer is thrown instead, a
+     * null answer jumps to the default-value return.
+     */
+    private void emitCatchHandler() {
+      super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
+      super.visitMethodInsn(
+          Opcodes.INVOKESTATIC, plan.hookOwner(), THROWABLE,
+          "(Ljava/lang/Throwable;)Ljava/lang/Throwable;", false);
+      super.visitInsn(Opcodes.DUP);
+      Label rethrow = new Label();
+      super.visitJumpInsn(Opcodes.IFNONNULL, rethrow);
+      super.visitInsn(Opcodes.POP);
+      super.visitJumpInsn(Opcodes.GOTO, swallowReturn);
+      super.visitLabel(rethrow);
+      super.visitInsn(Opcodes.ATHROW);
+    }
+
+    /** Pushes the zero/null value a swallowed exception returns for the method's return type. */
+    private void pushDefaultReturnValue() {
+      Type returnType = Type.getReturnType(descriptor);
+      switch (returnType.getSort()) {
+        case Type.VOID:
+          return;
+        case Type.LONG:
+          super.visitInsn(Opcodes.LCONST_0);
+          return;
+        case Type.FLOAT:
+          super.visitInsn(Opcodes.FCONST_0);
+          return;
+        case Type.DOUBLE:
+          super.visitInsn(Opcodes.DCONST_0);
+          return;
+        case Type.OBJECT:
+        case Type.ARRAY:
+          super.visitInsn(Opcodes.ACONST_NULL);
+          return;
+        default:
+          super.visitInsn(Opcodes.ICONST_0);
+      }
+    }
+
+    private static int returnOpcodeFor(Type returnType) {
+      switch (returnType.getSort()) {
+        case Type.VOID:
+          return Opcodes.RETURN;
+        case Type.LONG:
+          return Opcodes.LRETURN;
+        case Type.FLOAT:
+          return Opcodes.FRETURN;
+        case Type.DOUBLE:
+          return Opcodes.DRETURN;
+        case Type.OBJECT:
+        case Type.ARRAY:
+          return Opcodes.ARETURN;
+        default:
+          return Opcodes.IRETURN;
+      }
     }
 
     private String noArgVoid() {

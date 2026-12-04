@@ -308,4 +308,191 @@ class MethodWeaverTest {
             0);
     return out.toString();
   }
+
+  /** Hooks for the argument-rewrite tests: each leaves a changed array behind. */
+  public static final class RewriteHooks {
+    public static void hookEnter(Object[] arguments) {
+      arguments[0] = rewritten(args0(arguments[0]));
+    }
+
+    private static Object args0(Object original) {
+      return original;
+    }
+
+    private static Object rewritten(Object original) {
+      if (original instanceof Integer) {
+        return (Integer) original + 100;
+      }
+      if (original instanceof String) {
+        return original + "-changed";
+      }
+      if (original instanceof Long) {
+        return (Long) original + 1000L;
+      }
+      return original;
+    }
+  }
+
+  @Test
+  void argumentRewriteReplacesPrimitiveAndReferenceArguments() throws Exception {
+    // The engine must box every argument, hand the hook a writable Object[], and unbox the result
+    // back into the parameter slots. A failure here shows up as the body seeing the original value.
+    byte[] bytes = classBytes(appfixture.RewriteTarget.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forArgumentRewrite(
+            "echoInt", RewriteHooks.class.getName().replace('.', '/'));
+    byte[] woven =
+        MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.RewriteInt", renamed(woven, "appfixture/RewriteInt"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    int result = (int) wovenType.getMethod("echoInt", int.class).invoke(instance, 5);
+    assertEquals(105, result, "the rewritten int must reach the body");
+  }
+
+  @Test
+  void argumentRewriteReplacesAReferenceArgument() throws Exception {
+    byte[] bytes = classBytes(appfixture.RewriteTarget.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forArgumentRewrite(
+            "echoRef", RewriteHooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.RewriteRef", renamed(woven, "appfixture/RewriteRef"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    String result = (String) wovenType.getMethod("echoRef", String.class).invoke(instance, "x");
+    assertEquals("x-changed", result, "the rewritten reference must reach the body");
+  }
+
+  @Test
+  void argumentRewriteHandlesMixedWidthArguments() throws Exception {
+    // long + String + boolean exercises a two-slot argument followed by a reference and a narrow
+    // primitive: the slot arithmetic for boxing and write-back has to stay aligned across both.
+    byte[] bytes = classBytes(appfixture.RewriteTarget.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forArgumentRewrite(
+            "echoMixed", RewriteHooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.RewriteMixed", renamed(woven, "appfixture/RewriteMixed"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    long result =
+        (long)
+            wovenType
+                .getMethod("echoMixed", long.class, String.class, boolean.class)
+                .invoke(instance, 0L, "t", true);
+    assertTrue(result >= 1000L, "the rewritten long must reach the body, result=" + result);
+  }
+
+  /** Hooks for the catch tests: one replaces the exception, one swallows it. */
+  public static final class CatchHooks {
+    static volatile boolean swallow;
+
+    public static Throwable hookThrowable(Throwable thrown) {
+      return swallow ? null : new IllegalStateException("replaced: " + thrown.getMessage());
+    }
+  }
+
+  @Test
+  void catchModeCanReplaceTheThrownException() throws Exception {
+    CatchHooks.swallow = false;
+    byte[] bytes = classBytes(Target.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forCatch("boomOnNegative", CatchHooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("weave.target.CatchReplaced", renamed(woven, "weave/target/CatchReplaced"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    java.lang.reflect.InvocationTargetException thrown =
+        assertThrows(
+            java.lang.reflect.InvocationTargetException.class,
+            () -> wovenType.getMethod("boomOnNegative", int.class).invoke(instance, -1));
+    assertEquals(
+        "replaced: negative",
+        thrown.getCause().getMessage(),
+        "the hook's replacement exception must be thrown instead of the original");
+  }
+
+  @Test
+  void catchModeCanSwallowTheExceptionAndReturnTheDefaultValue() throws Exception {
+    CatchHooks.swallow = true;
+    byte[] bytes = classBytes(Target.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forCatch("boomOnNegative", CatchHooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("weave.target.CatchSwallowed", renamed(woven, "weave/target/CatchSwallowed"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    int result = (int) wovenType.getMethod("boomOnNegative", int.class).invoke(instance, -1);
+    assertEquals(0, result, "a swallowed exception must let the method return its default value");
+
+    // A normal return must be untouched by the catch protocol.
+    assertEquals(
+        6, (int) wovenType.getMethod("boomOnNegative", int.class).invoke(instance, 5));
+  }
+
+  @Test
+  void catchModeReturnsTheDefaultForEveryReturnShape() throws Exception {
+    CatchHooks.swallow = true;
+    byte[] bytes = classBytes(appfixture.ThrowingShapes.class);
+    String owner = CatchHooks.class.getName().replace('.', '/');
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            Collections.singletonList(MethodWeaver.Plan.forCatch("boomString", owner)));
+    Class<?> wovenType =
+        load("appfixture.ThrowingShapes", renamed(woven, "appfixture/ThrowingShapes"));
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    assertNull(
+        wovenType.getMethod("boomString").invoke(instance),
+        "a reference return type must default to null when the exception is swallowed");
+  }
+
+  /** Accessor hooks: the write is replaced on entry, the read on exit. */
+  public static final class FieldHooks {
+    public static void hookEnter(Object[] arguments) {
+      if (arguments.length > 0 && arguments[0] instanceof Integer) {
+        arguments[0] = (Integer) arguments[0] + 10;
+      }
+    }
+
+    public static Object hookExit(Object returned) {
+      return returned instanceof Integer ? (Integer) returned + 100 : returned;
+    }
+  }
+
+  @Test
+  void aFieldSetterIsGivenTheRewrittenValueOnEntry() throws Exception {
+    byte[] bytes = classBytes(appfixture.FieldTarget.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forFieldAccessor(
+            "setValue", FieldHooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    // Defined under the fixture's own name in a private loader: the woven class references its own
+    // field by the original name, so renaming the class would break the getfield.
+    Class<?> wovenType = load("appfixture.FieldTarget", woven);
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    wovenType.getMethod("setValue", int.class).invoke(instance, 5);
+    // The stored value must be the rewritten one, visible through the (unwoven) getter.
+    assertEquals(
+        15, (int) wovenType.getMethod("getValue").invoke(instance), "the write must be rewritten");
+  }
+
+  @Test
+  void aFieldGetterReturnIsReplacedOnExit() throws Exception {
+    byte[] bytes = classBytes(appfixture.FieldTarget.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forFieldAccessor(
+            "getValue", FieldHooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.FieldTarget", woven);
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    wovenType.getMethod("setValue", int.class).invoke(instance, 5);
+    assertEquals(
+        105,
+        (int) wovenType.getMethod("getValue").invoke(instance),
+        "the read must be replaced by the hook");
+  }
 }

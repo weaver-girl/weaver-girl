@@ -146,3 +146,29 @@ field advice 在 getter/setter 上、catch advice 本身就在 handler 里）。
 
 对应测试：`aConstructorIsWovenWithoutATryCatch`、`aClassInitializerIsWovenWithoutATryCatchOrBeingSkippable`、
 `anEnterOnlyPlanEmitsTheEnterCallAndNoExitCall`。
+
+### `FIELD_ACCESSOR`
+读/写拦截：enter 钩子收到可写的 `Object[]`（写值可替换），exit 钩子收到返回值并可替换（读值可替换）。
+getter 无参数只走 exit，setter 无返回值只走 enter，同一个模式覆盖访问器对。
+
+### `REWRITE_ARGUMENTS`
+钩子收到全部参数的 `Object[]`，改写后**写回参数槽位**再执行方法体。按参数类型逐个 box/unbox
+（long/double 占两槽、引用类型直接 cast），混合宽度参数的槽位算术有测试覆盖。
+
+### `CATCH`
+异常出口协议：钩子收到 Throwable，返回 `null` 则吞掉异常、方法返回默认值（void/int/long/float/
+double/引用各有对应返回指令），返回一个 Throwable 则用它替换原异常。
+
+**注意**：CATCH 模式不生成 enter/exit 调用——它只观测异常出口。早期版本误插了 enter，测试
+（`catchModeCanReplaceTheThrownException`）抓出。
+
+### 六种形态与 ByteBuddy advice 的对应
+
+| Mode | 原 advice | 状态 |
+|---|---|---|
+| `STANDARD` | `InterceptAdvice` | ✅ |
+| `NO_THROWABLE` | `ConstructorAdvice` / `StaticInitAdvice` | ✅ |
+| `REWRITE_ARGUMENTS` | `AsyncArgumentAdvice` | ✅ |
+| `CATCH` | `CatchAdvice` | ✅ |
+| `FIELD_ACCESSOR` | `FieldAdvice` | ✅ |
+| `ENTER_ONLY` / `EXIT_ONLY` | — | ✅ 补充 |
