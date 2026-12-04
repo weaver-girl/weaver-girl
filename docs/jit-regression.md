@@ -255,6 +255,33 @@ invocation 计数精确）。
 
 最终：**483 → ~200 ns/call（-58%）**，功能全部保留。
 
+### 第四轮：消除 `@Advice.Origin Method` 的每调用反射查找（最大单项收益）
+
+第三轮之后做 JFR 采样，发现织入后的方法里出现 **`Class.getMethod0` → `ReflectionFactory.copyMethod` → `Method.copy`**，而且每次调用出现**两遍**：一遍是 `@Advice.Origin Method method` 绑定，一遍是 `new MethodInvocation(..., method, ...)`。这不是我们写的代码，是 ByteBuddy 把 `@Advice.Origin Method` 编译成运行时查找的结果。
+
+实测（同一路径、只改 Method 的获取方式）：
+
+| 形态 | 每次调用 |
+|---|---:|
+| 不取 Method，只用 `@Advice.Origin("#m")` 名字 | **+14.6 ns** |
+| 每调用取 `@Advice.Origin Method` | **+77 ns** |
+
+修复方式：**热路径完全不绑定 `Method`**，改为两个编译期常量：
+- `@Advice.Origin("#m")` — 方法名字符串，字节码里是 `ldc` 常量；
+- `@Advice.Origin("#d")` — JVM 描述符（如 `(IJ)Ljava/lang/String;`），同样是 `ldc` 常量。
+
+`MethodInvocation` 改为携带描述符，`getMethod()` **懒解析一次并缓存**——真正需要反射 `Method` 的调用方（如 AopAlliance 适配器）行为不变，只读名字/描述符的部署一分钱不付。关键事实：**`@Advice.Origin Method` 参数只要不使用，字节码里根本没有 `getMethod`**，所以签名和 21 个直接调 advice 的测试都无需改动。
+
+配套：`MethodDescriptors` 从描述符解析参数类型与返回类型（快照路径因此也不再反射）。
+
+### 第五轮：只有 `before` 的 hook 不再走 exit 一圈
+
+exit advice 原来对每个匹配的 hook 都跑完整循环（重入守卫、`matchRuntime` 重判、熔断器、计时、`after/afterFinally` 调用、异常分支）。但**只实现 `before` 的 hook**——轻量观测点最常见的形态——在 exit 一无所需。
+
+`InterceptorDefinition` 现在在构造时算一次 `implementsExitCallbacks()`：检查拦截器类是否**按接口签名**实现了 `after`/`onException`/`afterFinally`（只按名字会误判 `after(String)` 这类重载，测试专门钉住了这一点）。`DispatchView` 汇总为 `anyExitCallbacks`，exit 在入口读一次；为 false 时只做 MDC 恢复与 cflow 出栈就返回。
+
+实测：只实现 `before` 的 hook **~110 → ~72 ns/call**；同时实现 `after`/`onException`/`afterFinally` 的 hook 语义完全不变（`ExitCheck`：成功路径 `B→A→F`，异常路径 `E→F`）。
+
 ## 复现
 
 ```bash

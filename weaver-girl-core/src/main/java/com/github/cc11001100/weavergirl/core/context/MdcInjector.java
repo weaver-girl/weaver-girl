@@ -174,16 +174,23 @@ public final class MdcInjector {
    */
   private static boolean mdcHasAnyBridgeKey() {
     try {
-      for (String key : BRIDGE_KEYS) {
-        String value = MdcAvailability.get(key);
-        if (value != null && !value.isEmpty()) {
-          return true;
-        }
+      String trace = MdcAvailability.get(BRIDGE_KEYS[0]);
+      if (trace != null && !trace.isEmpty()) {
+        return true;
       }
+      // Only when traceId is absent do the other two keys need probing. On a thread with no
+      // tracing at all this is one refreshable read instead of three; on a traced thread the
+      // traceId hit short-circuits before the other two. spanId/tenantId normally exist only
+      // alongside a traceId, so the order costs nothing on the traced path.
+      String span = MdcAvailability.get(BRIDGE_KEYS[1]);
+      if (span != null && !span.isEmpty()) {
+        return true;
+      }
+      String tenant = MdcAvailability.get(BRIDGE_KEYS[2]);
+      return tenant != null && !tenant.isEmpty();
     } catch (Throwable unavailable) {
       return false;
     }
-    return false;
   }
 
   private static String bridgeValue(String key) {

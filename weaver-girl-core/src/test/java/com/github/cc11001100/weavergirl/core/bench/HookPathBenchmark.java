@@ -334,7 +334,7 @@ public class HookPathBenchmark {
   @Benchmark
   public Object enterState_construct(EnterStateFixture fx) {
     return new com.github.cc11001100.weavergirl.core.InterceptAdvice.EnterState(
-        fx.invocation, null, false, fx.view, 1L, "none", "bench.None");
+        fx.invocation, null, false, fx.view, 1L, "none", "bench.None", "()V");
   }
 
   @State(Scope.Benchmark)

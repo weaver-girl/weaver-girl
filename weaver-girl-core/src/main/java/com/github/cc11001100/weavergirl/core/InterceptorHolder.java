@@ -68,6 +68,14 @@ public class InterceptorHolder {
      */
     public final boolean hasStandardDefs;
 
+    /**
+     * Whether at least one matching definition has an exit-phase callback (see {@link
+     * InterceptorDefinition#implementsExitCallbacks()}). When false, the exit advice can drop the
+     * whole callback loop: the hooks only wanted {@code before}, so there is nothing to deliver on
+     * the way out.
+     */
+    public final boolean anyExitCallbacks;
+
     /** {@code className + "." + methodName}, cached so the exit path does not concatenate. */
     public final String methodKey;
 
@@ -91,6 +99,7 @@ public class InterceptorHolder {
       this.anyAround = anyAround;
       this.anyInstanceBound = anyInstanceBound;
       this.hasStandardDefs = hasStandardDefs;
+      this.anyExitCallbacks = anyExitCallbacks(definitions);
       this.methodKey = methodKey;
       this.versionCounter = versionCounter;
     }
@@ -430,6 +439,17 @@ public class InterceptorHolder {
   private static boolean hasStandardDefs(InterceptorDefinition[] definitions) {
     for (int i = 0; i < definitions.length; i++) {
       if (definitions[i].getAdviceMode() != InterceptorDefinition.AdviceMode.ARGUMENT_REWRITE) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether any matching definition has an exit-phase callback; see {@link
+   * InterceptorDefinition#implementsExitCallbacks()}. */
+  private static boolean anyExitCallbacks(InterceptorDefinition[] definitions) {
+    for (int i = 0; i < definitions.length; i++) {
+      if (definitions[i].implementsExitCallbacks()) {
         return true;
       }
     }

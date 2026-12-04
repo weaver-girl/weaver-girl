@@ -1,6 +1,7 @@
 package com.github.cc11001100.weavergirl.api.interceptor;
 
 import com.github.cc11001100.weavergirl.api.pointcut.Pointcut;
+import java.lang.reflect.Method;
 import java.util.Objects;
 
 /**
@@ -242,6 +243,56 @@ public class InterceptorDefinition {
     this.catchExceptionTypeName = catchExceptionTypeName;
     this.aspectClassName = aspectClassName;
     this.callSiteTracking = false;
+    this.implementsExitCallbacks = computeExitCallbacks(interceptor);
+  }
+
+  /**
+   * Whether the interceptor implements any callback that only runs on the way out of an intercepted
+   * method ({@code after}, {@code onException} or {@code afterFinally}).
+   *
+   * <p>Computed once, from the interceptor's class, because the answer cannot change for a given
+   * instance. The engine uses it to skip the whole exit dispatch on a method whose hooks only want
+   * the {@code before} callback, which is the common shape of a lightweight observation point.
+   *
+   * <p>An interceptor that implements only inherited defaults is reported as having no exit
+   * callbacks: the interface's defaults are no-ops, so running them would change nothing.
+   */
+  private volatile boolean implementsExitCallbacks;
+
+  private static boolean computeExitCallbacks(Interceptor interceptor) {
+    if (interceptor == null) {
+      return false;
+    }
+    for (Method method : interceptor.getClass().getMethods()) {
+      // Match on the interface's own exit-callback signatures, not on the name alone: an
+      // interceptor may declare an unrelated overload (e.g. after(String)), and treating that as
+      // an implementation would only ever cost the optimisation, never correctness — but the
+      // distinction is what the contract promises.
+      if (method.getDeclaringClass() == Interceptor.class) {
+        continue; // the interface's default no-op is exactly the case this detects
+      }
+      String name = method.getName();
+      if (!name.equals("after") && !name.equals("onException") && !name.equals("afterFinally")) {
+        continue;
+      }
+      Class<?>[] parameterTypes = method.getParameterTypes();
+      if (parameterTypes.length == 1 && parameterTypes[0] == MethodInvocation.class) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether this definition's interceptor implements any exit-phase callback (see {@link
+   * #computeExitCallbacks}).
+   *
+   * @return true when at least one of {@code after}, {@code onException}, {@code afterFinally} is
+   *     implemented by the interceptor
+   * @since 1.0.0
+   */
+  public boolean implementsExitCallbacks() {
+    return implementsExitCallbacks;
   }
 
   /**

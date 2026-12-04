@@ -139,4 +139,58 @@ class InterceptorDefinitionValidationTest {
     assertTrue(left.toString().contains("same"));
     assertTrue(left.toString().contains("STANDARD"));
   }
+
+  @Test
+  void aBeforeOnlyInterceptorReportsNoExitCallbacks() {
+    // The engine skips the entire exit dispatch for a definition that reports false; a hook that
+    // implements after() being misreported here would silently never see its after() call.
+    Interceptor beforeOnly =
+        new Interceptor() {
+          @Override
+          public void before(MethodInvocation invocation) {}
+        };
+    InterceptorDefinition definition = new InterceptorDefinition("before", VALID_POINTCUT, beforeOnly);
+
+    assertFalse(definition.implementsExitCallbacks());
+  }
+
+  @Test
+  void eachExitCallbackMakesTheDefinitionReportExitCallbacks() {
+    Interceptor afterOnly =
+        new Interceptor() {
+          @Override
+          public void after(MethodInvocation invocation) {}
+        };
+    Interceptor onExceptionOnly =
+        new Interceptor() {
+          @Override
+          public void onException(MethodInvocation invocation) {}
+        };
+    Interceptor finallyOnly =
+        new Interceptor() {
+          @Override
+          public void afterFinally(MethodInvocation invocation) {}
+        };
+
+    assertTrue(
+        new InterceptorDefinition("after", VALID_POINTCUT, afterOnly).implementsExitCallbacks());
+    assertTrue(
+        new InterceptorDefinition("ex", VALID_POINTCUT, onExceptionOnly).implementsExitCallbacks());
+    assertTrue(
+        new InterceptorDefinition("fin", VALID_POINTCUT, finallyOnly).implementsExitCallbacks());
+  }
+
+  @Test
+  void anInterceptorThatOnlyCallsExitMethodsFromBeforeReportsNoExitCallbacks() {
+    // Declaring a method with a different signature must not be mistaken for an exit callback.
+    Interceptor lookalike =
+        new Interceptor() {
+          @Override
+          public void before(MethodInvocation invocation) {}
+
+          public void after(String notTheCallback) {}
+        };
+    assertFalse(
+        new InterceptorDefinition("lookalike", VALID_POINTCUT, lookalike).implementsExitCallbacks());
+  }
 }

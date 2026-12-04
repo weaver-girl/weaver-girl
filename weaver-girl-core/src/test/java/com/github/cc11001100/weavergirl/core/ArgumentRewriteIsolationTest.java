@@ -87,7 +87,8 @@ class ArgumentRewriteIsolationTest {
     try {
       Object result =
           InterceptAdvice.onMethodEnter(
-              Sample.class, method, new Sample(), new Object[] {"world"});
+              Sample.class, new Sample(), new Object[] {"world"},
+              "greet", "(Ljava/lang/String;)V");
       assertSame(
           InterceptAdvice.NOTHING,
           result,
@@ -126,7 +127,9 @@ class ArgumentRewriteIsolationTest {
 
     Method method = Sample.class.getMethod("greet", String.class);
     try {
-      InterceptAdvice.onMethodEnter(Sample.class, method, new Sample(), new Object[] {"world"});
+      InterceptAdvice.onMethodEnter(
+          Sample.class, new Sample(), new Object[] {"world"},
+          "greet", "(Ljava/lang/String;)V");
       assertEquals(1, standardCalls.get(), "STANDARD interceptors must keep working");
       assertEquals(0, rewriteCalls.get(), "ARGUMENT_REWRITE interceptors must stay skipped");
     } finally {
@@ -159,7 +162,8 @@ class ArgumentRewriteIsolationTest {
     Method method = Sample.class.getMethod("greet", String.class);
     // Success path: after/afterFinally must not fire for rewrite-mode definitions.
     InterceptAdvice.onMethodExit(
-        null, Sample.class, method, new Sample(), new Object[] {"world"}, null, "hello world");
+        null, Sample.class, new Sample(), new Object[] {"world"}, null, "hello world",
+        "greet", "(Ljava/lang/String;)V");
     assertArrayEquals(
         new boolean[] {false, false, false},
         fired,
@@ -168,7 +172,8 @@ class ArgumentRewriteIsolationTest {
     // Exception path: onException/afterFinally must not fire either.
     RuntimeException failure = new RuntimeException("boom");
     InterceptAdvice.onMethodExit(
-        null, Sample.class, method, new Sample(), new Object[] {"world"}, failure, null);
+        null, Sample.class, new Sample(), new Object[] {"world"}, failure, null,
+        "greet", "(Ljava/lang/String;)V");
     assertArrayEquals(
         new boolean[] {false, false, false},
         fired,

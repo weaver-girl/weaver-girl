@@ -8,7 +8,6 @@ import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.core.context.MdcInjector;
 import com.github.cc11001100.weavergirl.core.sampling.SamplingController;
 import com.github.cc11001100.weavergirl.core.status.HookTelemetry;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +78,20 @@ public class InterceptAdvice {
     public final String methodName;
     public final String className;
 
+    /**
+     * Whether any definition that matched wants an exit-phase callback (see {@link
+     * InterceptorHolder.DispatchView#anyExitCallbacks}). When false, exit has nothing to deliver:
+     * the whole callback loop, the call-site check and the return-value bookkeeping are skipped.
+     */
+    public final boolean anyExitCallbacks;
+
+    /**
+     * The JVM descriptor of the method, a constant substituted into the woven code. Exit passes it
+     * to the return-value snapshot path, which needs the return type but must not trigger a
+     * reflective lookup when snapshot recording is off.
+     */
+    public final String methodDescriptor;
+
     /** Public because the inlined advice constructs it in the application's package. */
     public EnterState(
         MethodInvocation invocation,
@@ -87,23 +100,53 @@ public class InterceptAdvice {
         InterceptorHolder.DispatchView dispatch,
         long generation,
         String methodName,
-        String className) {
+        String className,
+        String methodDescriptor) {
       this.methodName = methodName;
       this.className = className;
+      this.methodDescriptor = methodDescriptor;
+      this.anyExitCallbacks = dispatch != null && dispatch.anyExitCallbacks;
       this.invocation = invocation;
       this.mdc = mdc;
       this.cflowEntered = cflowEntered;
       this.dispatch = dispatch;
       this.generation = generation;
     }
+
+    /**
+     * Convenience constructor without a descriptor, kept for callers that only carry names.
+     *
+     * @param invocation the invocation this call is running
+     * @param mdc the MDC snapshot to restore
+     * @param cflowEntered whether a cflow frame was pushed
+     * @param dispatch the dispatch view resolved on entry
+     * @param generation the registry generation at entry
+     * @param methodName the intercepted method name
+     * @param className the intercepted class name
+     */
+    public EnterState(
+        MethodInvocation invocation,
+        MdcInjector.MdcSnapshot mdc,
+        boolean cflowEntered,
+        InterceptorHolder.DispatchView dispatch,
+        long generation,
+        String methodName,
+        String className) {
+      this(invocation, mdc, cflowEntered, dispatch, generation, methodName, className, null);
+    }
   }
 
   @Advice.OnMethodEnter(skipOn = MethodInvocation.class)
   public static Object onMethodEnter(
       @Advice.Origin Class<?> targetClass,
-      @Advice.Origin Method method,
+      // The reflective method is deliberately not bound: @Advice.Origin Method compiles to a
+      // Class.getMethod lookup plus a defensive copy on every invocation (~60 ns), and the woven
+      // code only ever needs the name and descriptor, both compile-time constants. Interceptors
+      // that want a Method resolve it lazily from the descriptor (MethodInvocation#getMethod).
       @Advice.This(optional = true) Object target,
-      @Advice.AllArguments Object[] arguments) {
+      @Advice.AllArguments Object[] arguments,
+      @Advice.Origin("#m") String weaverGirlMethodName,
+      @Advice.Origin("#d") String weaverGirlMethodDescriptor) {
     try {
       // Global kill-switch: one volatile read; when disabled, incur zero dispatch cost.
       // NOTHING rather than null: the exit advice then bails out immediately instead of taking
@@ -122,9 +165,14 @@ public class InterceptAdvice {
         return NOTHING;
       }
 
-      String methodName = method.getName();
+      // The method name and descriptor are compile-time constants substituted into the woven
+      // code, so neither costs anything. The reflective {@code method} parameter is deliberately
+      // never touched: reading it compiles to a Class.getMethod lookup plus a defensive copy on
+      // every call (~60 ns), and it is only needed for the rare path that inspects the signature.
+      String methodName = weaverGirlMethodName;
       String className = targetClass.getName();
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.DispatchView dispatch =
+          InterceptorHolder.dispatch(className, methodName);
       InterceptorDefinition[] defs = dispatch.definitions;
       if (defs.length == 0 || !dispatch.hasStandardDefs) {
         // Nothing can apply to this method in the current registry generation (or every match is
@@ -152,8 +200,12 @@ public class InterceptAdvice {
       // acquire+release pair costs ~38 ns — two ThreadLocal operations plus two full-field resets
       // — while a fresh MethodInvocation costs ~7 ns. The pool saves an allocation into a TLAB
       // and pays more than it saves, so the advice allocates.
-      MethodInvocation invocation =
-          new MethodInvocation(targetClass, methodName, method, target, arguments);
+      //
+      // The invocation carries the method's name and descriptor rather than the reflective
+      // Method. An interceptor that asks for the Method still gets it — resolved lazily, once —
+      // but a deployment whose hooks only read the name pays nothing for it.
+      MethodInvocation invocation = MethodInvocation.describedBy(
+          targetClass, methodName, weaverGirlMethodDescriptor, target, arguments);
 
       // Call-site capture is opt-in per definition: a stack walk plus a Class.forName costs about
       // 1 µs per call, so only a hook that actually reads getCallerClass() asks for it. Delegated to
@@ -267,7 +319,8 @@ public class InterceptAdvice {
           dispatch,
           InterceptorHolder.currentGeneration(),
           methodName,
-          className);
+          className,
+          weaverGirlMethodDescriptor);
     } catch (Throwable e) {
       // Never let any error (including OOM, StackOverflow) escape the advice
       return null;
@@ -279,11 +332,12 @@ public class InterceptAdvice {
   public static void onMethodExit(
       @Advice.Enter Object enterValue,
       @Advice.Origin Class<?> targetClass,
-      @Advice.Origin Method method,
       @Advice.This(optional = true) Object target,
       @Advice.AllArguments Object[] arguments,
       @Advice.Thrown(readOnly = false, typing = Assigner.Typing.DYNAMIC) Throwable throwable,
-      @Advice.Return(readOnly = false, typing = Assigner.Typing.DYNAMIC) Object returnValue) {
+      @Advice.Return(readOnly = false, typing = Assigner.Typing.DYNAMIC) Object returnValue,
+      @Advice.Origin("#m") String weaverGirlMethodName,
+      @Advice.Origin("#d") String weaverGirlMethodDescriptor) {
     try {
       // Enter found nothing to do (no applicable definitions, or not sampled): there is nothing
       // for exit to report either.
@@ -298,9 +352,27 @@ public class InterceptAdvice {
         return;
       }
 
-      // Resolved below from the carrier when enter handed one over; the reflective lookup here is
-      // only the fallback for the defensive paths (a MethodInvocation or a bare attachment map).
-      String methodName = null;
+      // The name and descriptor are compile-time constants in the woven code; the reflective
+      // {@code method} parameter is only consulted on the defensive fallback path below, so the
+      // normal path never pays the Class.getMethod lookup it compiles to.
+      String methodName = weaverGirlMethodName;
+
+      // A method whose hooks only want the before callback has nothing to deliver on the way out.
+      // The expensive exit work — the callback loop, the per-hook match re-check, the call-site
+      // branch and the return-value versioning — is cleared from the inlined bytecode as soon as
+      // the JIT can prove targets are not those definitions, so the common case here is two field
+      // reads and a branch. The cheap restores still run.
+      if (enterValue instanceof EnterState && !((EnterState) enterValue).anyExitCallbacks) {
+        EnterState entered = (EnterState) enterValue;
+        if (entered.mdc != null) {
+          MdcInjector.restore(entered.mdc);
+        }
+        if (entered.cflowEntered) {
+          PointcutExpression.exitCflow(
+              entered.className, entered.methodName);
+        }
+        return;
+      }
 
       // Resolve the invocation and the per-call state enter left behind:
       // - MethodInvocation: the skip path, which must return the invocation itself to skipOn.
@@ -325,11 +397,12 @@ public class InterceptAdvice {
         cflowEntered = state.cflowEntered;
         carried = state.dispatch;
         carriedGeneration = state.generation;
-        methodName = state.methodName;
       } else {
         // Defensive path: enter bailed out before it could hand anything over. The invocation is
-        // fresh, so there is nothing to release.
-        context = new MethodInvocation(targetClass, methodName, method, target, arguments);
+        // fresh, so there is nothing to release. It gets the same name and descriptor constants
+        // the normal path uses, so even this branch never forces a reflective lookup.
+        context = MethodInvocation.describedBy(
+            targetClass, methodName, weaverGirlMethodDescriptor, target, arguments);
         if (enterValue instanceof Map) {
           context.restoreAttachments((Map<String, Object>) enterValue);
         }
@@ -351,9 +424,6 @@ public class InterceptAdvice {
       }
 
       String className = targetClass.getName();
-      if (methodName == null) {
-        methodName = method.getName();
-      }
 
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
       if (registry == null) {
@@ -452,9 +522,16 @@ public class InterceptAdvice {
           // asks, so an application that never does pays only the atomic increment above.
           if (com.github.cc11001100.weavergirl.api.interceptor.ReturnVersion
               .snapshotRecordingEnabled()) {
+            // The return type comes from the descriptor without a reflective lookup; a return
+            // type is only needed here, on the opt-in snapshot path, when a deployment actually
+            // reads latestSnapshot().
             com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot snapshot =
                 new com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot(
-                    returnValue, version, methodName, method.getReturnType());
+                    returnValue,
+                    version,
+                    methodName,
+                    com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
+                        .returnType(targetClass, weaverGirlMethodDescriptor));
             context.setReturnSnapshot(snapshot);
             // Publish to the durable registry as well: a consumer reading it later cannot rely on
             // the per-call invocation.

@@ -50,7 +50,8 @@ class InterceptAdviceTest {
     Object[] args = new Object[0];
 
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), args);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), args,
+            method.getName(), "(Ljava/lang/String;)V");
 
     assertSame(
         InterceptAdvice.NOTHING,
@@ -81,7 +82,7 @@ class InterceptAdviceTest {
     InterceptorHolder.enterCallback();
     try {
       Object result =
-          InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+          InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
       assertSame(InterceptAdvice.NOTHING, result,
           "a call made from inside an interceptor callback must not be intercepted again");
       assertEquals(0, invocations.get(), "the interceptor must not run for a callback's nested call");
@@ -91,7 +92,7 @@ class InterceptAdviceTest {
 
     // Outside the callback the same call is intercepted normally.
     Object outside =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
     assertNotSame(InterceptAdvice.NOTHING, outside, "the guard must clear when the callback ends");
     assertEquals(1, invocations.get());
   }
@@ -123,7 +124,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertEquals(1, befores.get());
     assertFalse(
@@ -166,7 +167,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertEquals(2, befores.get(), "both timing-style around callbacks must run");
     assertFalse(
@@ -194,7 +195,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertInstanceOf(
         MethodInvocation.class,
@@ -225,7 +226,7 @@ class InterceptAdviceTest {
     // Call onMethodEnter for SampleClass — interceptor should NOT match
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertSame(
         InterceptAdvice.NOTHING,
@@ -240,7 +241,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertSame(
         InterceptAdvice.NOTHING,
@@ -268,7 +269,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertTrue(
         result instanceof InterceptAdvice.EnterState,
@@ -281,7 +282,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
 
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertSame(
         InterceptAdvice.NOTHING,
@@ -295,7 +296,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
 
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertSame(InterceptAdvice.NOTHING, result, "Nothing to do when the invocation is not sampled");
   }
@@ -320,7 +321,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertSame(InterceptAdvice.NOTHING, result);
     assertFalse(beforeCalled[0], "before() should not run when the method name does not match");
@@ -348,7 +349,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertTrue(result instanceof InterceptAdvice.EnterState);
     assertFalse(beforeCalled[0], "before() should be skipped while circuit breaker is open");
@@ -374,7 +375,8 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("echo", String.class);
     Object result =
         InterceptAdvice.onMethodEnter(
-            SampleClass.class, method, new SampleClass(), new Object[] {"x"});
+            SampleClass.class, new SampleClass(), new Object[] {"x"},
+            method.getName(), "(Ljava/lang/String;)V");
 
     assertTrue(result instanceof InterceptAdvice.EnterState);
     assertTrue(beforeCalled[0], "before() should run when the if() condition is true");
@@ -399,7 +401,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertTrue(result instanceof InterceptAdvice.EnterState);
     assertFalse(beforeCalled[0], "before() should be skipped when the if() condition is false");
@@ -431,7 +433,7 @@ class InterceptAdviceTest {
     try {
       Method method = SampleClass.class.getMethod("greet");
       Object result =
-          InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+          InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
       assertTrue(result instanceof InterceptAdvice.EnterState);
       assertTrue(
           beforeCalled[0], "before() should run when the cflow() condition matches a caller frame");
@@ -461,7 +463,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodEnter(
-                SampleClass.class, method, new SampleClass(), new Object[0]),
+                SampleClass.class, new SampleClass(), new Object[0],
+                method.getName(), "()V"),
         "before() throwing should be contained by the inner try/catch");
   }
 
@@ -485,7 +488,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertInstanceOf(
         MethodInvocation.class,
@@ -521,7 +524,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
     try {
       Object result =
-          InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+          InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
       assertNull(result, "Outer catch should swallow the exception and return null");
     } finally {
       // onMethodEnter pushed a cflow frame before the registry lookup threw; balance it out
@@ -552,9 +555,10 @@ class InterceptAdviceTest {
             interceptor));
 
     Method method = SampleClass.class.getMethod("greet");
-    // Signature: (invocation, class, method, target, args, throwable, returnValue)
+    // Signature: (invocation, class, target, args, throwable, returnValue, methodName, descriptor)
     InterceptAdvice.onMethodExit(
-        null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+        null, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+        "greet", "()Ljava/lang/String;");
 
     assertTrue(afterCalled[0], "after() should have been called even when invocation is null");
   }
@@ -582,7 +586,8 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     InterceptAdvice.onMethodExit(
-        invocation, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+        invocation, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+        "greet", "()Ljava/lang/String;");
 
     assertTrue(afterCalled[0], "after() should have been called");
   }
@@ -598,7 +603,8 @@ class InterceptAdviceTest {
         new MethodInvocation(SampleClass.class, "greet", new SampleClass(), new Object[0]);
 
     InterceptAdvice.onMethodExit(
-        invocation, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+        invocation, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+        "greet", "()Ljava/lang/String;");
 
     String methodKey = SampleClass.class.getName() + ".greet";
     com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot snapshot =
@@ -639,11 +645,12 @@ class InterceptAdviceTest {
     InterceptAdvice.onMethodExit(
         invocation,
         SampleClass.class,
-        method,
         new SampleClass(),
         new Object[0],
         testException,
-        null);
+        null,
+        "greet",
+        "()Ljava/lang/String;");
 
     assertTrue(onExceptionCalled[0], "onException() should have been called");
   }
@@ -658,11 +665,13 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                invocation, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"));
+                invocation, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"));
+                null, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
   }
 
   @Test
@@ -673,7 +682,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"));
+                null, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
   }
 
   @Test
@@ -693,7 +703,8 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     InterceptAdvice.onMethodExit(
-        null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+        null, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+        "greet", "()Ljava/lang/String;");
 
     assertFalse(afterCalled[0], "after() should not run when the method name does not match");
   }
@@ -720,7 +731,8 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     InterceptAdvice.onMethodExit(
-        null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+        null, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+        "greet", "()Ljava/lang/String;");
 
     assertFalse(afterCalled[0], "after() should be skipped while circuit breaker is open");
   }
@@ -744,7 +756,8 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("echo", String.class);
     InterceptAdvice.onMethodExit(
-        null, SampleClass.class, method, new SampleClass(), new Object[] {"x"}, null, "echo:x");
+        null, SampleClass.class, new SampleClass(), new Object[] {"x"}, null, "echo:x",
+        "echo", "()V");
 
     assertTrue(afterCalled[0], "after() should run when the if() condition is true");
   }
@@ -768,7 +781,8 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     InterceptAdvice.onMethodExit(
-        null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+        null, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+        "greet", "()Ljava/lang/String;");
 
     assertFalse(afterCalled[0], "after() should be skipped when the if() condition is false");
   }
@@ -800,9 +814,10 @@ class InterceptAdviceTest {
       // still present (not popped) when onMethodExit's interceptor loop runs, matching how
       // real weaving keeps the frame alive across the whole method body's execution.
       Object invocation =
-          InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+          InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
       InterceptAdvice.onMethodExit(
-          invocation, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello");
+          invocation, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+          "greet", "()Ljava/lang/String;");
       assertTrue(
           afterCalled[0], "after() should run when the cflow() condition matches a caller frame");
     } finally {
@@ -836,7 +851,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"));
+                null, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
     assertTrue(afterCalled[0], "after() should still run before afterFinally throws");
   }
 
@@ -858,7 +874,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"),
+                null, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
+                "greet", "()Ljava/lang/String;"),
         "after() throwing should be contained by the outer per-interceptor try/catch");
   }
 
@@ -880,13 +897,9 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null,
-                SampleClass.class,
-                method,
-                new SampleClass(),
-                new Object[0],
-                new RuntimeException("original"),
-                null));
+                null, SampleClass.class, new SampleClass(), new Object[0],
+                new RuntimeException("original"), null,
+                "greet", "()Ljava/lang/String;"));
   }
 
   @Test
@@ -910,13 +923,9 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null,
-                SampleClass.class,
-                method,
-                new SampleClass(),
-                new Object[0],
-                new RuntimeException("original"),
-                null));
+                null, SampleClass.class, new SampleClass(), new Object[0],
+                new RuntimeException("original"), null,
+                "greet", "()Ljava/lang/String;"));
     assertTrue(observedSuppressed[0], "isExceptionSuppressed() should be true after suppressException()");
   }
 
@@ -943,13 +952,9 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null,
-                SampleClass.class,
-                method,
-                new SampleClass(),
-                new Object[0],
-                new RuntimeException("original"),
-                "original-return"));
+                null, SampleClass.class, new SampleClass(), new Object[0],
+                new RuntimeException("original"), "original-return",
+                "greet", "()Ljava/lang/String;"));
     assertTrue(observedSuppressed[0], "isExceptionSuppressed() should be true after suppressException()");
     assertFalse(
         observedOverridden[0],
@@ -976,7 +981,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"));
+                null, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
     assertTrue(observedOverridden[0], "isReturnOverridden() should be true after setReturnValue()");
   }
 
@@ -1004,7 +1010,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                null, SampleClass.class, method, new SampleClass(), new Object[0], null, "hello"));
+                null, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
   }
 
   @Test
@@ -1037,13 +1044,8 @@ class InterceptAdviceTest {
     assertDoesNotThrow(
         () ->
             InterceptAdvice.onMethodExit(
-                nonNullInvocation,
-                SampleClass.class,
-                method,
-                new SampleClass(),
-                new Object[0],
-                null,
-                "hello"));
+                nonNullInvocation, SampleClass.class, new SampleClass(), new Object[0], null,
+                "hello", "greet", "()Ljava/lang/String;"));
   }
 
   // --- Helper sample class for testing ---
@@ -1088,7 +1090,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
     Object result =
         InterceptAdvice.onMethodEnter(
-            SampleClass.class, method, new SampleClass(), new Object[0]);
+            SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertTrue(
         result instanceof InterceptAdvice.EnterState,
@@ -1122,7 +1124,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
     Object result =
         InterceptAdvice.onMethodEnter(
-            SampleClass.class, method, new SampleClass(), new Object[0]);
+            SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertInstanceOf(
         MethodInvocation.class,
@@ -1180,7 +1182,7 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("greet");
     InterceptAdvice.onMethodEnter(
-        SampleClass.class, method, new SampleClass(), new Object[0]);
+        SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     java.util.List<String> expected = new java.util.ArrayList<>();
     expected.add("first");
@@ -1241,7 +1243,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
     Object result =
         InterceptAdvice.onMethodEnter(
-            SampleClass.class, method, new SampleClass(), new Object[0]);
+            SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     java.util.List<String> expected = new java.util.ArrayList<>();
     expected.add("first");
@@ -1279,7 +1281,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
     Object result =
         InterceptAdvice.onMethodEnter(
-            SampleClass.class, method, new SampleClass(), new Object[0]);
+            SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertInstanceOf(
         MethodInvocation.class, result, "Should return invocation when method is skipped");
@@ -1312,7 +1314,7 @@ class InterceptAdviceTest {
     Method method = SampleClass.class.getMethod("greet");
     Object result =
         InterceptAdvice.onMethodEnter(
-            SampleClass.class, method, new SampleClass(), new Object[0]);
+            SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
     assertInstanceOf(
         MethodInvocation.class,
@@ -1367,7 +1369,8 @@ class InterceptAdviceTest {
 
     Method method = SampleClass.class.getMethod("echo", String.class);
     // guard fails: args is null → before() must NOT run
-    InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), null);
+    InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), null,
+        method.getName(), "()V");
     assertFalse(beforeCalled[0], "and() must retain + enforce the if() condition of its operand");
   }
 
@@ -1399,7 +1402,8 @@ class InterceptAdviceTest {
     // guarded.greet() with null args fails its if() condition; staticOther.greet() has no runtime
     // condition and matches — the OR must still fire.
     Method method = SampleClass.class.getMethod("greet");
-    InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), null);
+    InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), null,
+        method.getName(), "()V");
     assertTrue(
         beforeCalled[0],
         "or() right operand (no runtime condition) must not be blocked by the guarded left operand");
@@ -1436,7 +1440,7 @@ class InterceptAdviceTest {
     PointcutExpression.enterCflow(SampleClass.class.getName(), "greet");
     try {
       Method method = SampleClass.class.getMethod("greet");
-      InterceptAdvice.onMethodEnter(SampleClass.class, method, new SampleClass(), new Object[0]);
+      InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
       assertFalse(
           beforeCalled[0],
           "cflow() inside an and() composition must be evaluated: alone in the stack, greet() has "
