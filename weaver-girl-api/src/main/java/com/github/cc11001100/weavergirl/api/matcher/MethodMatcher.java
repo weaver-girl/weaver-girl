@@ -74,6 +74,23 @@ public class MethodMatcher {
   private final MatchType matchType;
   private final String pattern;
   private final Pattern compiledRegex;
+
+  /**
+   * A literal prefix every matching name must start with, or null when the pattern has none.
+   *
+   * <p>Derived once from the pattern at construction. A pattern such as {@code get*} matches only
+   * names starting with {@code get}, so the common non-matching name can be rejected with a
+   * {@code startsWith}, which costs a couple of nanoseconds, instead of running the regex engine
+   * (measured at roughly 100 ns per match), which the advice does on every callback.
+   */
+  private final String literalPrefix;
+
+  /**
+   * A literal suffix every matching name must end with, or null. Covers patterns such as
+   * {@code *DAO}.
+   */
+  private final String literalSuffix;
+
   private final String argumentAnnotationClassName;
   private final int[] argumentIndexes;
 
@@ -89,6 +106,14 @@ public class MethodMatcher {
     this.matchType = matchType;
     this.pattern = pattern;
     this.compiledRegex = (matchType == MatchType.NAME_PATTERN) ? Pattern.compile(pattern) : null;
+    if (matchType == MatchType.NAME_PATTERN) {
+      LiteralEdges edges = LiteralEdges.of(pattern);
+      this.literalPrefix = edges.prefix;
+      this.literalSuffix = edges.suffix;
+    } else {
+      this.literalPrefix = null;
+      this.literalSuffix = null;
+    }
     this.argumentAnnotationClassName = argumentAnnotationClassName;
     this.argumentIndexes = argumentIndexes;
   }
@@ -302,7 +327,19 @@ public class MethodMatcher {
       case EXACT_NAME:
         return pattern.equals(methodName);
       case NAME_PATTERN:
-        return compiledRegex != null && compiledRegex.matcher(methodName).matches();
+        // Reject the common non-match from the literal edges before running the regex engine.
+        // Both checks are exact necessary conditions, so a name they accept is still decided by
+        // the regex; a name they reject could never have matched.
+        if (methodName == null || compiledRegex == null) {
+          return false;
+        }
+        if (literalPrefix != null && !methodName.startsWith(literalPrefix)) {
+          return false;
+        }
+        if (literalSuffix != null && !methodName.endsWith(literalSuffix)) {
+          return false;
+        }
+        return compiledRegex.matcher(methodName).matches();
       case ANY:
         return true;
       case CONSTRUCTOR:

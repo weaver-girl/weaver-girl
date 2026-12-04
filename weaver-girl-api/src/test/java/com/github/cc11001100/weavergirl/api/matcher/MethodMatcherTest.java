@@ -337,4 +337,42 @@ class MethodMatcherTest {
   static class OtherHolder {
     @interface MarkerAnnotation {}
   }
+
+  /**
+   * The literal-edge fast path is only a rejection filter: every name the regex would accept must
+   * still be accepted, whatever shape the pattern has. A false rejection would silently drop a
+   * hook on the hot path, which is the worst failure mode this class has.
+   */
+  @Test
+  void theLiteralEdgeFilterNeverRejectsANameTheRegexAccepts() {
+    String[] patterns = {
+      "get.*", ".*DAO", "find.*", "^get.*", ".*rk", "work.*", ".*work", "ge.*t", "g.t.*",
+      "[gs]et.*", "(get|set).*", "a.b.*", "typename", ".*", ".*get.*Value", "^.*$"
+    };
+    String[] names = {
+      "work", "getUser", "UserDAO", "find", "findAll", "grk", "get", "gt", "gtt", "setX", "set",
+      "abc", "typename", "anyName", "getValue", "getXValue", "e", ""
+    };
+    for (String pattern : patterns) {
+      MethodMatcher matcher = MethodMatcher.byNamePattern(pattern);
+      for (String name : names) {
+        boolean regexSays = java.util.regex.Pattern.compile(pattern).matcher(name).matches();
+        assertEquals(
+            regexSays,
+            matcher.matches(name),
+            "pattern '" + pattern + "' on name '" + name + "' must keep the regex verdict");
+      }
+    }
+  }
+
+  @Test
+  void aLiteralPrefixRejectsTheCommonNonMatchCheaply() {
+    MethodMatcher getters = MethodMatcher.byNamePattern("get.*");
+    assertTrue(getters.matches("getUser"), "a prefixed name still matches");
+    assertFalse(getters.matches("setUser"), "a different prefix is rejected without the regex");
+
+    MethodMatcher daos = MethodMatcher.byNamePattern(".*DAO");
+    assertTrue(daos.matches("UserDAO"), "a suffixed name still matches");
+    assertFalse(daos.matches("UserDao"), "a different suffix is rejected without the regex");
+  }
 }
