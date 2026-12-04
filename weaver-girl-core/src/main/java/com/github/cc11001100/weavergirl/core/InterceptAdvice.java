@@ -248,15 +248,22 @@ public class InterceptAdvice {
           } else {
             // Invoke @Before / non-around callbacks before any @Around advice.
             long hookStart = HookTelemetry.startNanos();
+            // One thread-local lookup serves both the enter and the exit of this callback window:
+            // the slot is the thread's depth counter itself, so incrementing and decrementing it
+            // needs no second lookup. That is the point of callbackDepthSlot(), and this is the hot
+            // per-callback path it was written for.
+            int[] callbackDepth = InterceptorHolder.callbackDepthSlot();
+            callbackDepth[0]++;
             try {
-              InterceptorHolder.enterCallback();
               def.getInterceptor().before(invocation);
               HookTelemetry.record(def.getName(), true, hookStart);
             } catch (Throwable e) {
               InterceptorHolder.logInterceptorError(def.getName(), "before", e);
               HookTelemetry.record(def.getName(), false, hookStart);
             } finally {
-              InterceptorHolder.exitCallback();
+              if (callbackDepth[0] > 0) {
+                callbackDepth[0]--;
+              }
             }
           }
         }
@@ -285,11 +292,14 @@ public class InterceptAdvice {
           // Mark invocation as proceedable before invoking around advice
           invocation.setProceedable(true);
           int depthBefore = invocation.getProceedDepth();
-          InterceptorHolder.enterCallback();
+          int[] callbackDepth = InterceptorHolder.callbackDepthSlot();
+          callbackDepth[0]++;
           try {
             def.getInterceptor().around(invocation);
           } finally {
-            InterceptorHolder.exitCallback();
+            if (callbackDepth[0] > 0) {
+              callbackDepth[0]--;
+            }
           }
           if (invocation.getProceedDepth() == depthBefore) {
             proceedAllowed = false;

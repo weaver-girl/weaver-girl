@@ -315,3 +315,11 @@ ByteBuddy 每次调用都会给 `@Advice.AllArguments` **新建**一个数组（
 新增 `MethodInvocation.forWovenCall(...)` 供内联 advice 专用：直接采用 ByteBuddy 的数组，不做拷贝。公开构造函数与 `getArguments()` 的防御性拷贝语义**不变**（调用方自己传进来的数组仍必须被复制，否则 hook 改参数会反过来改到调用方的数组）。
 
 实测收益在噪声内（约 1–2 ns）；保留它是因为它删掉的是**一次确定多余的分配**，而测试 `publicConstructorsCopyTheArgumentArrayButTheWovenFactoryDoesNot` 钉住了两边的不同语义。
+
+### 第八轮：每个 hook 回调少一次 ThreadLocal 查找
+
+`InterceptorHolder.callbackDepthSlot()` 本来就是为这件事写的（注释写明"取一次避免每次回调再查"），但 advice 一直没用它：每个 `before`/`around` 回调都是 `enterCallback()` + `exitCallback()` 两次 `ThreadLocal.get()`。
+
+改为每个回调取一次 slot，直接 `++`/`--`。收益在噪声内（约 1 ns），但删掉的是每次回调一次确定的查找。
+
+**一个被我自己否决的方向**：我一度想进一步把"重入守卫检查"和"深度自增"也合并成一次查找。那会要求把入口的守卫窗口一直保持到 exit——这是**语义错误**，窗口必须只覆盖 hook 回调本身，否则 service 方法里调用 repository 时，repository 的 hook 会全部被当成"重入"而静默跳过。回退后测试全绿，以此确认窗口范围不变。
