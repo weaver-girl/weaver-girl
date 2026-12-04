@@ -94,6 +94,7 @@
              the CI build JDK, 17+). -->
         <java.version>1.8</java.version>
 
+        <asm.version>9.7.1</asm.version>
         <byte-buddy.version>1.18.17</byte-buddy.version>
         <slf4j.version>2.0.20</slf4j.version>
         <jmh.version>1.37</jmh.version>
@@ -123,6 +124,14 @@
                 <groupId>net.bytebuddy</groupId>
                 <artifactId>byte-buddy-agent</artifactId>
                 <version>${byte-buddy.version}</version>
+            </dependency>
+            <!-- The self-designed weave engine rewrites bytecode with ASM directly. Byte Buddy
+                 ships its own shaded ASM; this is the standalone one the engine owns, so the
+                 engine no longer depends on Byte Buddy's internals for its hot path. -->
+            <dependency>
+                <groupId>org.ow2.asm</groupId>
+                <artifactId>asm</artifactId>
+                <version>${asm.version}</version>
             </dependency>
 
             <!-- SLF4J -->

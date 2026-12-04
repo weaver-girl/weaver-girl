@@ -27,6 +27,13 @@
             <artifactId>byte-buddy</artifactId>
         </dependency>
 
+        <!-- The self-designed weave engine. It rewrites bytecode itself, so the hook path no
+             longer inherits Byte Buddy's inlining limits or its shaded ASM. -->
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+        </dependency>
+
         <!-- SLF4J -->
         <dependency>
             <groupId>org.slf4j</groupId>

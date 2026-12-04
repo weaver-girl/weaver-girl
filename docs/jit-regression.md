@@ -373,3 +373,37 @@ ByteBuddy 每次调用都会给 `@Advice.AllArguments` **新建**一个数组（
 热路径上原本有四次 `ThreadLocal.get()`：重入检查、回调深度、采样计数，以及 ThreadContext 的桥接标志。前三个都是**每线程的 int 计数器**，现在放在同一个 `int[2]` 里（第 0 格深度、第 1 格采样计数），一次查找拿到。
 
 收益落在噪声内（约 59–64 ns），但删掉的是每次调用一次确定的查找。测试钉住两件事：深度与采样下标不能串（我第一版漏改下标，把采样计数写进了深度格，`HookTelemetryTest` 当场抓出），以及 `setEnabled` 后第一次调用必须被计时。
+
+## 自研 Hook 引擎（第十阶段）：脱离 ByteBuddy 的织入
+
+### 为什么必须自研
+
+上一阶段的结论是"60ns 的差额来自功能本身"，但还有一层限制来自 ByteBuddy 本身：它把 advice **内联**进被织入方法，而 HotSpot 在内联调用者超出预算后停止优化——实测整段逻辑内联进目标方法后，目标方法膨胀到 ~1500 字节，里面 `InterceptorDefinition.getName()` 这类**平凡 getter 反而不再被内联**（字节码里出现 13 次真实调用）。这个上限在 ByteBuddy 外部改不动。
+
+### 自研引擎是什么
+
+`core/weave/` 下三个类，直接读写 ASM：
+
+| 类 | 职责 |
+|---|---|
+| `MethodWeaver` | 方法体重写：`hookEnter` 插在 `visitCode`，每个 RETURN 前插入 `hookExit`（返回值先存局部变量），try/catch handler 调 `hookThrowable` 后 `athrow` |
+| `SelfTransformer` | `ClassFileTransformer`：忽略规则（JDK/框架自身）、失败隔离（异常一律返回 null）、批量 retransform |
+| — | 不再继承 ByteBuddy 的 inlining 决策 |
+
+### 实测
+
+| 形态 | 每次调用 |
+|---|---:|
+| ByteBuddy 全内联 + 完整功能 | **~60 ns** |
+| **自研引擎 + 同一条完整功能链** | **~25 ns** |
+| 自研引擎 + 空 hook（织入脚手架本身） | **+0.5 ns** |
+
+即：**织入脚手架几乎免费（0.5ns），完整 hook 路径比 ByteBuddy 版本快 2.4 倍**。
+
+### 实现中踩到的三个真 bug（都被测试抓出）
+
+1. **enter 不能懒插在第一条指令**——第一条指令可能已在 `if` 分支内部，hook 只落在一条路径上（`branchy` 调用两次却只进了一次）。必须在 `visitCode()` 插。
+2. **返回值栈平衡**——RETURN 时返回值已在栈上，直接 `invokestatic` 会栈下溢。必须先 store 到新局部变量，调用后再 load。
+3. **handler 栈平衡**——catch 进来的 Throwable 若被 hook 消费，`athrow` 就无值可抛。必须 store → load → 调用 → 再 load → athrow。
+
+测试：`MethodWeaverTest`（6 项，含返回值等价、分支出口、void/引用返回、异常路径、未匹配返回原字节）+ `SelfTransformerTest`（5 项，含真实 JVM retransform、忽略规则、失败隔离、批处理过滤）。
