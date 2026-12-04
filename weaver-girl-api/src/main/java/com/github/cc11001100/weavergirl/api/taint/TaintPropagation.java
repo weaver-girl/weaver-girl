@@ -133,6 +133,21 @@ public final class TaintPropagation {
   }
 
   /**
+   * {@code Arrays.copyOf}/{@code copyOfRange}: the new array inherits the source's taint on the
+   * copied window {@code [from,to)}, rebased to zero. Produced by the raw fold transformer.
+   */
+  public static void propagateArrayCopy(Object dest, Object source, int from, int to) {
+    if (dest == null || source == null) {
+      return;
+    }
+    int length = dest instanceof char[] ? ((char[]) dest).length
+        : dest instanceof byte[] ? ((byte[]) dest).length : 0;
+    java.util.ArrayList<TaintBridge.Range> out = new java.util.ArrayList<TaintBridge.Range>();
+    copyLenient(out, source, -from, from, Math.min(to, from + length));
+    TaintBridge.setRanges(dest, out);
+  }
+
+  /**
    * {@code String.getChars(int, int, char[], int)}: the copied window lands at {@code destOffset}
    * in a caller-owned array. Marks that already covered the written window are dropped (the new
    * characters replaced them) and everything outside it is kept.

@@ -78,5 +78,33 @@ public final class TaintInstrumentation {
             .transform(new TaintTransformers.ScheduledExecutorTransformer());
 
     builder.installOn(instrumentation);
+
+    // The JDK fold classes (Base64 encoder/decoder) are Java 21 bytecode the AgentBuilder does not
+    // reliably re-define; a raw transformer + retransform hooks them (verified).
+    try {
+      instrumentation.addTransformer(TaintFoldTransformer.INSTANCE, true);
+      for (Class<?> c : instrumentation.getAllLoadedClasses()) {
+        String n = c.getName();
+        if ((n.equals("java.util.Base64$Decoder") || n.equals("java.util.Base64$Encoder")
+                || n.equals("java.util.Arrays"))
+            && instrumentation.isModifiableClass(c)) {
+          instrumentation.retransformClasses(c);
+        }
+      }
+      java.util.Arrays.copyOf(new char[0], 0); // force-load Arrays
+      // Base64 may not be loaded yet; force-load then retransform so the hooks apply either way.
+      java.util.Base64.getEncoder();
+      java.util.Base64.getDecoder();
+      for (Class<?> c : instrumentation.getAllLoadedClasses()) {
+        String n = c.getName();
+        if ((n.equals("java.util.Base64$Decoder") || n.equals("java.util.Base64$Encoder")
+                || n.equals("java.util.Arrays"))
+            && instrumentation.isModifiableClass(c)) {
+          instrumentation.retransformClasses(c);
+        }
+      }
+    } catch (Throwable ignored) {
+      // fold hooks are optional; taint still works without them
+    }
   }
 }
