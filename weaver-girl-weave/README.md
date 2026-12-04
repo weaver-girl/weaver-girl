@@ -225,3 +225,14 @@ hookSkipCheck(Object carried) -> boolean
 **为什么 skip 尾块必须在 try 外**：尾块若落在守卫范围内，handler 会捕获它自己发出的 exit 调用。
 
 两个测试钉住语义：`aSkipSignalJumpsPastTheBodyAndReturnsTheHooksValue`（body 副作用计数为 0）、`aFalseSkipCheckLetsTheBodyRunNormally`。
+
+### 重载与构造器的精确匹配（76 → 15 项失败）
+
+| 修复 | 根因 |
+|---|---|
+| plan 携带方法 **descriptor** | 只按方法名建 plan 会选中所有重载（`process(String)` 与 `process(int)` 互相误织） |
+| `byConstructor(签名)` 走 loaded 路径 | 构造器不在 `getDeclaredMethods()` 里，签名 matcher 会静默匹配不到；改遍历 `getDeclaredConstructors()` |
+| 构造器的 `matchRuntime` 传参数类型 | 传 null 时无参构造器也匹配 `byConstructor(String,int)` |
+| `constructorExit` 接受 `EnterState` | 之前只认 `MethodInvocation`，而 `methodEnter` 返回的是 `EnterState`，`after()` 从不执行 |
+
+core 在引擎路径下从 76 项失败降到 15 项；默认路径 1521 项全绿。

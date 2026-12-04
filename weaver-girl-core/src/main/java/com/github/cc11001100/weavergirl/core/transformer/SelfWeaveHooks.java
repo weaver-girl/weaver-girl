@@ -159,21 +159,15 @@ public final class SelfWeaveHooks {
    */
   public static void constructorExit(Object carried, String className) {
     Class<?> targetClass = loadClass(className);
-    if (Boolean.getBoolean("weavergirl.weave.debugPlan")) {
-      System.err.println("CTOR-EXIT carried=" + (carried == null ? "null" : carried.getClass().getSimpleName())
-          + " class=" + className + " resolved=" + (targetClass != null));
-    }
     try {
-      if (!(carried instanceof com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation)) {
+      if (carried == InterceptAdvice.NOTHING || carried == null) {
         return;
       }
-      com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation context =
-          (com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation) carried;
-      // Run the after callbacks the same way the method exit does, against the invocation entry
-      // built. A constructor has no return value to replace, so only the invocation matters.
+      // The enter result is the EnterState carrier, not the invocation itself; exitOutOfLine
+      // accepts either, and a constructor has no return value to replace, so only the invocation
+      // and its after callbacks matter.
       Object[] replaced = {null, null};
-      InterceptAdvice.exitOutOfLine(
-          carried, targetClass, null, null, replaced, "<init>", null);
+      InterceptAdvice.exitOutOfLine(carried, targetClass, null, null, replaced, "<init>", "()V");
     } catch (Throwable ignored) {
       // A constructor's completion must never be affected by a hook.
     }

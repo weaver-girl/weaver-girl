@@ -318,7 +318,17 @@ public class InterceptAdvice {
         }
         if (def.getPointcut()
             .matchRuntime(
-                className, methodName, null, arguments, null, null, target)) {
+                className,
+                methodName,
+                // A constructor's pointcut may name its parameter types (byConstructor(String,int));
+                // passing null would let it match every constructor of the class.
+                "<init>".equals(methodName)
+                    ? parameterTypesOfDescribedMethod(targetClass, weaverGirlMethodDescriptor)
+                    : null,
+                arguments,
+                null,
+                null,
+                target)) {
           if (!InterceptorHolder.shouldInvoke(def.getName())) {
             continue; // circuit breaker is open
           }

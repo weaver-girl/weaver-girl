@@ -186,6 +186,24 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
   /** Emits one plan per declared method the matcher selects. */
   private void appendMatchingMethods(
       List<MethodWeaver.Plan> plans, Class<?> loaded, MethodMatcher matcher, MethodWeaver.Mode mode) {
+    if (matcher.getMatchType() == MethodMatcher.MatchType.CONSTRUCTOR) {
+      // Constructors are not methods: getDeclaredMethods never returns them, so a signature-carrying
+      // byConstructor matcher would silently match nothing.
+      java.lang.reflect.Constructor<?>[] constructors = loaded.getDeclaredConstructors();
+      for (int i = 0; i < constructors.length; i++) {
+        java.lang.reflect.Constructor<?> constructor = constructors[i];
+        try {
+          if (matcher.matches("<init>", constructor.getParameterTypes())) {
+            plans.add(
+                new MethodWeaver.Plan(
+                    "<init>", descriptorOf(constructor), HOOK_OWNER, mode, hookNamesFor(mode)));
+          }
+        } catch (Throwable unmatchable) {
+          // A matcher that cannot decide does not select it.
+        }
+      }
+      return;
+    }
     java.lang.reflect.Method[] methods = loaded.getDeclaredMethods();
     for (int i = 0; i < methods.length; i++) {
       java.lang.reflect.Method method = methods[i];
@@ -194,7 +212,15 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       }
       try {
         if (matchesMethod(matcher, method)) {
-          plans.add(new MethodWeaver.Plan(method.getName(), null, HOOK_OWNER, mode, hookNamesFor(mode)));
+          // The descriptor is carried too: a plan that names only the method would select every
+          // overload of it, and a signature matcher selected exactly one.
+          plans.add(
+              new MethodWeaver.Plan(
+                  method.getName(),
+                  descriptorOf(method),
+                  HOOK_OWNER,
+                  mode,
+                  hookNamesFor(mode)));
         }
       } catch (Throwable unmatchable) {
         // A matcher that cannot decide does not select the method.
@@ -236,6 +262,60 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       }
     }
     return false;
+  }
+
+  /** The JVM descriptor of a reflective constructor, for a plan that must not match its siblings. */
+  private static String descriptorOf(java.lang.reflect.Constructor<?> constructor) {
+    StringBuilder out = new StringBuilder("(");
+    for (Class<?> parameter : constructor.getParameterTypes()) {
+      out.append(descriptorOf(parameter));
+    }
+    return out.append(")V").toString();
+  }
+
+  /** The JVM descriptor of a reflective method, for a plan that must not match its overloads. */
+  private static String descriptorOf(java.lang.reflect.Method method) {
+    StringBuilder out = new StringBuilder("(");
+    for (Class<?> parameter : method.getParameterTypes()) {
+      out.append(descriptorOf(parameter));
+    }
+    out.append(')').append(descriptorOf(method.getReturnType()));
+    return out.toString();
+  }
+
+  /** The JVM field descriptor of one type. */
+  private static String descriptorOf(Class<?> type) {
+    if (type == void.class) {
+      return "V";
+    }
+    if (type == boolean.class) {
+      return "Z";
+    }
+    if (type == byte.class) {
+      return "B";
+    }
+    if (type == char.class) {
+      return "C";
+    }
+    if (type == short.class) {
+      return "S";
+    }
+    if (type == int.class) {
+      return "I";
+    }
+    if (type == long.class) {
+      return "J";
+    }
+    if (type == float.class) {
+      return "F";
+    }
+    if (type == double.class) {
+      return "D";
+    }
+    if (type.isArray()) {
+      return "[" + descriptorOf(type.getComponentType());
+    }
+    return "L" + type.getName().replace('.', '/') + ";";
   }
 
   /** Loads the class being planned without initializing it, or null when it is not loadable here. */
@@ -288,7 +368,12 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       case EXACT_NAME:
         return methodMatcher.getPattern();
       case CONSTRUCTOR:
-        return "<init>";
+        // A constructor matcher may name a signature (byConstructor(String,int)); emitting "<init>"
+        // without a descriptor would select every constructor of the class. It falls through to
+        // the loaded-class path when the pattern carries parameters.
+        return methodMatcher.getPattern() == null || !methodMatcher.getPattern().contains("(")
+            ? "<init>"
+            : null;
       default:
         // SIGNATURE is deliberately excluded: its pattern carries parameter types, so a name alone
         // would select every overload of that method. It is decided against the loaded class.
