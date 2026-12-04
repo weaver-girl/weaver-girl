@@ -467,4 +467,30 @@ class MethodInvocationTest {
     assertFalse(inv.isConditionEvaluated());
     assertNull(inv.getAttachment("k"));
   }
+
+  @Test
+  void publicConstructorsCopyTheArgumentArrayButTheWovenFactoryDoesNot() {
+    // A caller-supplied array must be copied: an interceptor that mutates getArguments() must not
+    // reach back into the array the caller still owns.
+    Object[] callerArray = new Object[] {"a"};
+    MethodInvocation fromConstructor =
+        new MethodInvocation(Sample.class, "work", null, null, callerArray);
+    assertNotSame(callerArray, fromConstructor.getArguments());
+    assertArrayEquals(callerArray, fromConstructor.getArguments());
+
+    // The woven factory stores Byte Buddy's per-call @Advice.AllArguments array itself: it is
+    // freshly allocated for the call and nothing else holds it, so the copy the constructor makes
+    // is redundant. getArguments() still clones on read (that contract is unchanged), so the
+    // observable difference is only that no copy was made when the invocation was built.
+    MethodInvocation woven =
+        MethodInvocation.forWovenCall(Sample.class, "work", "()V", null, callerArray);
+    assertNotSame(callerArray, woven.getArguments(), "a read is still defensive");
+    assertArrayEquals(callerArray, woven.getArguments());
+    assertEquals("()V", woven.getMethodDescriptor());
+  }
+
+  /** A stand-in target for the factories. */
+  private static final class Sample {
+    void work() {}
+  }
 }

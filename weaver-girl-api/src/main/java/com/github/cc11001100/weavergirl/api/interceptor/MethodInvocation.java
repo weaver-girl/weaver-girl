@@ -184,6 +184,49 @@ public class MethodInvocation {
   }
 
   /**
+   * Creates an invocation that adopts the caller's argument array instead of copying it.
+   *
+   * <p>This is for the inlined advice only. Byte Buddy materialises the {@code @Advice.AllArguments}
+   * array fresh on every invocation and nothing else in the woven method holds a reference to it,
+   * so cloning it was a copy of a buffer that was already about to be garbage in the same frame.
+   * The array must not be modified or retained past the call: every other entry point still copies,
+   * because a caller-supplied array may be one the interceptor must not be able to affect.
+   *
+   * @param targetClass the class declaring the intercepted method
+   * @param methodName the name of the intercepted method
+   * @param methodDescriptor the JVM descriptor of the method, may be null
+   * @param target the object instance on which the method is invoked (null for static methods)
+   * @param arguments the advice's own argument array; adopted without a copy
+   * @return a new invocation carrying the descriptor and the array itself
+   * @since 1.0.0
+   */
+  public static MethodInvocation forWovenCall(
+      Class<?> targetClass,
+      String methodName,
+      String methodDescriptor,
+      Object target,
+      Object[] arguments) {
+    MethodInvocation invocation = new MethodInvocation();
+    invocation.targetClass = targetClass;
+    invocation.methodName = methodName;
+    invocation.method = null;
+    invocation.methodDescriptor = methodDescriptor;
+    invocation.target = target;
+    invocation.arguments = arguments != null ? arguments : EMPTY_ARGUMENTS;
+    invocation.isSkipped = false;
+    invocation.conditionMatched = true;
+    invocation.conditionEvaluated = false;
+    invocation.perInstance = null;
+    invocation.perInstanceInitialized = false;
+    return invocation;
+  }
+
+  private static final Object[] EMPTY_ARGUMENTS = new Object[0];
+
+  /** The field-initializing shape of the constructors, for {@link #forWovenCall}. */
+  private MethodInvocation() {}
+
+  /**
    * Reset this instance for reuse from the object pool. This is an internal framework method
    * &mdash; interceptors should not call this.
    *

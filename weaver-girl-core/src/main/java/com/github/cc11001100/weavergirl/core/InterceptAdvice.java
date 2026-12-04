@@ -213,7 +213,7 @@ public class InterceptAdvice {
       // The invocation carries the method's name and descriptor rather than the reflective
       // Method. An interceptor that asks for the Method still gets it — resolved lazily, once —
       // but a deployment whose hooks only read the name pays nothing for it.
-      MethodInvocation invocation = MethodInvocation.describedBy(
+      MethodInvocation invocation = MethodInvocation.forWovenCall(
           targetClass, methodName, weaverGirlMethodDescriptor, target, arguments);
 
       // Call-site capture is opt-in per definition: a stack walk plus a Class.forName costs about
@@ -410,7 +410,7 @@ public class InterceptAdvice {
         // Defensive path: enter bailed out before it could hand anything over. The invocation is
         // fresh, so there is nothing to release. It gets the same name and descriptor constants
         // the normal path uses, so even this branch never forces a reflective lookup.
-        context = MethodInvocation.describedBy(
+        context = MethodInvocation.forWovenCall(
             targetClass, methodName, weaverGirlMethodDescriptor, target, arguments);
         if (enterValue instanceof Map) {
           context.restoreAttachments((Map<String, Object>) enterValue);

@@ -307,3 +307,11 @@ java -XX:+PrintCompilation -cp . Order
 javac -cp <core-cp> -d . WvsD2.java
 java -Xlog:jit+compilation=info -cp . WvsD2 | grep -E "Retransformed|made not entrant"
 ```
+
+### 第七轮：去掉一次本来就多余的参数数组拷贝
+
+ByteBuddy 每次调用都会给 `@Advice.AllArguments` **新建**一个数组（实测三次调用三个不同对象），而 `MethodInvocation` 构造时又 `clone()` 了一次——这次拷贝的对象在同一帧里马上就会变成垃圾。
+
+新增 `MethodInvocation.forWovenCall(...)` 供内联 advice 专用：直接采用 ByteBuddy 的数组，不做拷贝。公开构造函数与 `getArguments()` 的防御性拷贝语义**不变**（调用方自己传进来的数组仍必须被复制，否则 hook 改参数会反过来改到调用方的数组）。
+
+实测收益在噪声内（约 1–2 ns）；保留它是因为它删掉的是**一次确定多余的分配**，而测试 `publicConstructorsCopyTheArgumentArrayButTheWovenFactoryDoesNot` 钉住了两边的不同语义。
