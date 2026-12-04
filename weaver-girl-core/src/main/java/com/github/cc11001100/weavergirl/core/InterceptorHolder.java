@@ -832,7 +832,7 @@ public class InterceptorHolder {
    * when it returns.
    */
   private static final ThreadLocal<int[]> CALLBACK_DEPTH =
-      ThreadLocal.withInitial(() -> new int[1]);
+      ThreadLocal.withInitial(() -> new int[2]);
 
   /**
    * Per-thread carrier the exit shell fills with {@code [throwable, returnValue]} for the
@@ -847,6 +847,20 @@ public class InterceptorHolder {
 
   private static final ThreadLocal<Object[]> EXIT_RESULT =
       ThreadLocal.withInitial(() -> new Object[2]);
+
+  /**
+   * The advice's per-thread hot-path state: {@code [re-entrancy depth, telemetry sample counter]}.
+   *
+   * <p>Three things the advice needs on every intercepted call previously cost three thread-local
+   * lookups — the re-entrancy check, the callback depth, and the telemetry sampling counter. They
+   * are all per-thread counters, so one lookup returns all of them. The slot is the same array the
+   * depth and the sampler mutate, so no caller has to fetch it twice.
+   *
+   * @return {@code [depth, sampleCounter]} owned by this thread
+   */
+  public static int[] threadSlot() {
+    return CALLBACK_DEPTH.get();
+  }
 
   /** True when this thread is inside an interceptor callback; the advice must not re-enter. */
   public static boolean isInCallback() {

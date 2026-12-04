@@ -47,7 +47,9 @@ public final class HookTelemetry {
     // Start a fresh sampling window, so the first call after every enable/disable is timed. That
     // keeps the behaviour predictable for a caller that toggles telemetry and immediately measures,
     // and costs one thread-local removal at a config change, not per call.
-    SAMPLE_SLOT.remove();
+    // The counter now lives in the advice's shared per-thread slot; reset it so the first call
+    // after the toggle is timed (the advice treats counter 0 as "sample this one").
+    com.github.cc11001100.weavergirl.core.InterceptorHolder.threadSlot()[1] = 0;
   }
 
   /**
@@ -81,10 +83,6 @@ public final class HookTelemetry {
   private static final int TIMING_INTERVAL =
       Math.max(1, Integer.getInteger("weavergirl.hook.timingInterval", TIMING_INTERVAL_DEFAULT));
 
-  /** Per-thread sample counter, so the sampling decision costs one increment, not an atomic. */
-  private static final ThreadLocal<int[]> SAMPLE_SLOT =
-      ThreadLocal.withInitial(() -> new int[1]);
-
   /**
    * Take the pre-callback timestamp, or {@code 0} when this call is not being timed.
    *
@@ -98,13 +96,16 @@ public final class HookTelemetry {
     if (!isEnabled()) {
       return 0L;
     }
-    int[] slot = SAMPLE_SLOT.get();
-    // The first call on a thread is always timed, so a caller asking once (a test, a smoke check,
-    // the first request after startup) still gets a real duration.
-    if (slot[0] != 0 && ++slot[0] % TIMING_INTERVAL != 0) {
+    // The sampling counter rides in the same per-thread array as the re-entrancy depth, so the
+    // caller's own advice has already fetched it; the slot is read here only when telemetry is on.
+    int[] slot = com.github.cc11001100.weavergirl.core.InterceptorHolder.threadSlot();
+    // Index 1 is this sampler's counter; index 0 is the re-entrancy depth the advice is using in
+    // the same array. The first call on a thread is always timed, so a caller asking once (a test,
+    // a smoke check, the first request after startup) still gets a real duration.
+    if (slot[1] != 0 && ++slot[1] % TIMING_INTERVAL != 0) {
       return 0L;
     }
-    slot[0]++;
+    slot[1]++;
     return System.nanoTime();
   }
 
