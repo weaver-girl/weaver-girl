@@ -102,9 +102,17 @@ public class ThreadContext {
    */
   public static void putAll(Map<String, Object> values) {
     CONTEXT.get().putAll(values);
+    // The flag means "this thread has at least one bridge value", so it must be true when ANY of
+    // the bridge keys is present and non-empty. Refreshing it per key would let the last key
+    // overwrite an earlier key's verdict: putAll({traceId: "abc", spanId: ""}) would report
+    // "no bridge value" even though the thread carries a trace id.
     for (String key : BRIDGE_KEYS) {
       if (values.containsKey(key)) {
-        refreshBridgeFlag(key, values.get(key));
+        String text = String.valueOf(values.get(key));
+        if (values.get(key) != null && !"".equals(text)) {
+          HAS_BRIDGE.get()[0] = true;
+          return;
+        }
       }
     }
   }

@@ -2,6 +2,7 @@ package com.github.cc11001100.weavergirl.api.context;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -172,5 +173,25 @@ class ThreadContextTest {
     ThreadContext.clear();
     Map<String, Object> captured = ThreadContext.capture();
     assertTrue(captured.isEmpty());
+  }
+
+  @Test
+  void putAllReportsABridgeValueWhenAnyBridgeKeyIsSet() {
+    // The flag drives the advice's MDC fast path: if it says "no bridge value", the MDC bridge is
+    // skipped entirely and a trace id set through putAll would never reach the logging context.
+    // A per-key refresh could let the last key overwrite the first one's verdict.
+    ThreadContext.clear();
+    Map<String, Object> values = new HashMap<>();
+    values.put("traceId", "abc");
+    values.put("spanId", "");
+    ThreadContext.putAll(values);
+    assertTrue(ThreadContext.hasAnyBridgeValue(), "traceId is set, so a bridge value exists");
+
+    ThreadContext.clear();
+    Map<String, Object> emptyValues = new HashMap<>();
+    emptyValues.put("traceId", "");
+    emptyValues.put("tenantId", null);
+    ThreadContext.putAll(emptyValues);
+    assertFalse(ThreadContext.hasAnyBridgeValue(), "every bridge value is empty or null");
   }
 }
