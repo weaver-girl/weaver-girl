@@ -46,16 +46,25 @@ class MethodWeaverTest {
   /** Loads the woven copy under a distinct name so its hooks resolve from the test loader. */
   private static Class<?> load(String className, byte[] bytes) throws Exception {
     // The parent is the test loader, so the woven class resolves Hooks to the one shared by the
-    // test assertions. Only the woven class itself is defined here.
+    // test assertions. Only the woven class itself is defined here; it must be defined *before*
+    // the parent gets a chance, because the fixture package is on both loaders and the parent
+    // already holds the unwoven original.
     ClassLoader parent = MethodWeaverTest.class.getClassLoader();
     ClassLoader loader =
         new ClassLoader(parent) {
           @Override
-          protected Class<?> findClass(String name) throws ClassNotFoundException {
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
             if (name.equals(className)) {
-              return defineClass(name, bytes, 0, bytes.length);
+              Class<?> loaded = findLoadedClass(name);
+              if (loaded == null) {
+                loaded = defineClass(name, bytes, 0, bytes.length);
+              }
+              if (resolve) {
+                resolveClass(loaded);
+              }
+              return loaded;
             }
-            return super.findClass(name);
+            return super.loadClass(name, resolve);
           }
         };
     return loader.loadClass(className);
@@ -220,5 +229,83 @@ class MethodWeaverTest {
             },
             0);
     return writer.toByteArray();
+  }
+
+  @Test
+  void aConstructorIsWovenWithoutATryCatch() throws Exception {
+    // A try/catch around a constructor body is illegal: the super() call cannot be inside one.
+    // Weaving a constructor with NO_THROWABLE must still run the hooks and construct the object.
+    Hooks.reset();
+    byte[] bytes = classBytes(appfixture.Constructed.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forConstructors(Hooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType = load("appfixture.Constructed", renamed(woven, "appfixture/Constructed"));
+
+    Object instance = wovenType.getDeclaredConstructor(int.class).newInstance(7);
+    assertEquals(7, wovenType.getField("value").getInt(instance), "the constructor must still run");
+    assertEquals(1, Hooks.enters);
+    assertEquals(1, Hooks.exits);
+    assertEquals(0, Hooks.throwables, "a constructor must never be given a catch handler");
+  }
+
+  @Test
+  void aClassInitializerIsWovenWithoutATryCatchOrBeingSkippable() throws Exception {
+    Hooks.reset();
+    byte[] bytes = classBytes(appfixture.WithStaticInit.class);
+    MethodWeaver.Plan plan =
+        MethodWeaver.Plan.forStaticInitializer(Hooks.class.getName().replace('.', '/'));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType =
+        load("appfixture.WithStaticInit", renamed(woven, "appfixture/WithStaticInit"));
+
+    // Force initialization: the class initializer must run, and must have run the hooks.
+    java.lang.reflect.Field field = wovenType.getField("initialized");
+    assertEquals(42, field.getInt(null), "class initialization must complete");
+    assertEquals(1, Hooks.enters);
+    assertEquals(1, Hooks.exits);
+    assertEquals(0, Hooks.throwables, "a class initializer must never be given a catch handler");
+  }
+
+  @Test
+  void anEnterOnlyPlanEmitsTheEnterCallAndNoExitCall() throws IOException {
+    // Asserted on the emitted bytecode, not by running it: the question is which calls the engine
+    // emitted for this mode, and that is visible without a loader dance.
+    byte[] bytes = classBytes(Target.class);
+    String owner = Hooks.class.getName().replace('.', '/');
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            Collections.singletonList(
+                MethodWeaver.Plan.forMethod("loop", owner, MethodWeaver.Mode.ENTER_ONLY)));
+    String body = callsIn(woven, "loop", "(J)J");
+    assertTrue(body.contains(owner + ".hookEnter"), "ENTER_ONLY must emit the enter call:\n" + body);
+    assertFalse(body.contains(owner + ".hookExit"), "ENTER_ONLY must not emit the exit call");
+    assertFalse(body.contains(owner + ".hookThrowable"), "ENTER_ONLY must not emit a handler");
+  }
+
+  /** The method calls of one method, one per line, for asserting which calls were emitted. */
+  private static String callsIn(byte[] classFile, String method, String descriptor) {
+    final StringBuilder out = new StringBuilder();
+    new org.objectweb.asm.ClassReader(classFile)
+        .accept(
+            new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+              @Override
+              public org.objectweb.asm.MethodVisitor visitMethod(
+                  int access, String name, String desc, String sig, String[] exceptions) {
+                if (!name.equals(method) || !desc.equals(descriptor)) {
+                  return null;
+                }
+                return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                  @Override
+                  public void visitMethodInsn(
+                      int opcode, String owner, String n, String d, boolean itf) {
+                    out.append(owner).append('.').append(n).append('\n');
+                  }
+                };
+              }
+            },
+            0);
+    return out.toString();
   }
 }

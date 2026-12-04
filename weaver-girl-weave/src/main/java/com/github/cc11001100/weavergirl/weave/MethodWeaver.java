@@ -61,15 +61,37 @@ public final class MethodWeaver {
    * @param exitDescriptor the descriptor of the exit hook, a no-argument void method
    * @param throwableDescriptor the descriptor of the throwable hook, taking one Throwable
    */
+  /**
+   * Which parts of the enter/exit/throwable protocol to emit.
+   *
+   * <p>Constructors and class initializers cannot be wrapped in a try/catch: a {@code <init>} may
+   * not put its {@code super()} call inside one, and a {@code <clinit>} is neither skippable nor
+   * resumable, so an exception in a static initializer cannot be intercepted and rethrown the way
+   * a normal method's can. Those two shapes therefore weave with {@link #NO_THROWABLE}. Expressing
+   * the choice as a mode keeps the weaving rules in one place instead of in five advice classes.
+   */
+  public enum Mode {
+    /** enter, exit on every return, and a try/catch calling the throwable hook. */
+    STANDARD,
+    /** enter and exit on every return, no try/catch (constructors and class initializers). */
+    NO_THROWABLE,
+    /** enter only (a hook that observes the call before it runs). */
+    ENTER_ONLY,
+    /** exit only (a hook that observes a return or a thrown exception). */
+    EXIT_ONLY
+  }
+
   public static final class Plan {
     private final String methodName;
     private final String methodDescriptor;
     private final String hookOwner;
+    private final Mode mode;
 
-    Plan(String methodName, String methodDescriptor, String hookOwner) {
+    Plan(String methodName, String methodDescriptor, String hookOwner, Mode mode) {
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.hookOwner = hookOwner;
+      this.mode = mode;
     }
 
     /**
@@ -81,7 +103,29 @@ public final class MethodWeaver {
      * @return a plan for that method
      */
     public static Plan forMethod(String name, String hookOwner) {
-      return new Plan(name, null, hookOwner);
+      return new Plan(name, null, hookOwner, Mode.STANDARD);
+    }
+
+    /**
+     * Plan with an explicit weaving mode.
+     *
+     * @param name the method name to weave
+     * @param hookOwner the internal name of the hook holder
+     * @param mode which protocol parts to emit
+     * @return a plan for that method
+     */
+    public static Plan forMethod(String name, String hookOwner, Mode mode) {
+      return new Plan(name, null, hookOwner, mode);
+    }
+
+    /** A plan that selects constructors: no try/catch, because {@code super()} cannot be inside one. */
+    public static Plan forConstructors(String hookOwner) {
+      return new Plan("<init>", null, hookOwner, Mode.NO_THROWABLE);
+    }
+
+    /** A plan that selects the class initializer: no try/catch, and it cannot be skipped. */
+    public static Plan forStaticInitializer(String hookOwner) {
+      return new Plan("<clinit>", null, hookOwner, Mode.NO_THROWABLE);
     }
 
     String hookOwner() {
@@ -94,6 +138,10 @@ public final class MethodWeaver {
 
     String methodDescriptor() {
       return methodDescriptor;
+    }
+
+    Mode mode() {
+      return mode;
     }
 
     /** Whether this plan selects the named method with the given descriptor. */
@@ -268,7 +316,9 @@ public final class MethodWeaver {
       // already be inside a branch (an `if` whose condition was consumed), and the hook would end
       // up only on one path — measured as one enter for a method called twice.
       super.visitCode();
-      enterOnce();
+      if (plan.mode() != Mode.EXIT_ONLY) {
+        enterOnce();
+      }
     }
 
     private void enterOnce() {
@@ -276,14 +326,22 @@ public final class MethodWeaver {
         return;
       }
       entered = true;
-      super.visitLabel(tryStart);
+      if (plan.mode() != Mode.EXIT_ONLY && plan.mode() != Mode.ENTER_ONLY) {
+        super.visitLabel(tryStart);
+      }
       super.visitMethodInsn(
           Opcodes.INVOKESTATIC, plan.hookOwner(), ENTER, noArgVoid(), false);
     }
 
     @Override
     public void visitInsn(int opcode) {
-      if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN) {
+      // Some producers emit an instruction before visitCode; the enter hook still has to land
+      // before the body, so it is also attempted here (enterOnce is idempotent).
+      if (plan.mode() != Mode.EXIT_ONLY) {
+        enterOnce();
+      }
+      if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN
+          && plan.mode() != Mode.ENTER_ONLY) {
         if (opcode == Opcodes.RETURN) {
           super.visitMethodInsn(
               Opcodes.INVOKESTATIC, plan.hookOwner(), EXIT, noArgVoid(), false);
@@ -301,7 +359,9 @@ public final class MethodWeaver {
 
     @Override
     public void visitMaxs(int maxStack, int maxLocals) {
-      if (entered) {
+      // The handler is only emitted for STANDARD: a constructor's super() call and a class
+      // initializer's body cannot live inside a try/catch at the JVM level.
+      if (entered && plan.mode() == Mode.STANDARD) {
         // The range has to be registered before the handler label is visited, so the verifier sees
         // the Throwable on the stack where the handler starts.
         super.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");

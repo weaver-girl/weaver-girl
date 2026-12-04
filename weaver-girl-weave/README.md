@@ -128,3 +128,21 @@ transformer.retransform(new Class<?>[]{ Target.class });
 形态（method / constructor / field / catch / static-init / argument-rewrite）逐个迁到本引擎：
 `MethodWeaver` 已覆盖普通方法，其余五种各有不同的方法体形态（构造器无返回值、`<clinit>` 无参数、
 field advice 在 getter/setter 上、catch advice 本身就在 handler 里）。
+
+## 织入模式（Mode）
+
+不同的方法形态有不同的 JVM 约束，所以 plan 带一个 mode：
+
+| Mode | 生成内容 | 用于 |
+|---|---|---|
+| `STANDARD` | enter + 每个 RETURN 的 exit + try/catch 调 throwable hook | 普通方法 |
+| `NO_THROWABLE` | enter + 每个 RETURN 的 exit，**无 try/catch** | 构造器、`<clinit>` |
+| `ENTER_ONLY` | 只有 enter | 只观测调用的 hook |
+| `EXIT_ONLY` | 只有 exit（返回/异常） | 只观测结果的 hook |
+
+`NO_THROWABLE` 存在的原因是 JVM 的硬约束：`<init>` 的 `super()` 调用不能放进 try 块内；
+`<clinit>` 抛出的是 `ExceptionInInitializerError`，既不可跳过也不可恢复。早期用 ByteBuddy 时
+这两点表现为 `.make()` 抛 `IllegalStateException` 后**整次织入被静默丢弃**——那是另一种形态的失败。
+
+对应测试：`aConstructorIsWovenWithoutATryCatch`、`aClassInitializerIsWovenWithoutATryCatchOrBeingSkippable`、
+`anEnterOnlyPlanEmitsTheEnterCallAndNoExitCall`。
