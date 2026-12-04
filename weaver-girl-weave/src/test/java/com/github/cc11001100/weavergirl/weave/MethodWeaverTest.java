@@ -36,6 +36,33 @@ class MethodWeaverTest {
       throwables++;
     }
 
+    // Signatures the engine emits for the protocols that carry method identity.
+    public static Object methodEnter(
+        String c, String m, String d, Object target, Object[] args) {
+      enters++;
+      return null;
+    }
+
+    public static Object[] methodExit(
+        Object carried, String c, Throwable thrown, Object returned, String m, String d) {
+      exits++;
+      return new Object[] {thrown, returned};
+    }
+
+    public static void methodThrowable(Object carried, Throwable thrown, String c, String d) {
+      throwables++;
+    }
+
+    /** The constructor / class-initializer pair: enter(className), exitOnly(carried). */
+    public static Object methodEnterOnly(String c) {
+      enters++;
+      return null;
+    }
+
+    public static void methodExitOnly(Object carried) {
+      exits++;
+    }
+
     static void reset() {
       enters = 0;
       exits = 0;
@@ -124,7 +151,9 @@ class MethodWeaverTest {
     byte[] woven =
         MethodWeaver.weave(
             bytes, java.util.Collections.singletonList(planFor("loop")));
-    Class<?> wovenType = load("weave.target.Target", renamed(woven, "weave/target/Target"));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
 
     Object instance = wovenType.getDeclaredConstructor().newInstance();
     long actual = (long) wovenType.getMethod("loop", long.class).invoke(instance, 3L);
@@ -140,7 +169,9 @@ class MethodWeaverTest {
     Hooks.reset();
     byte[] bytes = classBytes(Target.class);
     byte[] woven = MethodWeaver.weave(bytes, java.util.Collections.singletonList(planFor("branchy")));
-    Class<?> wovenType = load("weave.target.Target", renamed(woven, "weave/target/Target"));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
 
     Object instance = wovenType.getDeclaredConstructor().newInstance();
     assertEquals(10, (int) wovenType.getMethod("branchy", int.class).invoke(instance, 5));
@@ -155,7 +186,9 @@ class MethodWeaverTest {
     Hooks.reset();
     byte[] bytes = classBytes(Target.class);
     byte[] woven = MethodWeaver.weave(bytes, java.util.Arrays.asList(planFor("nothing"), planFor("greet")));
-    Class<?> wovenType = load("weave.target.Target", renamed(woven, "weave/target/Target"));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
 
     Object instance = wovenType.getDeclaredConstructor().newInstance();
     wovenType.getMethod("nothing").invoke(instance);
@@ -170,7 +203,9 @@ class MethodWeaverTest {
     Hooks.reset();
     byte[] bytes = classBytes(Target.class);
     byte[] woven = MethodWeaver.weave(bytes, java.util.Collections.singletonList(planFor("boomOnNegative")));
-    Class<?> wovenType = load("weave.target.Target", renamed(woven, "weave/target/Target"));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
 
     Object instance = wovenType.getDeclaredConstructor().newInstance();
     assertEquals(6, (int) wovenType.getMethod("boomOnNegative", int.class).invoke(instance, 5));
@@ -202,7 +237,13 @@ class MethodWeaverTest {
   }
 
   private static MethodWeaver.Plan planFor(String methodName) {
-    return MethodWeaver.Plan.forMethod(methodName, Hooks.class.getName().replace('.', '/'));
+    // The identity-carrying trio: these tests exercise the same protocol the production hooks use.
+    return new MethodWeaver.Plan(
+        methodName,
+        null,
+        Hooks.class.getName().replace('.', '/'),
+        MethodWeaver.Mode.CARRY,
+        new MethodWeaver.HookNames("methodEnter", "methodExit", "methodThrowable"));
   }
 
   /**
@@ -210,6 +251,15 @@ class MethodWeaverTest {
    * (the engine weaves in place, as the agent does); it only rewrites the class name.
    */
   private static byte[] renamed(byte[] woven, String to) {
+    return renamed(woven, to, false);
+  }
+
+  /**
+   * Renames the class. {@code keepName} is for the CARRY path, whose handler frame names the
+   * receiver's class: renaming would leave a frame that describes a class the method does not
+   * belong to, and the verifier rejects it.
+   */
+  private static byte[] renamed(byte[] woven, String to, boolean keepName) {
     // COMPUTE_FRAMES: the class name changes, so frames captured against the old name are stale.
     org.objectweb.asm.ClassWriter writer =
         new org.objectweb.asm.ClassWriter(org.objectweb.asm.ClassWriter.COMPUTE_FRAMES) {
@@ -224,7 +274,7 @@ class MethodWeaverTest {
               @Override
               public void visit(
                   int version, int access, String name, String sig, String sup, String[] itf) {
-                super.visit(version, access, to, sig, sup, itf);
+                super.visit(version, access, keepName ? name : to, sig, sup, itf);
               }
             },
             0);
@@ -238,7 +288,10 @@ class MethodWeaverTest {
     Hooks.reset();
     byte[] bytes = classBytes(appfixture.Constructed.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forConstructors(Hooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "<init>", null, Hooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.NO_THROWABLE,
+            new MethodWeaver.HookNames("methodEnter", "methodExitOnly", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("appfixture.Constructed", renamed(woven, "appfixture/Constructed"));
 
@@ -254,7 +307,10 @@ class MethodWeaverTest {
     Hooks.reset();
     byte[] bytes = classBytes(appfixture.WithStaticInit.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forStaticInitializer(Hooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "<clinit>", null, Hooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.NO_THROWABLE,
+            new MethodWeaver.HookNames("methodEnterOnly", "methodExitOnly", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType =
         load("appfixture.WithStaticInit", renamed(woven, "appfixture/WithStaticInit"));
@@ -277,7 +333,9 @@ class MethodWeaverTest {
         MethodWeaver.weave(
             bytes,
             Collections.singletonList(
-                MethodWeaver.Plan.forMethod("loop", owner, MethodWeaver.Mode.ENTER_ONLY)));
+                new MethodWeaver.Plan(
+            "loop", null, owner, MethodWeaver.Mode.ENTER_ONLY,
+            new MethodWeaver.HookNames("hookEnter", "unusedExit", "unusedThrowable"))));
     String body = callsIn(woven, "loop", "(J)J");
     assertTrue(body.contains(owner + ".hookEnter"), "ENTER_ONLY must emit the enter call:\n" + body);
     assertFalse(body.contains(owner + ".hookExit"), "ENTER_ONLY must not emit the exit call");
@@ -311,8 +369,10 @@ class MethodWeaverTest {
 
   /** Hooks for the argument-rewrite tests: each leaves a changed array behind. */
   public static final class RewriteHooks {
-    public static void hookEnter(Object[] arguments) {
-      arguments[0] = rewritten(args0(arguments[0]));
+    public static void rewriteArguments(String c, String m, String d, Object[] arguments) {
+      if (arguments.length > 0) {
+        arguments[0] = rewritten(arguments[0]);
+      }
     }
 
     private static Object args0(Object original) {
@@ -339,8 +399,10 @@ class MethodWeaverTest {
     // back into the parameter slots. A failure here shows up as the body seeing the original value.
     byte[] bytes = classBytes(appfixture.RewriteTarget.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forArgumentRewrite(
-            "echoInt", RewriteHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "echoInt", null, RewriteHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            new MethodWeaver.HookNames("rewriteArguments", "unusedExit", "unusedThrowable"));
     byte[] woven =
         MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("appfixture.RewriteInt", renamed(woven, "appfixture/RewriteInt"));
@@ -354,8 +416,10 @@ class MethodWeaverTest {
   void argumentRewriteReplacesAReferenceArgument() throws Exception {
     byte[] bytes = classBytes(appfixture.RewriteTarget.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forArgumentRewrite(
-            "echoRef", RewriteHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "echoRef", null, RewriteHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            new MethodWeaver.HookNames("rewriteArguments", "unusedExit", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("appfixture.RewriteRef", renamed(woven, "appfixture/RewriteRef"));
 
@@ -370,8 +434,10 @@ class MethodWeaverTest {
     // primitive: the slot arithmetic for boxing and write-back has to stay aligned across both.
     byte[] bytes = classBytes(appfixture.RewriteTarget.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forArgumentRewrite(
-            "echoMixed", RewriteHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "echoMixed", null, RewriteHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            new MethodWeaver.HookNames("rewriteArguments", "unusedExit", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("appfixture.RewriteMixed", renamed(woven, "appfixture/RewriteMixed"));
 
@@ -388,8 +454,11 @@ class MethodWeaverTest {
   public static final class CatchHooks {
     static volatile boolean swallow;
 
-    public static Throwable hookThrowable(Throwable thrown) {
-      return swallow ? null : new IllegalStateException("replaced: " + thrown.getMessage());
+    public static Object[] hookThrowable(
+        String className, String methodName, String descriptor, Throwable thrown) {
+      return swallow
+          ? new Object[] {null, null}
+          : new Object[] {new IllegalStateException("replaced: " + thrown.getMessage()), null};
     }
   }
 
@@ -398,7 +467,10 @@ class MethodWeaverTest {
     CatchHooks.swallow = false;
     byte[] bytes = classBytes(Target.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forCatch("boomOnNegative", CatchHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "boomOnNegative", null, CatchHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.CATCH,
+            new MethodWeaver.HookNames("unusedEnter", "unusedExit", "hookThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("weave.target.CatchReplaced", renamed(woven, "weave/target/CatchReplaced"));
 
@@ -418,7 +490,10 @@ class MethodWeaverTest {
     CatchHooks.swallow = true;
     byte[] bytes = classBytes(Target.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forCatch("boomOnNegative", CatchHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "boomOnNegative", null, CatchHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.CATCH,
+            new MethodWeaver.HookNames("unusedEnter", "unusedExit", "hookThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("weave.target.CatchSwallowed", renamed(woven, "weave/target/CatchSwallowed"));
 
@@ -439,7 +514,9 @@ class MethodWeaverTest {
     byte[] woven =
         MethodWeaver.weave(
             bytes,
-            Collections.singletonList(MethodWeaver.Plan.forCatch("boomString", owner)));
+            Collections.singletonList(new MethodWeaver.Plan(
+            "boomString", null, owner, MethodWeaver.Mode.CATCH,
+            new MethodWeaver.HookNames("unusedEnter", "unusedExit", "hookThrowable"))));
     Class<?> wovenType =
         load("appfixture.ThrowingShapes", renamed(woven, "appfixture/ThrowingShapes"));
     Object instance = wovenType.getDeclaredConstructor().newInstance();
@@ -450,13 +527,13 @@ class MethodWeaverTest {
 
   /** Accessor hooks: the write is replaced on entry, the read on exit. */
   public static final class FieldHooks {
-    public static void hookEnter(Object[] arguments) {
+    public static void fieldEnter(String c, String m, String d, Object[] arguments) {
       if (arguments.length > 0 && arguments[0] instanceof Integer) {
         arguments[0] = (Integer) arguments[0] + 10;
       }
     }
 
-    public static Object hookExit(Object returned) {
+    public static Object fieldExit(Object returned) {
       return returned instanceof Integer ? (Integer) returned + 100 : returned;
     }
   }
@@ -465,8 +542,10 @@ class MethodWeaverTest {
   void aFieldSetterIsGivenTheRewrittenValueOnEntry() throws Exception {
     byte[] bytes = classBytes(appfixture.FieldTarget.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forFieldAccessor(
-            "setValue", FieldHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "setValue", null, FieldHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.FIELD_ACCESSOR,
+            new MethodWeaver.HookNames("fieldEnter", "fieldExit", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     // Defined under the fixture's own name in a private loader: the woven class references its own
     // field by the original name, so renaming the class would break the getfield.
@@ -483,8 +562,10 @@ class MethodWeaverTest {
   void aFieldGetterReturnIsReplacedOnExit() throws Exception {
     byte[] bytes = classBytes(appfixture.FieldTarget.class);
     MethodWeaver.Plan plan =
-        MethodWeaver.Plan.forFieldAccessor(
-            "getValue", FieldHooks.class.getName().replace('.', '/'));
+        new MethodWeaver.Plan(
+            "getValue", null, FieldHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.FIELD_ACCESSOR,
+            new MethodWeaver.HookNames("fieldEnter", "fieldExit", "unusedThrowable"));
     byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
     Class<?> wovenType = load("appfixture.FieldTarget", woven);
 

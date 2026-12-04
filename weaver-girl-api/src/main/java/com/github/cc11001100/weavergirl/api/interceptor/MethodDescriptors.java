@@ -140,6 +140,18 @@ public final class MethodDescriptors {
    * @param descriptor the method descriptor (e.g. {@code (Ljava/lang/String;I)V})
    * @return the parameter types, or null if the descriptor is malformed
    */
+  /**
+   * The parameter types of a method descriptor, for a caller that needs them without a Method.
+   *
+   * @param owner the declaring class, used to load reference types
+   * @param descriptor the method descriptor
+   * @return the parameter types, or an empty array when the descriptor is unusable
+   */
+  public static Class<?>[] parameterTypesOf(Class<?> owner, String descriptor) {
+    Class<?>[] types = parameterTypes(owner, descriptor);
+    return types == null ? new Class<?>[0] : types;
+  }
+
   static Class<?>[] parameterTypes(Class<?> owner, String descriptor) {
     if (descriptor == null || descriptor.isEmpty() || descriptor.charAt(0) != '(') {
       return null;

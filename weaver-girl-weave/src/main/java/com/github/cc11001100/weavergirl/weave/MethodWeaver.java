@@ -108,7 +108,16 @@ public final class MethodWeaver {
      * read is the return, a setter takes the value as its argument and returns nothing. Both are
      * expressed by the same two hooks, so one mode covers the accessor pair.
      */
-    FIELD_ACCESSOR
+    FIELD_ACCESSOR,
+    /**
+     * A method whose enter hook returns a value the exit and throwable hooks receive.
+     *
+     * <p>Most advice carries state from entry to exit — the invocation built on entry, the field
+     * being read, the cflow frame pushed. The engine stores that value in a synthetic local and
+     * passes it to {@code hookExit(carried)} and, on the exceptional path,
+     * {@code hookThrowable(carried, throwable, methodName, descriptor)}.
+     */
+    CARRY
   }
 
   public static final class Plan {
@@ -116,12 +125,50 @@ public final class MethodWeaver {
     private final String methodDescriptor;
     private final String hookOwner;
     private final Mode mode;
+    private final HookNames hookNames;
 
-    Plan(String methodName, String methodDescriptor, String hookOwner, Mode mode) {
+    /**
+     * Creates a plan directly; the named factories cover the common shapes.
+     *
+     * @param methodName the method name to weave
+     * @param methodDescriptor the exact descriptor, or null for any
+     * @param hookOwner the internal name of the hook holder
+     * @param mode which protocol parts to emit
+     */
+    public Plan(String methodName, String methodDescriptor, String hookOwner, Mode mode) {
+      this(methodName, methodDescriptor, hookOwner, mode,
+          new HookNames(ENTER, EXIT, THROWABLE));
+    }
+
+    /**
+     * Creates a plan whose hooks are named by the holder rather than by the engine's defaults.
+     *
+     * @param methodName the method name to weave
+     * @param methodDescriptor the exact descriptor, or null for any
+     * @param hookOwner the internal name of the hook holder
+     * @param mode which protocol parts to emit
+     * @param hookNames the hook method names the holder offers
+     */
+    public Plan(
+        String methodName,
+        String methodDescriptor,
+        String hookOwner,
+        Mode mode,
+        HookNames hookNames) {
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.hookOwner = hookOwner;
       this.mode = mode;
+      this.hookNames = hookNames;
+    }
+
+    /**
+     * The hook names this plan uses.
+     *
+     * @return the entry, exit and throwable hook names
+     */
+    public HookNames hookNames() {
+      return hookNames;
     }
 
     /**
@@ -195,6 +242,17 @@ public final class MethodWeaver {
       return new Plan(name, null, hookOwner, Mode.FIELD_ACCESSOR);
     }
 
+    /**
+     * A plan whose enter hook returns a value the exit and throwable hooks receive.
+     *
+     * @param name the method name to weave
+     * @param hookOwner the internal name of the hook holder
+     * @return a plan with the carry protocol
+     */
+    public static Plan forCarry(String name, String hookOwner) {
+      return new Plan(name, null, hookOwner, Mode.CARRY);
+    }
+
     public String hookOwner() {
       return hookOwner;
     }
@@ -229,6 +287,39 @@ public final class MethodWeaver {
   /** @see #ENTER */
   public static final String THROWABLE = "hookThrowable";
 
+  /**
+   * Hook names a plan can carry when the holder does not use the conventional trio.
+   *
+   * <p>The engine's default names are the bare protocol steps; a holder that offers several
+   * protocols (one pair per join-point shape) names each pair after the shape instead. Carrying
+   * the names on the plan keeps the engine from having to know which shape a caller picked.
+   */
+  public static final class HookNames {
+    /** The entry hook. */
+    public final String enter;
+    /** The exit hook. */
+    public final String exit;
+    /** The throwable hook. */
+    public final String throwable;
+
+    /**
+     * Creates a hook-name trio.
+     *
+     * @param enter the entry hook name
+     * @param exit the exit hook name
+     * @param throwable the throwable hook name
+     */
+    public HookNames(String enter, String exit, String throwable) {
+      this.enter = enter;
+      this.exit = exit;
+      this.throwable = throwable;
+    }
+  }
+
+  /** Diagnostics switch for inspecting the emitted stack map while developing the weaver. */
+  private static final boolean DEBUG_FRAMES =
+      Boolean.getBoolean("weavergirl.weave.debugFrames");
+
   private MethodWeaver() {}
 
   /**
@@ -243,16 +334,71 @@ public final class MethodWeaver {
       return classFile;
     }
     ClassReader reader = new ClassReader(classFile);
+    // Constructed with the reader so the existing constant pool is preserved: a retransform
+    // redefines a class that is already loaded, and re-mapping every constant is a change the
+    // verifier did not need to see.
     ClassWriter writer =
         new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
           @Override
-          protected String getCommonSuperClass(String a, String b) {
-            // A weaving agent cannot load the classes it rewrites, and resolving a supertype may
-            // initialize it. Answering Object is always a valid (if coarse) frame and never fails.
-            return "java/lang/Object";
+          protected String getCommonSuperClass(String typeA, String typeB) {
+            // A weaving agent must not load (and so must not initialize) the classes it rewrites,
+            // so the hierarchy is not resolved through Class.forName. Object is a valid common
+            // supertype for any two references: a frame that names it is coarser than the truth but
+            // never narrower than the value on the stack, which is what the verifier rejects.
+            if (typeA.equals(typeB)) {
+              return typeA;
+            }
+            // Resolve the hierarchy when the classes are already loaded (the common case, and the
+            // only way to get a precise frame); fall back to Object when they are not, which is
+            // what a class still being defined requires.
+            try {
+              ClassLoader loader = Thread.currentThread().getContextClassLoader();
+              if (loader == null) {
+                loader = MethodWeaver.class.getClassLoader();
+              }
+              Class<?> classA = Class.forName(typeA.replace('/', '.'), false, loader);
+              Class<?> classB = Class.forName(typeB.replace('/', '.'), false, loader);
+              if (classA.isAssignableFrom(classB)) {
+                return typeA;
+              }
+              if (classB.isAssignableFrom(classA)) {
+                return typeB;
+              }
+              do {
+                classA = classA.getSuperclass();
+                if (classA == null) {
+                  return "java/lang/Object";
+                }
+              } while (!classA.isAssignableFrom(classB));
+              return classA.getName().replace('.', '/');
+            } catch (Throwable unresolvable) {
+              return "java/lang/Object";
+            }
           }
         };
-    Weaver adapter = new Weaver(writer, plans);
+    // Pre-read each method's local count: the engine's own locals must sit past every slot the
+    // original body uses, and that number is only visible before the visitor runs.
+    java.util.Map<String, Integer> maxLocalsByMethod = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int access, String name, String descriptor, String signature, String[] exceptions) {
+            final String key = name + descriptor;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocals) {
+                maxLocalsByMethod.put(key, maxLocals);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Weaver adapter = new Weaver(writer, plans, maxLocalsByMethod);
+    // EXPAND_FRAMES: read the existing frames in their expanded form so the writer can rebuild a
+    // consistent StackMapTable for the methods it rewrites. COMPUTE_FRAMES on the writer then
+    // regenerates the frames of the changed methods only; methods the weaver does not touch keep
+    // the frames they came with.
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
   }
@@ -267,10 +413,15 @@ public final class MethodWeaver {
   private static final class Weaver extends ClassVisitor {
     private final java.util.Map<String, List<Plan>> byName;
     private final List<Plan> wildcard;
+    /** The internal name of the class being woven, for hooks that need to identify it. */
+    private String owner = "";
+    /** Local counts of the original methods, so the engine's locals start past them. */
+    private final java.util.Map<String, Integer> maxLocalsByMethod;
     boolean wovenAnything;
 
-    Weaver(ClassVisitor next, List<Plan> plans) {
+    Weaver(ClassVisitor next, List<Plan> plans, java.util.Map<String, Integer> maxLocalsByMethod) {
       super(Opcodes.ASM9, next);
+      this.maxLocalsByMethod = maxLocalsByMethod;
       java.util.Map<String, List<Plan>> indexed = new java.util.HashMap<>(plans.size() * 2);
       List<Plan> anyName = new ArrayList<>(1);
       for (Plan plan : plans) {
@@ -288,6 +439,20 @@ public final class MethodWeaver {
       }
       this.byName = indexed;
       this.wildcard = anyName;
+    }
+
+    @Override
+    public void visit(
+        int version,
+        int access,
+        String name,
+        String signature,
+        String superName,
+        String[] interfaces) {
+      // Remember the class name: a method's hooks receive it as the constant that lets them look
+      // the pointcut up, and the method visitor would otherwise have no way to know it.
+      this.owner = name;
+      super.visit(version, access, name, signature, superName, interfaces);
     }
 
     @Override
@@ -322,7 +487,10 @@ public final class MethodWeaver {
       wovenAnything = true;
       // A method selected by more than one plan is still woven once: the first plan decides which
       // hooks run, because weaving the same body twice would call the hooks twice per invocation.
-      return new WeavingMethodVisitor(next, matching.get(0), access, descriptor);
+      Integer originalMaxLocals = maxLocalsByMethod.get(name + descriptor);
+      return new WeavingMethodVisitor(
+          next, matching.get(0), access, descriptor, name, owner,
+          originalMaxLocals == null ? -1 : originalMaxLocals);
     }
   }
 
@@ -345,7 +513,31 @@ public final class MethodWeaver {
      * @return the instrumenting visitor
      */
     public MethodVisitor create(MethodVisitor next) {
-      return new WeavingMethodVisitor(next, plan, access, descriptor);
+      return new WeavingMethodVisitor(
+          next, plan, access, descriptor, actualMethodName, actualClassInternalName,
+          actualMaxLocals);
+    }
+
+    private String actualMethodName = "";
+    private String actualClassInternalName = "";
+    private int actualMaxLocals = -1;
+
+    /** Names the method so the emitted hooks can receive it as a constant. */
+    MethodVisitorFactory withName(String name) {
+      this.actualMethodName = name;
+      return this;
+    }
+
+    /** Names the owning class so a catch hook can identify the method. */
+    MethodVisitorFactory withClass(String internalName) {
+      this.actualClassInternalName = internalName;
+      return this;
+    }
+
+    /** The method's original local count, so the engine's locals sit past it. */
+    MethodVisitorFactory withMaxLocals(int maxLocals) {
+      this.actualMaxLocals = maxLocals;
+      return this;
     }
   }
 
@@ -359,33 +551,81 @@ public final class MethodWeaver {
     private final Label swallowReturn = new Label();
     /** Local holding the caught Throwable, past every parameter. */
     private final int throwableSlot;
+    /** Local holding the value an enter hook returned, for the CARRY mode. */
+    private final int carrySlot;
+    /** True when this constructor's enter hook still has to be emitted after its super call. */
+    private boolean constructorsAwaitingEnter;
+
+    /** Locals the catch handler uses to hold the hook's answer and its return value. */
+    private final int catchResultSlot;
+    private final int catchValueSlot;
     /** First free local for the return-value temporaries. */
     private final int returnSlotBase;
     private final int access;
     private final String descriptor;
+    /** The name of the method being woven; hooks receive it as a constant. */
+    private String methodName;
+    /** The internal name of the owning class, so catch hooks can identify the method. */
+    private String classInternalName;
+    /** The internal name of the class being woven, used as the frame type of slot 0. */
+    private String thisType;
     private boolean entered;
     private int returnSlotCount;
 
-    WeavingMethodVisitor(MethodVisitor next, Plan plan, int access, String descriptor) {
+    WeavingMethodVisitor(
+        MethodVisitor next,
+        Plan plan,
+        int access,
+        String descriptor,
+        String methodName,
+        String classInternalName,
+        int originalMaxLocals) {
       super(Opcodes.ASM9, next);
       this.plan = plan;
       this.access = access;
       this.descriptor = descriptor;
-      // Slots must be reserved from the signature alone: the first instruction can arrive before
-      // visitCode on some class-file producers, and an unassigned local would collide with a
-      // parameter and fail verification.
-      int slots = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
-      for (Type argument : Type.getArgumentTypes(descriptor)) {
-        slots += argument.getSize();
+      this.methodName = methodName;
+      this.classInternalName = classInternalName;
+      this.isConstructor = "<init>".equals(methodName);
+      this.thisType = classInternalName;
+      // Locals are allocated past EVERY slot the original body already uses, not just past the
+      // parameters: a body with its own wide locals (a long held in two slots, a loop counter)
+      // occupies slots beyond the arguments, and reusing one of those overwrites the method's own
+      // state — which the verifier reports as a type error at a later instruction.
+      int slots = originalMaxLocals;
+      if (originalMaxLocals < 0) {
+        slots = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
+        for (Type argument : Type.getArgumentTypes(descriptor)) {
+          slots += argument.getSize();
+        }
       }
       this.throwableSlot = slots;
-      // The argument-rewrite mode needs a local for its boxed array before any return temporary.
-      this.argumentArraySlot = slots + 1;
-      this.returnSlotBase = slots + 2;
+      this.carrySlot = slots + 1;
+      this.argumentArraySlot = slots + 2;
+      this.catchResultSlot = slots + 3;
+      this.catchValueSlot = slots + 4;
+      this.returnSlotBase = slots + 5;
     }
 
     /** Local holding the hook's {@code Object[]} of arguments in REWRITE_ARGUMENTS mode. */
     private int argumentArraySlot;
+
+    /** Pushes an {@code Object[]} of the method's arguments, boxed. */
+    private void pushArgumentsArray() {
+      Type[] argumentTypes = Type.getArgumentTypes(descriptor);
+      super.visitIntInsn(Opcodes.BIPUSH, argumentTypes.length);
+      super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+      int localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
+      for (int i = 0; i < argumentTypes.length; i++) {
+        Type argumentType = argumentTypes[i];
+        super.visitInsn(Opcodes.DUP);
+        super.visitIntInsn(Opcodes.BIPUSH, i);
+        super.visitVarInsn(argumentType.getOpcode(Opcodes.ILOAD), localSlot);
+        box(argumentType);
+        super.visitInsn(Opcodes.AASTORE);
+        localSlot += argumentType.getSize();
+      }
+    }
 
     /**
      * Emits the argument-rewrite sequence: box every argument into a fresh {@code Object[]}, call
@@ -414,11 +654,14 @@ public final class MethodWeaver {
         super.visitInsn(Opcodes.AASTORE);
         localSlot += argumentType.getSize();
       }
-      // hookEnter(arguments);
+      // enter(className, methodName, descriptor, arguments)
+      super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+      super.visitLdcInsn(descriptor);
       super.visitVarInsn(Opcodes.ALOAD, argumentArraySlot);
       super.visitMethodInsn(
-          Opcodes.INVOKESTATIC, plan.hookOwner(), ENTER,
-          "([Ljava/lang/Object;)V", false);
+          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+          "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V", false);
       // Write the array back into the parameter slots, unboxing each element.
       localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
       for (int i = 0; i < count; i++) {
@@ -514,6 +757,14 @@ public final class MethodWeaver {
       }
     }
 
+    /**
+     * Whether the method is a constructor. A constructor must call {@code super()} (or another
+     * constructor) before touching {@code this}, and the verifier enforces it: emitting the enter
+     * hook at visitCode would run before that call, and a hook that passes the receiver to Java
+     * code fails with "Bad local variable type" because slot 0 is not yet initialized.
+     */
+    private boolean isConstructor;
+
     @Override
     public void visitCode() {
       // The enter hook goes at visitCode, which is the one point guaranteed to precede the whole
@@ -522,6 +773,12 @@ public final class MethodWeaver {
       // up only on one path — measured as one enter for a method called twice.
       super.visitCode();
       if (plan.mode() == Mode.REWRITE_ARGUMENTS || plan.mode() == Mode.FIELD_ACCESSOR) {
+        if (isConstructor) {
+          // The arguments are not yet assignable before super() runs; the rewrite is emitted after
+          // the super call instead.
+          constructorsAwaitingEnter = true;
+          return;
+        }
         emitArgumentRewrite();
         return;
       }
@@ -533,7 +790,12 @@ public final class MethodWeaver {
         return;
       }
       if (plan.mode() != Mode.EXIT_ONLY) {
-        enterOnce();
+        if (isConstructor && (plan.mode() == Mode.CARRY || plan.mode() == Mode.NO_THROWABLE)) {
+          // The enter hook passes `this`, which the verifier forbids before the super() call.
+          constructorsAwaitingEnter = true;
+        } else {
+          enterOnce();
+        }
       }
     }
 
@@ -542,11 +804,70 @@ public final class MethodWeaver {
         return;
       }
       entered = true;
-      if (plan.mode() != Mode.EXIT_ONLY && plan.mode() != Mode.ENTER_ONLY) {
+      if (plan.mode() == Mode.NO_THROWABLE && isConstructor) {
+        // A constructor has a receiver and arguments like any method, so it uses the full enter
+        // protocol; only the try/catch is omitted.
+        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+        super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+        super.visitLdcInsn(descriptor);
+        super.visitVarInsn(Opcodes.ALOAD, 0);
+        pushArgumentsArray();
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
+                + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        super.visitVarInsn(Opcodes.ASTORE, carrySlot);
+      } else if (plan.mode() == Mode.NO_THROWABLE) {
+        // The static-initializer pair: enter(className), exit(carried). A class initializer has no
+        // arguments and its receiver is the class.
+        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            "(Ljava/lang/String;)Ljava/lang/Object;", false);
+        super.visitVarInsn(Opcodes.ASTORE, carrySlot);
+      } else if (plan.mode() == Mode.CARRY) {
+        // The enter hook returns the state exit needs and receives the method identity plus the
+        // receiver and arguments — the class is passed by name because a woven class cannot
+        // reference itself as a Class constant from its own bytecode.
+        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+        super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+        super.visitLdcInsn(descriptor);
+        if ((access & Opcodes.ACC_STATIC) == 0) {
+          super.visitVarInsn(Opcodes.ALOAD, 0);
+        } else {
+          super.visitInsn(Opcodes.ACONST_NULL);
+        }
+        pushArgumentsArray();
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
+                + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        super.visitVarInsn(Opcodes.ASTORE, carrySlot);
+        if (plan.mode() == Mode.CARRY) {
+          // The try range starts *after* the enter call: the enter hook must not be inside the
+          // guard, and starting it at visitCode made the handler's frame inherit a locals table
+          // that did not yet contain the carry, which the verifier rejected.
+          super.visitLabel(tryStart);
+        }
+      } else if (plan.mode() == Mode.ENTER_ONLY) {
+        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+        super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+        super.visitLdcInsn(descriptor);
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", false);
+      } else {
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().enter, noArgVoid(), false);
+        if (plan.mode() == Mode.STANDARD) {
+          // Same reasoning as CARRY: the guard starts after the enter hook, so the handler frame
+          // is derived from a state that already has every local it needs.
+          super.visitLabel(tryStart);
+        }
+      }
+      if (plan.mode() == Mode.CATCH) {
         super.visitLabel(tryStart);
       }
-      super.visitMethodInsn(
-          Opcodes.INVOKESTATIC, plan.hookOwner(), ENTER, noArgVoid(), false);
     }
 
     @Override
@@ -569,7 +890,7 @@ public final class MethodWeaver {
           // leave it on the stack where the RETURN expects it.
           box(returnType);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), EXIT,
+              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
               "(Ljava/lang/Object;)Ljava/lang/Object;", false);
           unbox(returnType);
         }
@@ -577,16 +898,61 @@ public final class MethodWeaver {
       if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN
           && (plan.mode() == Mode.STANDARD
               || plan.mode() == Mode.NO_THROWABLE
-              || plan.mode() == Mode.EXIT_ONLY)) {
-        if (opcode == Opcodes.RETURN) {
+              || plan.mode() == Mode.EXIT_ONLY
+              || plan.mode() == Mode.CARRY)) {
+        if (plan.mode() == Mode.CARRY) {
+          // exit(carried, className, throwable, returned, methodName, descriptor) — the exit
+          // protocol needs the method identity and the result, not just the carried state.
+          int slot = -1;
+          if (opcode != Opcodes.RETURN) {
+            slot = returnSlotBase + returnSlotCount++;
+            super.visitVarInsn(storeOpcode(opcode), slot);
+          }
+          super.visitVarInsn(Opcodes.ALOAD, carrySlot);
+          super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+          super.visitInsn(Opcodes.ACONST_NULL);
+          if (slot >= 0) {
+            super.visitVarInsn(loadOpcode(opcode), slot);
+            box(Type.getReturnType(descriptor));
+          } else {
+            super.visitInsn(Opcodes.ACONST_NULL);
+          }
+          super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+          super.visitLdcInsn(descriptor);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), EXIT, noArgVoid(), false);
+              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+              "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;Ljava/lang/Object;"
+                  + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;", false);
+          // [0] throwable, [1] return value
+          super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
+          if (slot >= 0) {
+            super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+            super.visitInsn(Opcodes.ICONST_1);
+            super.visitInsn(Opcodes.AALOAD);
+            unbox(Type.getReturnType(descriptor));
+          }
+        } else if (plan.mode() == Mode.NO_THROWABLE) {
+          int slot = -1;
+          if (opcode != Opcodes.RETURN) {
+            slot = returnSlotBase + returnSlotCount++;
+            super.visitVarInsn(storeOpcode(opcode), slot);
+          }
+          super.visitVarInsn(Opcodes.ALOAD, carrySlot);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+              "(Ljava/lang/Object;)V", false);
+          if (slot >= 0) {
+            super.visitVarInsn(loadOpcode(opcode), slot);
+          }
+        } else if (opcode == Opcodes.RETURN) {
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit, noArgVoid(), false);
         } else {
           // The return value is already on the stack; calling the hook would push onto it.
           int slot = returnSlotBase + returnSlotCount++;
           super.visitVarInsn(storeOpcode(opcode), slot);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), EXIT, noArgVoid(), false);
+              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit, noArgVoid(), false);
           super.visitVarInsn(loadOpcode(opcode), slot);
         }
       }
@@ -597,24 +963,36 @@ public final class MethodWeaver {
     public void visitMaxs(int maxStack, int maxLocals) {
       // A constructor's super() call and a class initializer's body cannot live inside a
       // try/catch at the JVM level, so only the modes that ask for a handler get one.
-      boolean needsHandler = plan.mode() == Mode.STANDARD || plan.mode() == Mode.CATCH;
+      boolean needsHandler =
+          plan.mode() == Mode.STANDARD || plan.mode() == Mode.CATCH || plan.mode() == Mode.CARRY;
       if (entered && needsHandler) {
         // The range has to be registered before the handler label is visited, so the verifier sees
         // the Throwable on the stack where the handler starts.
+        // The handler's frame must declare the locals it reads (the carry and the throwable
+        // slot). COMPUTE_FRAMES derives locals from the *entry* frame of the method unless the
+        // stack map says otherwise, and the entry frame does not contain either slot — so the
+        // handler is given an explicit full frame listing them.
         super.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
         super.visitLabel(tryEnd);
         super.visitLabel(handler);
+        // The handler runs with every local the body had still live, plus the thrown Throwable on
+        // the stack. COMPUTE_FRAMES derives that frame from the body, so the carry local stays
+        // readable here; a method whose handler reads a carry MUST keep it in a local, which is
+        // why the carry is stored rather than held on the stack across the body.
         super.visitVarInsn(Opcodes.ASTORE, throwableSlot);
         if (plan.mode() == Mode.CATCH) {
           emitCatchHandler();
+        } else if (plan.mode() == Mode.CARRY) {
+          emitCarryThrowable();
         } else {
           super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), THROWABLE, thThrowable(), false);
+              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable, thThrowable(), false);
           super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
           super.visitInsn(Opcodes.ATHROW);
         }
-        // The swallow path: leave the method's default value and return normally.
+        // The swallow path returns inside emitCatchHandler; the label stays for the failure case
+        // where the hook answered with no value at all.
         if (plan.mode() == Mode.CATCH) {
           super.visitLabel(swallowReturn);
           pushDefaultReturnValue();
@@ -628,17 +1006,70 @@ public final class MethodWeaver {
      * The catch protocol: call the hook with the Throwable; a non-null answer is thrown instead, a
      * null answer jumps to the default-value return.
      */
+    /**
+     * The catch protocol's handler.
+     *
+     * <p>The hook answers with {@code [throwable, returnValue]}: a non-null throwable is thrown
+     * instead of the original; a null throwable means the exception was swallowed, and the return
+     * value is then whatever the hook put in the second slot (or the method's default when it left
+     * it null).
+     */
     private void emitCatchHandler() {
+      // The hook needs the method it is catching for: dispatch keys off the pointcut, which
+      // matches by class and method, so an exception alone cannot select an interceptor.
+      super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+      super.visitLdcInsn(descriptor);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       super.visitMethodInsn(
-          Opcodes.INVOKESTATIC, plan.hookOwner(), THROWABLE,
-          "(Ljava/lang/Throwable;)Ljava/lang/Throwable;", false);
-      super.visitInsn(Opcodes.DUP);
-      Label rethrow = new Label();
-      super.visitJumpInsn(Opcodes.IFNONNULL, rethrow);
-      super.visitInsn(Opcodes.POP);
-      super.visitJumpInsn(Opcodes.GOTO, swallowReturn);
-      super.visitLabel(rethrow);
+          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable,
+          "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)"
+              + "[Ljava/lang/Object;", false);
+      // [0] throwable, [1] return value
+      super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
+      super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+      super.visitInsn(Opcodes.ICONST_0);
+      super.visitInsn(Opcodes.AALOAD);
+      Label swallow = new Label();
+      super.visitJumpInsn(Opcodes.IFNULL, swallow);
+      // Not swallowed: throw the replacement (which may be the original exception).
+      super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+      super.visitInsn(Opcodes.ICONST_0);
+      super.visitInsn(Opcodes.AALOAD);
+      super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Throwable");
+      super.visitInsn(Opcodes.ATHROW);
+      super.visitLabel(swallow);
+      // Swallowed: return the hook's value when it supplied one, otherwise the type default.
+      Type returnType = Type.getReturnType(descriptor);
+      if (returnType.getSort() != Type.VOID) {
+        super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+        super.visitInsn(Opcodes.ICONST_1);
+        super.visitInsn(Opcodes.AALOAD);
+        super.visitVarInsn(Opcodes.ASTORE, catchValueSlot);
+        super.visitVarInsn(Opcodes.ALOAD, catchValueSlot);
+        Label useDefault = new Label();
+        super.visitJumpInsn(Opcodes.IFNULL, useDefault);
+        if (returnType.getSort() == Type.OBJECT || returnType.getSort() == Type.ARRAY) {
+          super.visitVarInsn(Opcodes.ALOAD, catchValueSlot);
+          super.visitTypeInsn(Opcodes.CHECKCAST, returnType.getInternalName());
+          super.visitInsn(Opcodes.ARETURN);
+        } else {
+          // A primitive slot that the hook left null cannot be unboxed; fall through to the default.
+        }
+        super.visitLabel(useDefault);
+      }
+    }
+
+    /** The carry protocol's exceptional path: the hook gets the carried state and the exception. */
+    private void emitCarryThrowable() {
+      super.visitVarInsn(Opcodes.ALOAD, carrySlot);
+      super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
+      super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+      super.visitLdcInsn(descriptor);
+      super.visitMethodInsn(
+          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable,
+          "(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/lang/String;Ljava/lang/String;)V", false);
+      super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       super.visitInsn(Opcodes.ATHROW);
     }
 

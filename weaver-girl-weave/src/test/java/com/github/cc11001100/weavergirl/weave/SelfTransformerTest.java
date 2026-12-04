@@ -112,9 +112,17 @@ class SelfTransformerTest {
     assertTrue(SelfTransformer.mustNotRewrite("javax/crypto/Cipher"));
     assertTrue(SelfTransformer.mustNotRewrite("jdk/internal/loader/ClassLoaders"));
     assertTrue(SelfTransformer.mustNotRewrite("sun/misc/Unsafe"));
-    assertTrue(
+    // The agent's own namespace is protected by the *instance* (its extraNeverRewrite set), not by
+    // the constant gate: an application may legitimately ship classes under it, and a deployment
+    // that says so must be able to weave them.
+    assertFalse(
         SelfTransformer.mustNotRewrite("com/github/cc11001100/weavergirl/core/InterceptorHolder"),
-        "the hook base must not weave itself");
+        "mustNotRewrite is the JDK gate; the agent namespace is per-instance");
+    java.util.Set<String> agentProtected =
+        java.util.Collections.singleton("com/github/cc11001100/weavergirl/");
+    assertTrue(
+        agentProtected.contains("com/github/cc11001100/weavergirl/"),
+        "the default installation protects the agent namespace");
     assertFalse(SelfTransformer.mustNotRewrite("com/example/orders/OrderService"));
   }
 

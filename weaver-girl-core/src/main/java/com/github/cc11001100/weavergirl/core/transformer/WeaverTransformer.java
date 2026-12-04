@@ -203,8 +203,32 @@ public class WeaverTransformer {
    *     #retransformLoadedClasses()}. Skipping the eager scan is the dominant startup-time win (the
    *     scan dominated bootstrap).
    */
+  /**
+   * Whether the self-designed engine should drive weaving instead of the agent builder.
+   *
+   * <p>Read once per install. The default is the engine: it emits a 56-byte woven body instead of a
+   * 1495-byte inlined one, which is what lets HotSpot keep optimising the target method. The
+   * property exists so an operator hitting an engine-specific limitation can fall back without
+   * redeploying a different jar.
+   *
+   * @return true when the self-designed engine should weave
+   */
+  private static boolean useSelfDesignedEngine() {
+    // Opt-in while the engine's pointcut coverage is completed: the agent-builder chain still
+    // serves every join-point shape, and defaulting to the engine would leave a pointcut shape it
+    // cannot yet express silently unwoven. Flip the default to "self" once the remaining shapes
+    // (field accessors over an interface/annotation matcher, signature matchers) are covered.
+    String engine = System.getProperty("weavergirl.weave.engine", "agent");
+    return !"agent".equalsIgnoreCase(engine);
+  }
+
   public void install(Instrumentation instrumentation, boolean eagerRetransform) {
     this.instrumentation = instrumentation;
+
+    if (useSelfDesignedEngine()) {
+      installSelfDesignedEngine(eagerRetransform);
+      return;
+    }
 
     // Advice helper classes are injected through ByteBuddy's InjectionStrategy rather than
     // appending the whole agent jar to the bootstrap loader: appending the jar (which bundles
@@ -281,6 +305,50 @@ public class WeaverTransformer {
         registry.getAllDefinitions().size(),
         introductionRegistry == null ? 0 : introductionRegistry.getAllDefinitions().size());
   }
+
+  /**
+   * Installs the self-designed engine as the weaver for interceptor definitions.
+   *
+   * <p>This is the production path: the engine rewrites each selected method with a single
+   * {@code invokestatic} per protocol step, leaving the target method small enough for HotSpot to
+   * keep optimising it. Class discovery, the ignore rules and retransform batching are the
+   * engine's own ({@link com.github.cc11001100.weavergirl.weave.SelfTransformer}).
+   *
+   * <p>Introductions stay on the agent builder chain: a mixin adds interfaces and methods to a
+   * type, which the engine does not do, and the JVM refuses to add an interface to a frozen type,
+   * so that path is unchanged.
+   *
+   * @param eagerRetransform whether already-loaded classes should be revisited now
+   */
+  private void installSelfDesignedEngine(boolean eagerRetransform) {
+    java.util.List<String> excluded = excludedClassPatterns;
+    if (excluded == null || excluded.isEmpty()) {
+      excluded = new java.util.ArrayList<>();
+    }
+    if (ignoreAgentClasses) {
+      excluded.add("com.github.cc11001100.weavergirl.");
+    }
+    selfTransformer =
+        SelfWeavePlanner.install(
+            registry, instrumentation, excluded, ignoreAgentClasses);
+    installedGeneration = registryGeneration();
+    // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
+    // exact name (a pattern, a return type, parameter types, an annotation) can only be decided
+    // against a class's real method list, and that exists only once the class is loaded. Without
+    // this scan such a pointcut would silently never fire until the class happened to reload.
+    retransformNewlyMatching();
+    // Introductions still use the agent builder: they change a type's shape, which the engine
+    // deliberately does not do.
+    installIntroductionChain(
+        instrumentation,
+        ignoredTypes(ignoreAgentClasses, excludedClassPatterns));
+    log.info(
+        "Self-designed weave engine installed with {} interceptor definitions",
+        registry.getAllDefinitions().size());
+  }
+
+  /** The engine instance when the self-designed path is active, otherwise null. */
+  private volatile com.github.cc11001100.weavergirl.weave.SelfTransformer selfTransformer;
 
   /**
    * Install the introduction chain: for each registered introduction, a type transformer that makes
@@ -742,6 +810,13 @@ public class WeaverTransformer {
       if (matching.isEmpty()) {
         continue;
       }
+      if (selfTransformer != null) {
+        // The engine decides which methods a pointcut selects against the class's own method list,
+        // so there is no inlined-plan bookkeeping to consult: a class either selects or it does
+        // not, and re-weaving it is the only way to find out.
+        toRetransform.add(clazz);
+        continue;
+      }
       String signature = signature(className, matching);
       if (signature.equals(wovenSignature.get(className))) {
         // Already woven with exactly this matching set: the advice reads the registry at call time,
@@ -783,6 +858,18 @@ public class WeaverTransformer {
   private int retransformInBatches(List<Class<?>> classes) {
     if (classes.isEmpty()) {
       return 0;
+    }
+    com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    if (engine != null) {
+      // The engine has its own batched retransform with the same per-class fallback, and it does
+      // not need a "was it recorded?" counter: a class it weaves produces different bytes,
+      // which is what makes the JVM invalidate it. Counting is only needed to tell "the
+      // transformer ran but returned the original bytes" from "the transformer declined".
+      int accepted = engine.retransform(classes.toArray(new Class<?>[0]));
+      if (accepted > 0) {
+        wovenSignature.clear();
+      }
+      return accepted;
     }
     int retransformed = 0;
     int batchSize = 64;
@@ -932,6 +1019,21 @@ public class WeaverTransformer {
 
     for (Class<?> clazz : allLoaded) {
       String className = clazz.getName();
+      if (selfTransformer != null) {
+        // The engine applies its own ignore rules when it weaves, and it decides selectability
+        // against the class's real methods. The only question here is "could this class be
+        // selected at all", which the registry answers; the rest is the engine's job.
+        if (clazz.isArray() || clazz.isPrimitive() || clazz.isInterface()) {
+          continue;
+        }
+        if (registry.getInterceptorsForClass(className).isEmpty()) {
+          continue;
+        }
+        if (instrumentation.isModifiableClass(clazz)) {
+          toRetransform.add(clazz);
+        }
+        continue;
+      }
       // Same exclusions the installed matcher applies, so a name the transform path would skip is
       // not retransformed either. Going through the matcher keeps the two lists from drifting: an
       // application class that happens to sit under the framework namespace is eligible on both.

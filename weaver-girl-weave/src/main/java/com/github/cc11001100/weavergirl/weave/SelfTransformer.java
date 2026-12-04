@@ -38,8 +38,14 @@ public final class SelfTransformer implements ClassFileTransformer {
       new String[] {
         "java/", "javax/", "jdk/", "sun/", "com/sun/",
         "org/w3c/dom/", "org/xml/sax/",
-        // The hook base itself and its own dependencies: rewriting them would recurse.
-        "com/github/cc11001100/weavergirl/",
+        // Build and test infrastructure. A wildcard class matcher (ANY, @args, cflow) would
+        // otherwise select the test runner's own classes, and redefining one of those raises
+        // "loader 'app' attempted duplicate interface definition" for the class the runner is
+        // itself using. This is not defensive: it is required for any wildcard pointcut to be
+        // safe in a JVM that also hosts a test harness or a build tool.
+        "org/junit/", "org/opentest4j/", "org/apiguardian/",
+        "org/mockito/", "net/bytebuddy/", "org/apache/maven/", "org/slf4j/", "ch/qos/logback/",
+        "org/yaml/", "com/fasterxml/",
       };
 
   /** How many classes one {@code retransformClasses} call carries. */
@@ -53,11 +59,54 @@ public final class SelfTransformer implements ClassFileTransformer {
      * @return the methods to weave, or null/empty for none
      */
     List<MethodWeaver.Plan> plansFor(String internalName, ClassLoader classLoader);
+
+    /**
+     * Plans for a class that is already loaded. Unlike {@link #plansFor}, every matcher can be
+     * decided against the class's real methods here, because the class need not be defined again.
+     *
+     * @param loaded the loaded class
+     * @return the plans, or null when nothing selects it
+     */
+    default List<MethodWeaver.Plan> plansForLoaded(Class<?> loaded) {
+      return plansFor(loaded.getName().replace('.', '/'), loaded.getClassLoader());
+    }
   }
+
+  /**
+   * Prefixes this instance must never rewrite, on top of {@link #NEVER_REWRITE}.
+   *
+   * <p>The agent's own namespace lives here rather than in the constant: an application may legitimately
+   * ship classes under it, and a deployment that says so (by turning off the agent-class filter
+   * and naming those packages as its targets) must be able to weave them. The engine's default
+   * still protects the agent from rewriting itself.
+   */
+  private final java.util.Set<String> extraNeverRewrite;
 
   private final Planner planner;
   private final Instrumentation instrumentation;
   private volatile boolean installed;
+
+  /**
+   * The loaded classes this transformer has woven, by internal name.
+   *
+   * <p>A woven method's hook receives its class name as a constant, not the Class object, because
+   * the class it belongs to may be generated or isolated and cannot be resolved back from a name.
+   * This map is how a hook that needs the real class (catch and field matching decide a pointcut
+   * reflectively) looks it up. Entries are only added for classes the VM actually gave us, so every
+   * value is a class that exists.
+   */
+  private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>> WOVEN_CLASSES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * The loaded class for an internal name, or null when this transformer never saw one.
+   *
+   * @param internalName the class's internal name ({@code com/example/Foo})
+   * @return the class, or null
+   */
+  public static Class<?> wovenClass(String internalName) {
+    return internalName == null ? null : WOVEN_CLASSES.get(internalName);
+  }
 
   /**
    * Creates the transformer.
@@ -66,8 +115,24 @@ public final class SelfTransformer implements ClassFileTransformer {
    * @param instrumentation the agent's instrumentation handle, used for retransforms
    */
   public SelfTransformer(Planner planner, Instrumentation instrumentation) {
+    this(planner, instrumentation, java.util.Collections.<String>emptySet());
+  }
+
+  /**
+   * Creates the transformer with additional package prefixes it must never rewrite.
+   *
+   * @param planner decides which methods to weave in a class
+   * @param instrumentation the agent's instrumentation handle
+   * @param extraNeverRewrite internal-name prefixes to leave alone
+   */
+  public SelfTransformer(
+      Planner planner, Instrumentation instrumentation, java.util.Set<String> extraNeverRewrite) {
     this.planner = planner;
     this.instrumentation = instrumentation;
+    this.extraNeverRewrite =
+        extraNeverRewrite == null
+            ? java.util.Collections.<String>emptySet()
+            : new java.util.HashSet<>(extraNeverRewrite);
   }
 
   /** Registers this transformer with the JVM. */
@@ -98,10 +163,26 @@ public final class SelfTransformer implements ClassFileTransformer {
     if (className == null || mustNotRewrite(className)) {
       return null; // null means "unchanged" and costs the JVM no retransform work
     }
+    for (String prefix : extraNeverRewrite) {
+      if (className.startsWith(prefix)) {
+        return null;
+      }
+    }
     try {
-      List<MethodWeaver.Plan> plans = planner.plansFor(className, loader);
+      // A class that is being retransformed passes itself here. That is the one moment a matcher
+      // can be decided against the real method list; on the definition path `classBeingRedefined`
+      // is null and the plan is derived from names alone.
+      List<MethodWeaver.Plan> plans =
+          classBeingRedefined != null
+              ? planner.plansForLoaded(classBeingRedefined)
+              : planner.plansFor(className, loader);
       if (plans == null || plans.isEmpty()) {
         return null;
+      }
+      if (classBeingRedefined != null) {
+        // Remember the real class so a catch or field hook can answer a reflective pointcut
+        // matcher later; a name alone cannot be resolved back to this class.
+        WOVEN_CLASSES.put(className, classBeingRedefined);
       }
       return MethodWeaver.weave(classfileBuffer, plans);
     } catch (Throwable failure) {
@@ -155,7 +236,11 @@ public final class SelfTransformer implements ClassFileTransformer {
             instrumentation.retransformClasses(one);
             accepted++;
           } catch (Throwable rejected) {
-            // Not modifiable (a primitive, an array, or a class the JVM pinned); skip it.
+            // Not modifiable (a primitive, an array, or a class the JVM pinned); skip it. The
+            // message is the only clue an operator has when a pointcut silently fails to attach,
+            // so it is logged rather than dropped.
+            org.slf4j.LoggerFactory.getLogger(SelfTransformer.class)
+                .warn("Retransform left {} unchanged: {}", one.getName(), rejected.toString(), rejected);
           }
         }
       }

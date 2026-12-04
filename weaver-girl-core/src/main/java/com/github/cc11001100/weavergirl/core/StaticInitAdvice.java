@@ -35,6 +35,121 @@ import net.bytebuddy.asm.Advice;
  */
 public class StaticInitAdvice {
 
+  /**
+   * The entry core, for the self-designed engine: identical to {@code onMethodEnter} minus the
+   * {@code @Advice.Origin} binding, which the engine supplies as a plain argument.
+   *
+   * @param targetClass the class being initialized
+   * @return the invocation the exit phase needs, or null
+   */
+  public static Object dispatchOutOfLine(Class<?> targetClass) {
+    try {
+      if (!InterceptorHolder.isInterceptionEnabled()) {
+        return null;
+      }
+      if (InterceptorHolder.isInCallback()) {
+        return null;
+      }
+      InterceptorRegistry registry = InterceptorHolder.getRegistry();
+      if (registry == null) {
+        return null;
+      }
+      if (!SamplingController.getInstance().shouldSample()) {
+        return null;
+      }
+      String methodName = "<clinit>";
+      String className = targetClass.getName();
+      MethodInvocation invocation =
+          MethodInvocationPool.acquire(
+              targetClass, methodName, (Constructor<?>) null, null, new Object[0]);
+      if (PointcutExpression.isCflowTrackingRequired()) {
+        PointcutExpression.enterCflow(className, methodName);
+      }
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorDefinition[] defs = dispatch.definitions;
+      for (int d = 0; d < defs.length; d++) {
+        InterceptorDefinition def = defs[d];
+        if (!def.getPointcut()
+            .matchRuntime(className, methodName, null, new Object[0], null, null)) {
+          continue;
+        }
+        if (!InterceptorHolder.shouldInvoke(def.getName())) {
+          continue;
+        }
+        long hookStart = HookTelemetry.startNanos();
+        try {
+          def.getInterceptor().before(invocation);
+          HookTelemetry.record(def.getName(), true, hookStart);
+        } catch (Throwable e) {
+          InterceptorHolder.logInterceptorError(def.getName(), "before", e);
+          HookTelemetry.record(def.getName(), false, hookStart);
+        }
+      }
+      return invocation;
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  /**
+   * The exit core, for the self-designed engine.
+   *
+   * @param carried the invocation {@link #dispatchOutOfLine} returned
+   */
+  public static void dispatchExitOutOfLine(Object carried) {
+    try {
+      if (!(carried instanceof MethodInvocation)) {
+        return;
+      }
+      MethodInvocation context = (MethodInvocation) carried;
+      if (!InterceptorHolder.isInterceptionEnabled()) {
+        MethodInvocationPool.release(context);
+        return;
+      }
+      String methodName = "<clinit>";
+      Class<?> targetClass = context.getTargetClass();
+      if (targetClass == null) {
+        MethodInvocationPool.release(context);
+        return;
+      }
+      String className = targetClass.getName();
+      InterceptorRegistry registry = InterceptorHolder.getRegistry();
+      if (registry == null) {
+        MethodInvocationPool.release(context);
+        return;
+      }
+      InterceptorDefinition[] defs =
+          InterceptorHolder.dispatch(className, methodName).definitions;
+      for (int d = 0; d < defs.length; d++) {
+        InterceptorDefinition def = defs[d];
+        if (!def.getPointcut()
+            .matchRuntime(className, methodName, null, new Object[0], null, null)) {
+          continue;
+        }
+        if (!InterceptorHolder.shouldInvoke(def.getName())) {
+          continue;
+        }
+        long hookStart = HookTelemetry.startNanos();
+        InterceptorHolder.enterCallback();
+        try {
+          def.getInterceptor().after(context);
+          HookTelemetry.record(def.getName(), true, hookStart);
+        } catch (Throwable e) {
+          InterceptorHolder.logInterceptorError(def.getName(), "after", e);
+          HookTelemetry.record(def.getName(), false, hookStart);
+        } finally {
+          InterceptorHolder.exitCallback();
+        }
+      }
+      if (PointcutExpression.isCflowTrackingRequired()) {
+        PointcutExpression.exitCflow(className, methodName);
+      }
+      MethodInvocationPool.release(context);
+    } catch (Throwable e) {
+      // A class initializer's completion must never be affected by a hook.
+    }
+  }
+
   @Advice.OnMethodEnter
   public static Object onMethodEnter(@Advice.Origin Class<?> targetClass) {
     try {

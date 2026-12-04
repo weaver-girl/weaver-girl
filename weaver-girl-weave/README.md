@@ -172,3 +172,27 @@ double/引用各有对应返回指令），返回一个 Throwable 则用它替�
 | `CATCH` | `CatchAdvice` | ✅ |
 | `FIELD_ACCESSOR` | `FieldAdvice` | ✅ |
 | `ENTER_ONLY` / `EXIT_ONLY` | — | ✅ 补充 |
+
+## 生产接管（`SelfWeavePlanner` + `SelfWeaveHooks`）
+
+引擎接进 `WeaverTransformer`：planner 把切点译成计划，hooks 是引擎生成的调用落点。
+
+**当前状态：可选，默认关闭。** `-Dweavergirl.weave.engine=self` 打开。默认关闭的原因是引擎
+尚未覆盖全部切点形态——class matcher 走 interface/superclass/annotation 且目标类首次加载时，
+planner 拿不到方法列表，该切点会被静默漏织。默认走旧路径保证任何形态都不会无声失效；待剩下的
+形态补齐后再把默认值翻过来。
+
+### 接管后暴露并修掉的织入缺陷（每条都有测试或探针验证）
+
+| # | 缺陷 | 后果 |
+|---|---|---|
+| 1 | try 范围从 `visitCode` 开始（在 enter 调用之前） | handler 的帧继承了一个还没有 carry 的 locals 表，`VerifyError` |
+| 2 | 引擎局部变量按「参数占用」分配 | 撞上方法自己的宽局部变量（一个 long 占两格），`Bad local variable type` |
+| 3 | 构造器在 `visitCode` 发 enter（`this` 尚未初始化） | 构造器织入 `VerifyError` |
+| 4 | CARRY 的异常出口没有跑 exit 回调 | `@Synchronized` 的 `ReentrantLock` 永不释放，方法失去串行化 |
+| 5 | 引擎生成的 hook 名与 holder 的实际方法名不一致 | 首次织入时 `NoSuchMethodError` |
+| 6 | 在 transformer 里 `Class.forName` 目标类 | 触发不该发生的类初始化，snakeyaml 等库初始化失败 |
+| 7 | 通配 matcher 选中测试框架/接口 | `loader 'app' attempted duplicate interface definition`，surefire 崩溃 |
+
+修复后：`weaver-girl-weave` 22 项测试全绿；core 在默认路径下 1521 项全绿；引擎路径的剩余差距
+集中在 class matcher 的反射形态与签名匹配（见上表「默认关闭」一段）。

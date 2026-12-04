@@ -37,6 +37,83 @@ import net.bytebuddy.implementation.bytecode.assign.Assigner;
 public class AsyncArgumentAdvice {
 
   /**
+   * The argument-rewrite core, for the self-designed engine: the engine boxes every argument into
+   * this array, the hook may replace elements, and the engine writes them back to the parameter
+   * slots itself.
+   *
+   * <p>This exists alongside the {@code @Advice}-bound entry because the engine calls a plain
+   * static method — it does not inline an annotated class — so the write-back cannot be left to
+   * argument binding. The dispatch below is the same one the advice performs.
+   *
+   * @param targetClass the class declaring the method
+   * @param methodName the method name
+   * @param descriptor the method descriptor
+   * @param arguments the boxed arguments, writable in place
+   * @param parameterTypes the method's parameter types, for pointcut matching
+   */
+  public static void dispatchOutOfLine(
+      Class<?> targetClass,
+      String methodName,
+      String descriptor,
+      Object[] arguments,
+      Class<?>[] parameterTypes) {
+    try {
+      if (!InterceptorHolder.isInterceptionEnabled()) {
+        return;
+      }
+      if (InterceptorHolder.isInCallback()) {
+        return;
+      }
+      com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry registry =
+          InterceptorHolder.getRegistry();
+      if (registry == null) {
+        return;
+      }
+      InterceptorHolder.incrementInterceptorInvocationCount();
+
+      MethodInvocation invocation =
+          new MethodInvocation(targetClass, methodName, null, null, arguments);
+
+      InterceptorDefinition[] defs =
+          InterceptorHolder.dispatch(targetClass.getName(), methodName).definitions;
+      for (int d = 0; d < defs.length; d++) {
+        InterceptorDefinition def = defs[d];
+        if (def.getAdviceMode()
+            != com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition.AdviceMode
+                .ARGUMENT_REWRITE) {
+          continue;
+        }
+        if (!def.getPointcut().getMethodMatcher().matches(methodName, parameterTypes)) {
+          continue;
+        }
+        if (!InterceptorHolder.shouldInvoke(def.getName())) {
+          continue;
+        }
+        long hookStart = HookTelemetry.startNanos();
+        InterceptorHolder.enterCallback();
+        try {
+          def.getInterceptor().before(invocation);
+          HookTelemetry.record(def.getName(), true, hookStart);
+        } catch (Throwable e) {
+          invocation.setSkipMethod(false);
+          InterceptorHolder.logInterceptorError(def.getName(), "before", e);
+          HookTelemetry.record(def.getName(), false, hookStart);
+        } finally {
+          InterceptorHolder.exitCallback();
+        }
+      }
+
+      // Copy the (possibly rewritten) arguments back into the engine's writable array.
+      int arity = invocation.getArgumentCount();
+      for (int i = 0; i < arity && i < arguments.length; i++) {
+        arguments[i] = invocation.getArgument(i);
+      }
+    } catch (Throwable ignored) {
+      // A rewrite hook must never change whether the target method runs.
+    }
+  }
+
+  /**
    * Number of leading parameter slots bound writably. Covers every current async hook (max arity 4:
    * {@code scheduleAtFixedRate}) with headroom for future multi-argument rewrites such as
    * executor-as-second-argument factory methods.
