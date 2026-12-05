@@ -183,13 +183,27 @@ public final class SelfTransformer implements ClassFileTransformer {
     this.forcedFailures = java.util.Collections.emptyMap();
   }
 
-  /** Registers this transformer with the JVM. */
+  /**
+   * The transformer currently registered by this JVM, so a new installation can retire the old one.
+   *
+   * <p>Several engine installations over one JVM is normal in tests and in a redeploy: the previous
+   * transformer must be removed, or two of them would rewrite the same class and the second pass
+   * would define it twice.
+   */
+  private static volatile SelfTransformer current;
+
+  /** Registers this transformer with the JVM, retiring any previous installation. */
   public synchronized void install() {
     if (installed) {
       return;
     }
+    SelfTransformer previous = current;
+    if (previous != null && previous != this) {
+      previous.uninstall();
+    }
     instrumentation.addTransformer(this, true);
     installed = true;
+    current = this;
   }
 
   /** Unregisters this transformer; classes it already wove keep their woven bytes. */
@@ -199,6 +213,9 @@ public final class SelfTransformer implements ClassFileTransformer {
     }
     instrumentation.removeTransformer(this);
     installed = false;
+    if (current == this) {
+      current = null;
+    }
   }
 
   @Override

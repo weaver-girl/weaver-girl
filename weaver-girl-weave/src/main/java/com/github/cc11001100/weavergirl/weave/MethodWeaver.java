@@ -1112,8 +1112,12 @@ public final class MethodWeaver {
     public void visitMaxs(int maxStack, int maxLocals) {
       // A constructor's super() call and a class initializer's body cannot live inside a
       // try/catch at the JVM level, so only the modes that ask for a handler get one.
+      // The protocol in force is the composed one once a rewrite has handed over, so the handler
+      // and the skip tail must be decided from the same plan that emitted them.
       boolean needsHandler =
-          plan.mode() == Mode.STANDARD || plan.mode() == Mode.CATCH || plan.mode() == Mode.CARRY;
+          active().mode() == Mode.STANDARD
+              || active().mode() == Mode.CATCH
+              || active().mode() == Mode.CARRY;
       if (entered && needsHandler) {
         // The range has to be registered before the handler label is visited, so the verifier sees
         // the Throwable on the stack where the handler starts.
@@ -1126,7 +1130,7 @@ public final class MethodWeaver {
         // or that tail would itself be inside the guard and the handler could catch its own exit
         // call. It is reached only by the enter-time jump, never by falling through.
         super.visitLabel(tryEnd);
-        if (plan.mode() == Mode.CARRY) {
+        if (active().mode() == Mode.CARRY) {
           super.visitLabel(skipTarget);
           emitCarryExitAndReturn();
         }
@@ -1136,7 +1140,7 @@ public final class MethodWeaver {
         // readable here; a method whose handler reads a carry MUST keep it in a local, which is
         // why the carry is stored rather than held on the stack across the body.
         super.visitVarInsn(Opcodes.ASTORE, throwableSlot);
-        if (plan.mode() == Mode.CATCH) {
+        if (active().mode() == Mode.CATCH) {
           emitCatchHandler();
         } else if (plan.mode() == Mode.CARRY) {
           emitCarryThrowable();

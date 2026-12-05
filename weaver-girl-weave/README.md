@@ -282,3 +282,20 @@ enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.comp
 | `STATIC_INIT` 映射到 `NO_THROWABLE` | `<clinit>` 不能被 try/catch 包裹也没有 receiver；此前错误地映射到 CARRY，导致 `duplicate class definition` |
 
 顺带修了 `retransform` 的计数：只统计 `WOVEN_CLASSES` 里存在的类，失败类不再被算作已织入。
+
+### 组合协议后的帧对称性（8 → 4 项）
+
+`visitMaxs` 曾用**原始 plan** 判断是否需要 handler，而 `enterOnce` 已经切换到 `active()`（组合后的协议）。
+两者不一致时，`tryStart` 被标记但 `visitTryCatchBlock` 没注册，ASM 的帧计算在这个无入边的 label 上
+`NullPointerException: dstFrame is null`，整次织入被丢弃。
+
+改为全部用 `active()`：handler、skip 尾块、catch 处理都从同一个协议决策。
+`RewriteArgWeavingIntegrationTest` 从失败转为 **2/2 全绿**。
+
+另修两处安装层面的问题：
+
+- `install()` 现在会先卸载上一个已注册的引擎实例（同一 JVM 上重装常见于测试与热部署），
+  否则两个 transformer 会重写同一个类并触发 `duplicate class definition`
+- `excludedClassPatterns` 总是被复制成可变列表——配置值可能是 `Collections.emptyList()`
+
+引擎路径 8 → **4 项失败**。

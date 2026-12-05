@@ -321,10 +321,12 @@ public class WeaverTransformer {
    * @param eagerRetransform whether already-loaded classes should be revisited now
    */
   private void installSelfDesignedEngine(boolean eagerRetransform) {
-    java.util.List<String> excluded = excludedClassPatterns;
-    if (excluded == null || excluded.isEmpty()) {
-      excluded = new java.util.ArrayList<>();
-    }
+    // Always a fresh mutable list: the configured list may be unmodifiable (Collections.emptyList()
+    // is a common default), and appending the agent's own namespace must not depend on that.
+    java.util.List<String> excluded =
+        new java.util.ArrayList<>(
+            excludedClassPatterns == null ? java.util.Collections.<String>emptyList()
+                : excludedClassPatterns);
     if (ignoreAgentClasses) {
       excluded.add("com.github.cc11001100.weavergirl.");
     }

@@ -306,6 +306,9 @@ public final class SelfWeaveHooks {
       String className, String methodName, String descriptor, Object[] arguments) {
     try {
       Class<?> targetClass = loadClass(className);
+      if (targetClass == null) {
+        return;
+      }
       Class<?>[] parameterTypes =
           com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
               .parameterTypesOf(targetClass, descriptor);
