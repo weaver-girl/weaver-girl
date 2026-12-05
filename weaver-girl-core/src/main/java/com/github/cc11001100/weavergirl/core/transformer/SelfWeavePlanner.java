@@ -577,6 +577,7 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         excludedClassPatterns,
         true,
         java.util.Collections.<String, Throwable>emptyMap(),
+        null,
         null);
   }
 
@@ -595,7 +596,8 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       List<String> excludedClassPatterns,
       boolean protectAgentClasses,
       java.util.Map<String, Throwable> forcedFailures,
-      com.github.cc11001100.weavergirl.weave.SelfTransformer.FailureListener failureReporter) {
+      com.github.cc11001100.weavergirl.weave.SelfTransformer.FailureListener failureReporter,
+      com.github.cc11001100.weavergirl.api.introduction.IntroductionRegistry introductions) {
     java.util.Set<String> neverRewrite = new java.util.HashSet<>();
     if (protectAgentClasses) {
       neverRewrite.add("com/github/cc11001100/weavergirl/");
@@ -610,6 +612,29 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       transformer.addFailureListener(failureReporter);
     }
     transformer.install();
+    if (introductions != null) {
+      final com.github.cc11001100.weavergirl.api.introduction.IntroductionRegistry
+          introductionSource = introductions;
+      transformer.setIntroductionPlanner(
+          (internalName, classLoader) -> {
+            String dottedName = internalName.replace('/', '.');
+            java.util.List<com.github.cc11001100.weavergirl.api.introduction.IntroductionDefinition>
+                definitions = introductionSource.getAllDefinitions();
+            java.util.List<com.github.cc11001100.weavergirl.weave.IntroductionWeaver.Plan> plans =
+                new java.util.ArrayList<>(definitions.size());
+            for (int i = 0; i < definitions.size(); i++) {
+              com.github.cc11001100.weavergirl.api.introduction.IntroductionDefinition definition =
+                  definitions.get(i);
+              if (!definition.getClassMatcher().matches(dottedName)) {
+                continue;
+              }
+              plans.add(
+                  new com.github.cc11001100.weavergirl.weave.IntroductionWeaver.Plan(
+                      definition.getIntroductionType()));
+            }
+            return plans.isEmpty() ? null : plans;
+          });
+    }
     log.info(
         "Self-designed weave engine installed ({} interceptor definitions)",
         registry == null ? 0 : registry.getAllDefinitions().size());

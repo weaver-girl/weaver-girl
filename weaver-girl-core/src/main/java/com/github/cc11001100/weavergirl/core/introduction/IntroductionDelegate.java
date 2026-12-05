@@ -22,6 +22,43 @@ public class IntroductionDelegate {
   private static final Logger log = LoggerFactory.getLogger(IntroductionDelegate.class);
 
   /**
+   * The engine's entry point: the same delegation, keyed by names and descriptor instead of a
+   * reflective {@link Method}.
+   *
+   * <p>The generated method carries the interface's name and the method's name and descriptor as
+   * constants, because the woven class cannot reference the interface's reflective methods. The
+   * {@link Method} is resolved from them once and cached.
+   *
+   * @param target the instrumented instance
+   * @param interfaceName the internal name of the interface that declared the method
+   * @param methodName the method's name
+   * @param descriptor the method's JVM descriptor
+   * @param args the method arguments
+   * @return the delegate's result, or null when no delegate answers
+   */
+  public static Object intercept(
+      Object target,
+      String interfaceName,
+      String methodName,
+      String descriptor,
+      Object[] args) {
+    try {
+      Class<?> interfaceType =
+          Class.forName(interfaceName.replace('/', '.'), false, target.getClass().getClassLoader());
+      Method method =
+          com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
+              .resolve(interfaceType, methodName, descriptor);
+      if (method == null) {
+        log.warn("No interface method {} {} for the introduction", methodName, descriptor);
+        return null;
+      }
+      return intercept(target, method, args);
+    } catch (Throwable unavailable) {
+      throw new RuntimeException("Failed to dispatch an introduced method", unavailable);
+    }
+  }
+
+  /**
    * Intercept all introduced interface methods and delegate to the per-instance delegate.
    *
    * @param target the instrumented instance

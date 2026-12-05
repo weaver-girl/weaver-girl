@@ -343,18 +343,22 @@ public class WeaverTransformer {
             ignoreAgentClasses,
             forcedByInternalName,
             (failedClassName, failure) ->
-                noteTransformFailure(failedClassName.replace('/', '.'), failure));
+                noteTransformFailure(failedClassName.replace('/', '.'), failure),
+            introductionRegistry);
     installedGeneration = registryGeneration();
     // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
     // exact name (a pattern, a return type, parameter types, an annotation) can only be decided
     // against a class's real method list, and that exists only once the class is loaded. Without
     // this scan such a pointcut would silently never fire until the class happened to reload.
     retransformNewlyMatching();
-    // Introductions still use the agent builder: they change a type's shape, which the engine
-    // deliberately does not do.
-    installIntroductionChain(
-        instrumentation,
-        ignoredTypes(ignoreAgentClasses, excludedClassPatterns));
+    // Introductions are the engine's own now (IntroductionWeaver): it adds the interface and the
+    // delegating methods to a type as it is defined. No agent-builder chain is installed, so the
+    // only transformer on this JVM is the engine's.
+    if (introductionTransformers != null) {
+      introductionTransformers.reset(
+          instrumentation, AgentBuilder.RedefinitionStrategy.RETRANSFORMATION);
+      introductionTransformers = null;
+    }
     log.info(
         "Self-designed weave engine installed with {} interceptor definitions",
         registry.getAllDefinitions().size());

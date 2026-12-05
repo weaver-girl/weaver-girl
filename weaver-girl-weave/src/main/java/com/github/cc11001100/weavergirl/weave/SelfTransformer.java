@@ -52,6 +52,16 @@ public final class SelfTransformer implements ClassFileTransformer {
   private static final int RETRANSFORM_BATCH = 64;
 
   /** Gives plans for a class, or null when nothing should be woven into it. */
+  /** Decides which interfaces a class gains as it is defined, or null for none. */
+  public interface IntroductionPlanner {
+    /**
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null for the bootstrap loader
+     * @return the interfaces to add, or null
+     */
+    List<IntroductionWeaver.Plan> plansFor(String internalName, ClassLoader classLoader);
+  }
+
   public interface Planner {
     /**
      * @param internalName the class's internal name ({@code com/example/Foo})
@@ -90,6 +100,14 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   private final java.util.Map<String, Throwable> forcedFailures;
 
+  /**
+   * Decides which interfaces a class gains as it is defined.
+   *
+   * <p>Introductions only apply on the definition path: an interface cannot be added to a class
+   * the JVM has already loaded, so a retransform never introduces. Null means none.
+   */
+  private volatile IntroductionPlanner introductionPlanner;
+
   /** Receives the failure a transform could not apply; add one to surface it in diagnostics. */
   private final java.util.List<FailureListener> failureListeners = new java.util.ArrayList<>(1);
 
@@ -107,6 +125,15 @@ public final class SelfTransformer implements ClassFileTransformer {
    *
    * @param listener the listener to add
    */
+  /**
+   * Install the planner that decides which interfaces a newly defined class gains.
+   *
+   * @param planner the introduction planner, or null to stop introducing
+   */
+  public void setIntroductionPlanner(IntroductionPlanner planner) {
+    this.introductionPlanner = planner;
+  }
+
   public void addFailureListener(FailureListener listener) {
     if (listener != null) {
       failureListeners.add(listener);
@@ -286,7 +313,17 @@ public final class SelfTransformer implements ClassFileTransformer {
         // matcher later; a name alone cannot be resolved back to this class.
         WOVEN_CLASSES.put(className, classBeingRedefined);
       }
-      return MethodWeaver.weave(classfileBuffer, plans);
+      byte[] woven = MethodWeaver.weave(classfileBuffer, plans);
+      IntroductionPlanner introducer = introductionPlanner;
+      if (introducer != null && classBeingRedefined == null) {
+        // An interface can only be added while the type is being defined; retransform never
+        // reaches here because classBeingRedefined is non-null then.
+        List<IntroductionWeaver.Plan> interfaces = introducer.plansFor(className, loader);
+        if (interfaces != null && !interfaces.isEmpty()) {
+          woven = IntroductionWeaver.introduce(woven, interfaces);
+        }
+      }
+      return woven;
     } catch (Throwable failure) {
       // A transformer must never throw: the JVM treats it as fatal for this class. Returning null
       // leaves the class exactly as it was, which is the only acceptable outcome here.

@@ -313,3 +313,33 @@ enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.comp
 **没有抛异常的调用**上设 throwable 来阻止调用方看到超时的旧返回值。
 
 现在正常 exit 先检查 `[0]`：非 null 则抛出，否则按原路径返回。`TimeoutRealWeavingTest` 转绿。
+
+## Introduction（mixin）：给类加接口并委托
+
+ByteBuddy 的 `define`/`implement` 能力对应 `IntroductionWeaver`：把接口加进目标类的接口表，并为该接口声明的
+每个方法生成一个转发体。
+
+```java
+byte[] introduced = IntroductionWeaver.introduce(classFile, List.of(new Plan(Greeter.class)));
+```
+
+生成的方法体统一是：
+
+```
+intercept(this, interfaceName, methodName, descriptor, args) -> Object
+```
+
+运行时 `IntroductionDelegate` 按实例从 `IntroductionStore` 取委托对象并反射调用——这条路径与
+`Transformer` 的已有 advice 链共用同一个 store，所以两种模式可以混用。
+
+三条约束，每条都有测试：
+
+| 约束 | 原因 |
+|---|---|
+| 只作用于**定义期** | JVM 的类型层次在定义时固定，已加载类不能加接口 |
+| 类已有的同名方法**不覆盖** | 该实现本就满足接口，委托会遮蔽它 |
+| 二次执行**幂等** | 接口已在表中就不再重复加 |
+
+接口和抽象类直接跳过：前者无法通过委托实现另一个接口，后者没有方法体。
+
+引擎路径现在同时接管 interceptor 织入和 introduction，`-Dweavergirl.weave.engine=agent` 仍是逃生口。
