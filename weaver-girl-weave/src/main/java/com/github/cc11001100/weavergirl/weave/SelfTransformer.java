@@ -52,6 +52,22 @@ public final class SelfTransformer implements ClassFileTransformer {
   private static final int RETRANSFORM_BATCH = 64;
 
   /** Gives plans for a class, or null when nothing should be woven into it. */
+  /**
+   * A shape rewrite applied to a class as it is defined: member additions, field-access routing.
+   *
+   * <p>These change the class's shape, so they only run on the definition path — a loaded class
+   * cannot gain a member or have its interface list changed by retransform.
+   */
+  public interface ShapeRewriter {
+    /**
+     * @param className the class's internal name
+     * @param classLoader the defining loader, or null for the bootstrap loader
+     * @param classFile the bytes after the method advice has been applied
+     * @return the rewritten bytes, or the same array when nothing applies
+     */
+    byte[] rewrite(String className, ClassLoader classLoader, byte[] classFile);
+  }
+
   /** Decides which interfaces a class gains as it is defined, or null for none. */
   public interface IntroductionPlanner {
     /**
@@ -108,6 +124,9 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   private volatile IntroductionPlanner introductionPlanner;
 
+  /** Shape rewrites applied after the method advice, in registration order. */
+  private final java.util.List<ShapeRewriter> shapeRewriters = new java.util.ArrayList<>(2);
+
   /** Receives the failure a transform could not apply; add one to surface it in diagnostics. */
   private final java.util.List<FailureListener> failureListeners = new java.util.ArrayList<>(1);
 
@@ -132,6 +151,17 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   public void setIntroductionPlanner(IntroductionPlanner planner) {
     this.introductionPlanner = planner;
+  }
+
+  /**
+   * Register a shape rewrite, applied to every class as it is defined.
+   *
+   * @param rewriter the rewriter to add
+   */
+  public void addShapeRewriter(ShapeRewriter rewriter) {
+    if (rewriter != null) {
+      shapeRewriters.add(rewriter);
+    }
   }
 
   public void addFailureListener(FailureListener listener) {
@@ -314,13 +344,29 @@ public final class SelfTransformer implements ClassFileTransformer {
         WOVEN_CLASSES.put(className, classBeingRedefined);
       }
       byte[] woven = MethodWeaver.weave(classfileBuffer, plans);
-      IntroductionPlanner introducer = introductionPlanner;
-      if (introducer != null && classBeingRedefined == null) {
-        // An interface can only be added while the type is being defined; retransform never
-        // reaches here because classBeingRedefined is non-null then.
-        List<IntroductionWeaver.Plan> interfaces = introducer.plansFor(className, loader);
-        if (interfaces != null && !interfaces.isEmpty()) {
-          woven = IntroductionWeaver.introduce(woven, interfaces);
+      if (classBeingRedefined == null) {
+        // Shape changes (an interface, a member) only apply while the type is being defined.
+        IntroductionPlanner introducer = introductionPlanner;
+        if (introducer != null) {
+          List<IntroductionWeaver.Plan> interfaces = introducer.plansFor(className, loader);
+          if (interfaces != null && !interfaces.isEmpty()) {
+            woven = IntroductionWeaver.introduce(woven, interfaces);
+          }
+        }
+        for (ShapeRewriter rewriter : shapeRewriters) {
+          try {
+            woven = rewriter.rewrite(className, loader, woven);
+          } catch (Throwable failedRewrite) {
+            // A shape rewrite must never keep the class from loading; keep what it produced so
+            // far and report the failure like any other transform failure.
+            for (FailureListener listener : failureListeners) {
+              try {
+                listener.onFailure(className, failedRewrite);
+              } catch (Throwable ignored) {
+                // A diagnostics callback must never affect the transform.
+              }
+            }
+          }
         }
       }
       return woven;

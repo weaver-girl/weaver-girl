@@ -406,3 +406,13 @@ MemberAddition.add(classFile,
 | 只有**静态**字段能带初值 | `ConstantValue` 属性只对静态字段生效；实例字段的初值要改构造器，是另一类侵入性大得多的改写 |
 
 类已有的同名成员不覆盖——重新定义是语义变更而非新增。
+
+## 把结构改写接进 transformer
+
+`SelfTransformer` 新增 `ShapeRewriter` 扩展点：在**定义期**（`classBeingRedefined == null`）依次执行，
+用于 `MemberAddition`、`FieldAccessWeaver` 这类改变类形状的改写。
+
+- 只跑定义期：已加载类的形状不可改（JVM 约束，不是开关）
+- 任一 rewriter 抛异常时，保留已产出的字节并把它作为一个 transform failure 上报——**绝不让一个坏
+  rewriter 阻止类加载**
+- introduction 也走同一条路径（`IntroductionPlanner` 在它之前执行）
