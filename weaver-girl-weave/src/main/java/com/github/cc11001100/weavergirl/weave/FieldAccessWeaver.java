@@ -114,7 +114,18 @@ public final class FieldAccessWeaver {
           }
         },
         ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
-    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+    // COMPUTE_FRAMES, not COMPUTE_MAXS: a class compiled for Java 7+ carries a StackMapTable,
+    // and inserting instructions without regenerating it produces bytes the verifier rejects.
+    ClassWriter writer =
+        new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
+          @Override
+          protected String getCommonSuperClass(String typeA, String typeB) {
+            if (typeA.equals(typeB)) {
+              return typeA;
+            }
+            return "java/lang/Object";
+          }
+        };
     Adapter adapter = new Adapter(writer, plans, maxLocalsByMethod);
     reader.accept(adapter, ClassReader.SKIP_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
