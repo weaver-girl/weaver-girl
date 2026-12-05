@@ -443,3 +443,23 @@ MemberAddition.add(classFile,
 `NativeHost` 的 `ordinary` 方法验证了选择性：不是 native 的方法不被改写。
 
 引擎测试 40 → 44 项。
+
+## 行级事件（借鉴 jvm-sandbox 的 `LINE` 事件）
+
+`LineWeaver` 在方法体内**每个源码行**执行时回调一次 hook。这是代码覆盖率、死代码检测、
+"到底走了哪个分支"的基础原语，我们之前完全没有。
+
+```java
+LineWeaver.weave(classFile, List.of(new Plan("branch", null, hookOwner, "line")));
+```
+
+两条设计决定：
+
+| 决定 | 理由 |
+|---|---|
+| 依赖 `LineNumberTable` | 没有调试信息就没有行号，此时**不产生任何事件**——编造一个假行号会让所有消费者以同样的方式出错 |
+| 同一行只报一次（记录 `lastReportedLine`） | 编译器会把一个源码行映射到多个字节码偏移（循环、三元表达式）；逐个偏移上报会让"行事件"失去意义 |
+
+循环体的行会**每次迭代都上报**——这是正确的，因为每次控制真的到达了那一行。
+
+引擎测试 44 → 48 项。
