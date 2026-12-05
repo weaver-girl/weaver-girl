@@ -306,3 +306,10 @@ enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.comp
 于是 int 返回值的同名方法也被织入（测试里表现为 1 → 2 次命中）。
 
 `matchesDeclaredReturnType` 读取 pointcut 表达式声明的返回类型（支持 `*` 通配），不匹配就不建 plan。
+
+### exit 阶段也能"抛出"（3 → 2 项）
+
+正常返回路径的 exit 只读钩子答案的 `[1]`（返回值），忽略了 `[0]`（throwable）。但 `@Timeout` 正是在
+**没有抛异常的调用**上设 throwable 来阻止调用方看到超时的旧返回值。
+
+现在正常 exit 先检查 `[0]`：非 null 则抛出，否则按原路径返回。`TimeoutRealWeavingTest` 转绿。

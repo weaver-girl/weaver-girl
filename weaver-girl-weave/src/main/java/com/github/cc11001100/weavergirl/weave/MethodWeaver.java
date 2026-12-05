@@ -1063,8 +1063,21 @@ public final class MethodWeaver {
               Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
               "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;Ljava/lang/Object;"
                   + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;", false);
-          // [0] throwable, [1] return value
+          // [0] throwable, [1] return value. An after hook may set a throwable on a call that
+          // did not throw (@Timeout does exactly that); the caller must see it instead of the
+          // overdue return value.
           super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
+          super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+          super.visitInsn(Opcodes.ICONST_0);
+          super.visitInsn(Opcodes.AALOAD);
+          Label noExitThrowable = new Label();
+          super.visitJumpInsn(Opcodes.IFNULL, noExitThrowable);
+          super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
+          super.visitInsn(Opcodes.ICONST_0);
+          super.visitInsn(Opcodes.AALOAD);
+          super.visitTypeInsn(Opcodes.CHECKCAST, "java/lang/Throwable");
+          super.visitInsn(Opcodes.ATHROW);
+          super.visitLabel(noExitThrowable);
           if (slot >= 0) {
             super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
             super.visitInsn(Opcodes.ICONST_1);
