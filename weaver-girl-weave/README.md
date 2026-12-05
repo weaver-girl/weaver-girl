@@ -367,3 +367,23 @@ FieldAccessWeaver.weave(classFile, List.of(
 3. **hook 消费 receiver 后要重放**：`putfield` 需要 `[receiver, value]`，而 hook 把两个都吃了、只吐一个值，所以要按类型重新压入 receiver（静态字段压 `null`）。
 
 引擎测试 24 → 28 项，core 1525 项全绿。
+
+## 方法体替换（`FixedValue` / `FieldAccessor` 的引擎版）
+
+`BodySubstitution` 把方法体整体换成几种固定实现，对应 ByteBuddy 的实现型 API：
+
+| 工厂方法 | 生成的 body |
+|---|---|
+| `returning(name, value)` | 返回常量（含 int→long 的宽度转换） |
+| `returningDefault(name)` | 返回类型默认值（null / 0 / false） |
+| `returningThis(name)` | 返回 `this` |
+| `noOp(name)` | 空 body |
+| `readingField(name, field)` | `return this.field` |
+| `writingField(name, field)` | `this.field = arg0` |
+
+**一个必须注意的 ASM 约束**：`visitMethod` 返回 `null` 不等于"丢弃方法体"——`ClassWriter` 已经登记了
+这个方法的头，返回 null 会留下**没有 Code 属性**的方法，JVM 报
+`ClassFormatError: Absent Code attribute`。正确做法是返回一个**吞掉原 body 的 visitor**，
+再在 `visitEnd` 里把替换后的 body 写进同一个 writer 句柄。
+
+引擎测试 28 → 33 项。
