@@ -343,3 +343,27 @@ intercept(this, interfaceName, methodName, descriptor, args) -> Object
 接口和抽象类直接跳过：前者无法通过委托实现另一个接口，后者没有方法体。
 
 引擎路径现在同时接管 interceptor 织入和 introduction，`-Dweavergirl.weave.engine=agent` 仍是逃生口。
+
+## 字段指令级织入（`getfield` / `putfield`）
+
+方法 advice 只能看见**方法调用**。一个方法体里直接读写字段（`value = 1`、`return value`）不经过任何方法，
+只能改写那条指令本身——这正是 ByteBuddy 的 member substitution 做的事，现在是 `FieldAccessWeaver`：
+
+```java
+FieldAccessWeaver.weave(classFile, List.of(
+    new Plan(FieldHost.class, "value", hookOwner, "readHook", "writeHook")));
+```
+
+| 指令 | 改写为 |
+|---|---|
+| `getfield` | `readHook(target) -> 值`，原字段访问被丢弃 |
+| `putfield` | `值 = writeHook(target, 值)`，**随后真正的 `putfield` 仍然执行** |
+| `getstatic` / `putstatic` | 同上，target 传 `null` |
+
+三个实现细节都是踩出来的，每个都有测试：
+
+1. **`getfield` 的栈要清干净**：`[object]` → 暂存 object → 调 hook → 只留 hook 的返回值。第一版用 `DUP/SWAP/POP` 把 int 和 object 弄反了，`VerifyError`。
+2. **`putfield` 不能丢弃 store**：第一版只调 hook 不写字段，字段始终是 0。正确做法是把 store 指令留在 hook 之后，值的来源换成 hook 的返回值。
+3. **hook 消费 receiver 后要重放**：`putfield` 需要 `[receiver, value]`，而 hook 把两个都吃了、只吐一个值，所以要按类型重新压入 receiver（静态字段压 `null`）。
+
+引擎测试 24 → 28 项，core 1525 项全绿。
