@@ -387,3 +387,22 @@ FieldAccessWeaver.weave(classFile, List.of(
 再在 `visitEnd` 里把替换后的 body 写进同一个 writer 句柄。
 
 引擎测试 28 → 33 项。
+
+## 新增成员（`defineField` / `defineMethod` 的引擎版）
+
+`MemberAddition` 给类加字段或方法：
+
+```java
+MemberAddition.add(classFile,
+    List.of(new FieldPlan("added", String.class, /*isStatic=*/true, "initial")),
+    List.of(new MethodPlan("answer", int.class, null, /*isStatic=*/true, 42)));
+```
+
+两条边界（都是 JVM/class-file 层面的硬约束，不是实现取舍）：
+
+| 边界 | 原因 |
+|---|---|
+| 只能作用于**定义期** | 类加载后形状固定，retransform 加不了成员 |
+| 只有**静态**字段能带初值 | `ConstantValue` 属性只对静态字段生效；实例字段的初值要改构造器，是另一类侵入性大得多的改写 |
+
+类已有的同名成员不覆盖——重新定义是语义变更而非新增。
