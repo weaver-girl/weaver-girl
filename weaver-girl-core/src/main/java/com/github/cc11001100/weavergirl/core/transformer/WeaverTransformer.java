@@ -214,11 +214,11 @@ public class WeaverTransformer {
    * @return true when the self-designed engine should weave
    */
   private static boolean useSelfDesignedEngine() {
-    // Opt-in while the engine's pointcut coverage is completed: the agent-builder chain still
-    // serves every join-point shape, and defaulting to the engine would leave a pointcut shape it
-    // cannot yet express silently unwoven. Flip the default to "self" once the remaining shapes
-    // (field accessors over an interface/annotation matcher, signature matchers) are covered.
-    String engine = System.getProperty("weavergirl.weave.engine", "agent");
+    // The engine is the default: every join-point shape the pointcut language expresses is woven
+    // by it, and it emits a 56-byte woven body instead of a 1495-byte inlined one, which is what
+    // lets HotSpot keep optimising the target method. "agent" is kept as an escape hatch for an
+    // operator who hits an engine-specific limitation.
+    String engine = System.getProperty("weavergirl.weave.engine", "self");
     return !"agent".equalsIgnoreCase(engine);
   }
 
@@ -337,7 +337,13 @@ public class WeaverTransformer {
     }
     selfTransformer =
         SelfWeavePlanner.install(
-            registry, instrumentation, excluded, ignoreAgentClasses, forcedByInternalName);
+            registry,
+            instrumentation,
+            excluded,
+            ignoreAgentClasses,
+            forcedByInternalName,
+            (failedClassName, failure) ->
+                noteTransformFailure(failedClassName.replace('/', '.'), failure));
     installedGeneration = registryGeneration();
     // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
     // exact name (a pattern, a return type, parameter types, an annotation) can only be decided

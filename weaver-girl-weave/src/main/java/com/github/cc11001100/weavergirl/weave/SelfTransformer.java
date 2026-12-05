@@ -90,6 +90,29 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   private final java.util.Map<String, Throwable> forcedFailures;
 
+  /** Receives the failure a transform could not apply; add one to surface it in diagnostics. */
+  private final java.util.List<FailureListener> failureListeners = new java.util.ArrayList<>(1);
+
+  /** Told when a class could not be woven. */
+  public interface FailureListener {
+    /**
+     * @param className the internal name of the class that failed
+     * @param failure what went wrong
+     */
+    void onFailure(String className, Throwable failure);
+  }
+
+  /**
+   * Adds a listener for transform failures.
+   *
+   * @param listener the listener to add
+   */
+  public void addFailureListener(FailureListener listener) {
+    if (listener != null) {
+      failureListeners.add(listener);
+    }
+  }
+
   /**
    * Creates the transformer.
    *
@@ -236,7 +259,15 @@ public final class SelfTransformer implements ClassFileTransformer {
     Throwable forced = forcedFailures.get(className);
     if (forced != null) {
       // Behave exactly like a real planner failure: nothing is rewritten and the class loads with
-      // its original bytes.
+      // its original bytes. The failure is reported through the same callback a genuine failure
+      // uses, so an embedder's diagnostics see it.
+      for (FailureListener listener : failureListeners) {
+        try {
+          listener.onFailure(className, forced);
+        } catch (Throwable ignored) {
+          // A diagnostics callback must never affect the transform.
+        }
+      }
       return null;
     }
     try {

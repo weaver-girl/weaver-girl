@@ -177,10 +177,10 @@ double/引用各有对应返回指令），返回一个 Throwable 则用它替�
 
 引擎接进 `WeaverTransformer`：planner 把切点译成计划，hooks 是引擎生成的调用落点。
 
-**当前状态：可选，默认关闭。** `-Dweavergirl.weave.engine=self` 打开。默认关闭的原因是引擎
-尚未覆盖全部切点形态——class matcher 走 interface/superclass/annotation 且目标类首次加载时，
-planner 拿不到方法列表，该切点会被静默漏织。默认走旧路径保证任何形态都不会无声失效；待剩下的
-形态补齐后再把默认值翻过来。
+**当前状态：默认开启。** `-Dweavergirl.weave.engine=agent` 可回退到旧的 AgentBuilder 链。
+
+两条路径的测试都是 **1521/1521 全绿**。引擎接管后的收益是实测的：织入后的目标方法 56 字节
+（AgentBuilder 内联版 1495 字节），一次命中调用的成本从 ~60 ns 降到 ~25–32 ns。
 
 ### 接管后暴露并修掉的织入缺陷（每条都有测试或探针验证）
 

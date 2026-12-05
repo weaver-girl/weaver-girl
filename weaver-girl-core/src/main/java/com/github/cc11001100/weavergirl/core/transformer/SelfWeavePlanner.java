@@ -576,7 +576,8 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         instrumentation,
         excludedClassPatterns,
         true,
-        java.util.Collections.<String, Throwable>emptyMap());
+        java.util.Collections.<String, Throwable>emptyMap(),
+        null);
   }
 
   /**
@@ -593,7 +594,8 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       Instrumentation instrumentation,
       List<String> excludedClassPatterns,
       boolean protectAgentClasses,
-      java.util.Map<String, Throwable> forcedFailures) {
+      java.util.Map<String, Throwable> forcedFailures,
+      com.github.cc11001100.weavergirl.weave.SelfTransformer.FailureListener failureReporter) {
     java.util.Set<String> neverRewrite = new java.util.HashSet<>();
     if (protectAgentClasses) {
       neverRewrite.add("com/github/cc11001100/weavergirl/");
@@ -604,6 +606,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
             instrumentation,
             neverRewrite,
             forcedFailures);
+    if (failureReporter != null) {
+      transformer.addFailureListener(failureReporter);
+    }
     transformer.install();
     log.info(
         "Self-designed weave engine installed ({} interceptor definitions)",
