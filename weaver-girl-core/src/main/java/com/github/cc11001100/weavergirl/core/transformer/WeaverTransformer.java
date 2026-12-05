@@ -320,6 +320,53 @@ public class WeaverTransformer {
    *
    * @param eagerRetransform whether already-loaded classes should be revisited now
    */
+  /**
+   * Hand the engine a shape rewriter that also routes direct field reads and writes.
+   *
+   * <p>An accessor rewrite only sees {@code getX}/{@code setX}; a field a plugin needs may be
+   * touched inside any method body. This is opt-in because it rewrites every {@code getfield}/
+   * {@code putfield} on the selected fields — a deployment that only uses accessors should not pay
+   * for it.
+   *
+   * @param interceptorDefinitions definitions whose field matcher selects the fields to route
+   * @param ownerClass the class declaring those fields
+   */
+  private void installFieldAccessRewriter(
+      java.util.List<InterceptorDefinition> interceptorDefinitions, Class<?> ownerClass) {
+    if (selfTransformer == null || interceptorDefinitions.isEmpty() || ownerClass == null) {
+      return;
+    }
+    java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan> plans =
+        new java.util.ArrayList<>(interceptorDefinitions.size());
+    for (int i = 0; i < interceptorDefinitions.size(); i++) {
+      InterceptorDefinition definition = interceptorDefinitions.get(i);
+      com.github.cc11001100.weavergirl.api.matcher.MethodMatcher matcher =
+          definition.getPointcut().getMethodMatcher();
+      if (matcher.getMatchType()
+          != com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.CFIELD_GET
+              && matcher.getMatchType()
+                  != com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType
+                      .CFIELD_SET) {
+        continue;
+      }
+      plans.add(
+          new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
+              ownerClass,
+              matcher.getPattern(),
+              FieldAccessHooks.class.getName().replace('.', '/'),
+              "read",
+              "write"));
+    }
+    if (plans.isEmpty()) {
+      return;
+    }
+    selfTransformer.addShapeRewriter(
+        (className, classLoader, classFile) ->
+            className.equals(ownerClass.getName().replace('.', '/'))
+                ? com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.weave(classFile, plans)
+                : classFile);
+  }
+
   private void installSelfDesignedEngine(boolean eagerRetransform) {
     // Always a fresh mutable list: the configured list may be unmodifiable (Collections.emptyList()
     // is a common default), and appending the agent's own namespace must not depend on that.
