@@ -416,3 +416,30 @@ MemberAddition.add(classFile,
 - 任一 rewriter 抛异常时，保留已产出的字节并把它作为一个 transform failure 上报——**绝不让一个坏
   rewriter 阻止类加载**
 - introduction 也走同一条路径（`IntroductionPlanner` 在它之前执行）
+
+## native 方法插桩
+
+之前在 `visitMethod` 里对 `ACC_NATIVE` 直接跳过——这是能力缺口。`NativeMethodWeaver` 补上了，
+用的是 jvm-sandbox 的办法：
+
+```
+修改前：  public native long nativeAdd(long a, long b);
+修改后：  public long nativeAdd(long a, long b) {
+            enter(...);            // hook
+            long r = wg$native$nativeAdd(a, b);
+            exit();                // hook
+            return r;
+          }
+          private native long wg$native$nativeAdd(long a, long b);   // 原实现
+```
+
+**这个能力有明确的边界，必须说清楚**：JVM 靠 `RegisterNatives` 或 `Java_类_方法` 符号约定找 native 实现。
+改名后的 `wg$native$xxx` 只有在**库自己按新名字注册**时才找得到实现。
+
+- ✅ 适用：库自己的 native 方法（JNI 符号/注册跟着名字走）
+- ❌ **不适用：JDK 内建 native 方法**（如 `System.currentTimeMillis`）。它们的实现绑定在 VM 内部，
+  改名后找不到。这一层要靠 **JVMTI native agent**，是另一个架构层，不是本引擎能做的。
+
+`NativeHost` 的 `ordinary` 方法验证了选择性：不是 native 的方法不被改写。
+
+引擎测试 40 → 44 项。

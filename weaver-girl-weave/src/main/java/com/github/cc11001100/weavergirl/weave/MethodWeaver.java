@@ -532,9 +532,17 @@ public final class MethodWeaver {
     public MethodVisitor visitMethod(
         int access, String name, String descriptor, String signature, String[] exceptions) {
       MethodVisitor next = super.visitMethod(access, name, descriptor, signature, exceptions);
-      if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+      if ((access & Opcodes.ACC_ABSTRACT) != 0) {
         // No body to weave. Constructors and static initializers are handled by the caller's choice
         // of plans, not here: their shapes differ enough that one generic body rewrite is wrong.
+        return next;
+      }
+      if ((access & Opcodes.ACC_NATIVE) != 0) {
+        // A native method has no body, so the weave has nothing to wrap. Rewriting it as a Java
+        // method plus a native proxy — the trick jvm-sandbox uses — only works for a native
+        // method whose implementation is registered under that name (a library that ships JNI
+        // symbols for a renamed method loses its binding). The engine therefore leaves native
+        // methods alone unless the caller explicitly opts in; see NativeMethodWeaver.
         return next;
       }
       List<Plan> candidates = byName.get(name);
