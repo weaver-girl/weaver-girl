@@ -144,7 +144,7 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       // does nothing. That keeps byFieldGet/byFieldSet working for classes woven as they load,
       // which is exactly when a plugin's targets are usually first seen.
       if (loaded != null) {
-        appendMatchingMethods(plans, loaded, methodMatcher, mode);
+        appendMatchingMethods(plans, loaded, methodMatcher, mode, definition);
       } else if (mode == MethodWeaver.Mode.FIELD_ACCESSOR) {
         // A field accessor is decided from the accessor's name at runtime; weaving the whole class
         // and letting the hook resolve (or not resolve) a field is how a byFieldGet matcher reaches
@@ -228,7 +228,11 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
 
   /** Emits one plan per declared method the matcher selects. */
   private void appendMatchingMethods(
-      List<MethodWeaver.Plan> plans, Class<?> loaded, MethodMatcher matcher, MethodWeaver.Mode mode) {
+      List<MethodWeaver.Plan> plans,
+      Class<?> loaded,
+      MethodMatcher matcher,
+      MethodWeaver.Mode mode,
+      InterceptorDefinition definition) {
     if (matcher.getMatchType() == MethodMatcher.MatchType.CONSTRUCTOR) {
       // Constructors are not methods: getDeclaredMethods never returns them, so a signature-carrying
       // byConstructor matcher would silently match nothing.
@@ -254,7 +258,7 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         continue;
       }
       try {
-        if (matchesMethod(matcher, method)) {
+        if (matchesMethod(matcher, method) && matchesDeclaredReturnType(method, definition)) {
           // The descriptor is carried too: a plan that names only the method would select every
           // overload of it, and a signature matcher selected exactly one.
           plans.add(
@@ -303,6 +307,37 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       if (onClass[i].annotationType().getName().equals(annotationName)) {
         return true;
       }
+    }
+    return false;
+  }
+
+  /**
+   * Whether the method's declared return type satisfies an execution expression that names one.
+   *
+   * <p>{@code execution(String Foo.bar(..))} filters on the return type as well as the name; a
+   * matcher that only knows the name would weave the int-returning overload too.
+   *
+   * @param method the reflective method
+   * @param definition the definition whose expression to consult
+   * @return false only when the expression names a return type the method does not have
+   */
+  private boolean matchesDeclaredReturnType(
+      java.lang.reflect.Method method, InterceptorDefinition definition) {
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression expression =
+        definition.getPointcut().getExpression();
+    if (expression == null) {
+      return true;
+    }
+    String declared = expression.getReturnType();
+    if (declared == null || declared.isEmpty() || "*".equals(declared)) {
+      return true;
+    }
+    String actual = method.getReturnType().getName();
+    if (declared.equals(actual)) {
+      return true;
+    }
+    if (declared.endsWith("*")) {
+      return actual.startsWith(declared.substring(0, declared.length() - 1));
     }
     return false;
   }

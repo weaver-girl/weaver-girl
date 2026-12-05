@@ -299,3 +299,10 @@ enter/exit/throwable 钩子拿到**改写后的参数**。`SelfWeavePlanner.comp
 - `excludedClassPatterns` 总是被复制成可变列表——配置值可能是 `Collections.emptyList()`
 
 引擎路径 8 → **4 项失败**。
+
+### execution 表达式的返回类型约束（4 → 3 项）
+
+`execution(String Foo.bar(..))` 除名字与参数外还约束**返回类型**。planner 只按方法名与签名匹配，
+于是 int 返回值的同名方法也被织入（测试里表现为 1 → 2 次命中）。
+
+`matchesDeclaredReturnType` 读取 pointcut 表达式声明的返回类型（支持 `*` 通配），不匹配就不建 plan。
