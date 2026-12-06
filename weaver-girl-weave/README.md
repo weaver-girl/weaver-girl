@@ -549,6 +549,14 @@ category-2 的结果（long、double）同样用槽——`DUP` 不能复制 wide
 共用一个：同一方法里 int 站点与 long 站点共用槽会让验证器把两种局部类型合并，报
 `Bad local variable type`（这一条踩过）。`<clinit>` 跳过。
 
+### 数值转换（`ConversionWeaver`）
+
+`i2l`/`l2i`/`d2i`/`i2b`… 是计算静默丢信息的地方：字节数从 `long` 窄化成 `int` 长度、金额经
+`double`→`int` 截断、`char` 塞进 `byte`。**源值和结果都上报**（方法名、opcode、源值、转换值）——
+光有结果看不出"这次转换到底丢没丢信息"，而源值在指令执行后就没了。源值先存槽（指令会消耗它），
+转换后再存结果槽，两个值都按各自类型装箱后一并上报；每个转换站点独占自己的两个槽，不同数值类别
+的站点不会共用局部类型。`<clinit>` 跳过。
+
 ### 同步块（`MonitorWeaver`）
 
 `monitorenter` 前上报（dup 一份对象给 hook），`monitorexit` 后上报。`ACC_SYNCHRONIZED` 方法没有
@@ -661,7 +669,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **171 项**（含上述 17 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **179 项**（含上述 18 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

@@ -36,6 +36,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | LOOP back-edge | (no direct event) | `LoopWeaver` — a backward jump is a loop re-entry; a method with no back-edge cannot loop | weaver-girl only |
 | SWITCH dispatch key / arm | (no direct event) | `SwitchWeaver` — the key a `tableswitch`/`lookupswitch` dispatches on, and (optional) the arm that ran, reported from per-case trampolines | weaver-girl only |
 | CONDITIONAL BRANCH outcome | (no direct event) | `BranchWeaver` — each `if*` reports `taken` 0/1 for its site, so branch coverage and a decision trace are observable | weaver-girl only |
+| NUMERIC CONVERSION (`i2l`, `l2i`, `d2i`, `i2b`…) | (no direct event) | `ConversionWeaver` — both the source and the converted value, so a lossy narrowing is visible in a concrete call | weaver-girl only |
 | ARITHMETIC result (`iadd`, `lmul`, `idiv`, bitwise…) | (no direct event) | `ArithmeticWeaver` — the value an operator produces, before it reaches any boundary; the only place a computed value is visible | weaver-girl only |
 | LOCAL read / write | (no direct event) | `LocalWeaver` — `ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`, their stores and `IINC`, plus `ALOAD`/`ASTORE` in methods without a `NEW` (where no slot can hold an uninitialized reference), with slot and value | weaver-girl only |
 | NATIVE method entry/exit | renamed proxy + `setNativeMethodPrefix` | `NativeMethodWeaver` (library natives) **and** `NativeHookRegistry` + JVMTI bridge (any native bound after the bridge loads) | both |
@@ -115,7 +116,8 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    sites — the primitive behind seeing `new File(userInput)` without weaving the JDK — including
    `invokedynamic` dynamic arguments, and `NumericConstantWeaver` (every numeric literal with its
    encoding opcode), plus `ArithmeticWeaver` (the value each arithmetic instruction computes,
-   before it reaches any boundary), which completes the instruction families. All run through the generic
+   before it reaches any boundary), and `ConversionWeaver` (both sides of a numeric conversion),
+   which completes the instruction families. All run through the generic
    `SelfTransformer.addExtraWeaver` extension point, so they apply on both the definition and
    retransform paths without a bespoke planner per capability.
 2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C
