@@ -643,6 +643,7 @@ public class WeaverTransformer {
         // One plan per (method, kind, target set): a site registered twice must not double-report.
         java.util.List<Integer> arguments = new java.util.ArrayList<>();
         boolean returnValue = false;
+        boolean receiver = false;
         for (com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite.Target target
             : site.targets()) {
           if (target == null) {
@@ -650,6 +651,8 @@ public class WeaverTransformer {
           }
           if (target.isReturnValue()) {
             returnValue = true;
+          } else if (target.isReceiver()) {
+            receiver = true;
           } else {
             arguments.add(target.argumentIndex());
           }
@@ -658,13 +661,16 @@ public class WeaverTransformer {
         for (int a = 0; a < indexes.length; a++) {
           indexes[a] = arguments.get(a);
         }
-        String key = site.methodName() + '|' + site.sinkKind() + '|' + indexes + '|' + returnValue;
+        String key =
+            site.methodName() + '|' + site.sinkKind() + '|' + indexes + '|' + returnValue + '|'
+                + receiver;
         if (!seen.add(key)) {
           continue;
         }
         plans.add(
             new com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan(
-                internalName, site.methodName(), null, site.sinkKind(), indexes, returnValue));
+                internalName, site.methodName(), null, site.sinkKind(), indexes, returnValue,
+                receiver));
       }
     }
     return plans;

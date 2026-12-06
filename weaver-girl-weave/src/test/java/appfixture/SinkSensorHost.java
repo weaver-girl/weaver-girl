@@ -21,6 +21,16 @@ public class SinkSensorHost {
     return value * 2;
   }
 
+  /** A sink that acts on its own state: the receiver carries the payload, not an argument. */
+  public String describe() {
+    return "object:" + getClass().getSimpleName();
+  }
+
+  /** A static sink: a receiver target must be skipped for it. */
+  public static String describeStatic() {
+    return "static";
+  }
+
   /** A live body local past the parameters, to catch a scratch slot that clobbers it. */
   public String markerSurvivesSensor(String value) {
     int marker = 7;

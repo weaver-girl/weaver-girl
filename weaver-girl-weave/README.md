@@ -429,6 +429,10 @@ IAST 的汇点在**方法体之内**：响应写入器落盘、URL 连接、模�
 `Taint`，绝不调产品类。无分支、返回的 `boolean` 直接丢弃，方法自身控制流与 StackMap 不变，retransform
 安全；`<clinit>` 跳过；返回值先存进 `maxLocals` 之后的槽再重新加载（category-2 值不能 `DUP`）。
 
+三个可检查的位置：**参数**（`SinkSite.Target.argument(n)`）、**返回值**
+（`Target.returnValue()`）、**接收者本身**（`Target.receiver()`，即 IAST 策略里的 `O` 位置——
+一个只处理自身状态的 sink 没有任何参数能命名载荷；静态方法上自动跳过）。
+
 插件侧入口是 `PluginContext#registerSinkSensor(SinkSensor)`（`api.probe.SinkSensor` + `SinkSite`）：
 
 ```java
@@ -745,7 +749,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **198 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
+引擎测试共计 **200 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
 
 ## native 方法的两条路径
 

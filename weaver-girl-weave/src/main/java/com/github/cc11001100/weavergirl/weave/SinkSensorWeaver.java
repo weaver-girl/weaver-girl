@@ -60,6 +60,7 @@ public final class SinkSensorWeaver {
     private final String sinkKind;
     private final int[] argumentIndexes;
     private final boolean returnValue;
+    private final boolean receiver;
 
     /**
      * Creates a plan.
@@ -78,12 +79,42 @@ public final class SinkSensorWeaver {
         String sinkKind,
         int[] argumentIndexes,
         boolean returnValue) {
+      this(
+          ownerInternalName,
+          methodName,
+          methodDescriptor,
+          sinkKind,
+          argumentIndexes,
+          returnValue,
+          false);
+    }
+
+    /**
+     * Creates a plan, optionally checking the receiver on entry.
+     *
+     * @param ownerInternalName the declaring class's internal name
+     * @param methodName the method name
+     * @param methodDescriptor the descriptor, or null for any
+     * @param sinkKind the sink label
+     * @param argumentIndexes the parameters to check on entry, or null for none
+     * @param returnValue true to also check the returned value
+     * @param receiver true to also check {@code this} on entry (skipped for a static method)
+     */
+    public Plan(
+        String ownerInternalName,
+        String methodName,
+        String methodDescriptor,
+        String sinkKind,
+        int[] argumentIndexes,
+        boolean returnValue,
+        boolean receiver) {
       this.ownerInternalName = ownerInternalName;
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.sinkKind = sinkKind;
       this.argumentIndexes = argumentIndexes == null ? new int[0] : argumentIndexes.clone();
       this.returnValue = returnValue;
+      this.receiver = receiver;
     }
 
     /**
@@ -217,6 +248,18 @@ public final class SinkSensorWeaver {
       Type[] parameters = Type.getArgumentTypes(descriptor);
       boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
       for (Plan plan : plans) {
+        if (plan.receiver && !isStatic) {
+          // The object itself: slot 0 on an instance method. A sink that acts on its own state
+          // carries a payload with no argument naming it.
+          super.visitLdcInsn(plan.sinkKind);
+          super.visitInsn(Opcodes.ICONST_1);
+          super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+          super.visitInsn(Opcodes.DUP);
+          super.visitInsn(Opcodes.ICONST_0);
+          super.visitVarInsn(Opcodes.ALOAD, 0);
+          super.visitInsn(Opcodes.AASTORE);
+          invokeSink();
+        }
         for (int index : plan.argumentIndexes) {
           if (index < 0 || index >= parameters.length) {
             continue;

@@ -214,6 +214,52 @@ class SinkSensorWeaverTest {
   }
 
   @Test
+  void aReceiverTargetChecksTheObjectItself() throws Exception {
+    findings.clear();
+    observe("probe-receiver");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.SinkSensorHost",
+            SinkSensorWeaver.weave(
+                classBytes(appfixture.SinkSensorHost.class),
+                Collections.singletonList(
+                    new SinkSensorWeaver.Plan(
+                        "appfixture/SinkSensorHost", "describe", null, "probe-receiver",
+                        new int[0], false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    Taint.tag(instance, "http.parameter:q");
+    host.getMethod("describe").invoke(instance);
+
+    assertTrue(
+        findings.stream().anyMatch(f -> f.endsWith("http.parameter:q")),
+        "a receiver target must check the object itself: " + findings);
+  }
+
+  @Test
+  void aReceiverTargetIsSkippedForAStaticMethod() throws Exception {
+    findings.clear();
+    observe("probe-receiver");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.SinkSensorHost",
+            SinkSensorWeaver.weave(
+                classBytes(appfixture.SinkSensorHost.class),
+                Collections.singletonList(
+                    new SinkSensorWeaver.Plan(
+                        "appfixture/SinkSensorHost", "describeStatic", null, "probe-receiver",
+                        new int[0], false, true))));
+
+    assertEquals(
+        "static",
+        host.getMethod("describeStatic").invoke(null),
+        "a static method's receiver target must be skipped, not fail verification");
+    assertEquals(Collections.emptyList(), findings);
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.SinkSensorHost.class);
     assertArrayEquals(original, SinkSensorWeaver.weave(original, Collections.emptyList()));

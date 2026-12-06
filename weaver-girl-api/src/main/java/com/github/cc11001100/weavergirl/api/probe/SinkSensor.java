@@ -52,10 +52,12 @@ public interface SinkSensor {
     public static final class Target {
       private final int argumentIndex;
       private final boolean returnValue;
+      private final boolean receiver;
 
-      private Target(int argumentIndex, boolean returnValue) {
+      private Target(int argumentIndex, boolean returnValue, boolean receiver) {
         this.argumentIndex = argumentIndex;
         this.returnValue = returnValue;
+        this.receiver = receiver;
       }
 
       /**
@@ -68,7 +70,7 @@ public interface SinkSensor {
         if (index < 0) {
           throw new IllegalArgumentException("argument index must be >= 0");
         }
-        return new Target(index, false);
+        return new Target(index, false, false);
       }
 
       /**
@@ -77,7 +79,31 @@ public interface SinkSensor {
        * @return the target
        */
       public static Target returnValue() {
-        return new Target(-1, true);
+        return new Target(-1, true, false);
+      }
+
+      /**
+       * Checks the receiver ({@code this}) when the method is entered.
+       *
+       * <p>This is the "object itself" position an IAST policy expresses as {@code O}: a sink
+       * method that acts on the object's own state (a serializer that writes {@code this}, a
+       * entity checker that trusts its fields) can carry a payload without any argument naming it.
+       * A static method has no receiver, so this target is skipped for it.
+       *
+       * @return the target
+       * @since 1.0.0
+       */
+      public static Target receiver() {
+        return new Target(-1, false, true);
+      }
+
+      /**
+       * Whether this target is the receiver.
+       *
+       * @return true for a receiver check
+       */
+      public boolean isReceiver() {
+        return receiver;
       }
 
       /**
