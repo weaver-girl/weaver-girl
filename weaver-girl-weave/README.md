@@ -563,7 +563,15 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 做决定，方法钩子和调用点钩子都看不见。该 weaver 在指令前存下 key、上报（方法名、站点序号、key）、
 再装回 key 让原 switch 照常执行。一个方法里多个 switch 用站点序号区分。
 
-引擎测试共计 **118 项**（含上述 11 个指令级 weaver 的测试），全部为零失败。
+### 条件分支结果（`BranchWeaver`）
+
+方法钩子只知道方法进了又出了，不知道某个 `if` 到底走了哪一边。该 weaver 把每个条件跳转改写成
+两路上报：原跳转先跳到本地 trampoline，**未跳**的 fall-through 上报 `taken=0`，trampoline 上报
+`taken=1` 后再 `GOTO` 回原目标。原操作数已被改写后的跳转弹出，两条路的栈与原目标完全一致，控制流
+语义不变。上报内容是（方法名、站点序号、JVM opcode、是否跳转），`GOTO` 不插桩（没有两种结果）。
+这是分支覆盖、"为什么走了这条路径"和决策轨迹的原语；jvm-sandbox 与 ByteBuddy 都没有对应能力。
+
+引擎测试共计 **124 项**（含上述 12 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
