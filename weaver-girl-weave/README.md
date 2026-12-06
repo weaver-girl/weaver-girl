@@ -407,6 +407,18 @@ MemberAddition.add(classFile,
 
 类已有的同名成员不覆盖——重新定义是语义变更而非新增。
 
+### 类级依赖扫描（`ClassDependencyWeaver`）
+
+前 18 个 weaver 都是"插入 hook、运行期上报"；这一个不同：它**不织入任何东西**，只在类定义/重转换
+时读一遍 class file，把引用的类报出去，字节原样返回。原因有两个——类级依赖没有哪条指令可挂
+hook，而加一个合成初始化器会在 retransform 期改变类形状，JVM 不允许。
+
+上报形式覆盖 class header（父类/接口）、字段与方法描述符、`new`/`checkcast`/`instanceof`、
+字段与调用 owner、`ldc` 的类/方法句柄常量、`invokedynamic` 的 bootstrap 与参数、catch 类型
+（throws 子句与异常表）、多维数组描述符。数组解到元素类型（`[Ljava/lang/String;` 报
+`java/lang/String`，基本类型数组不报），内部名保持 slash 形式。这是"哪些类能到达
+`java.lang.Runtime`"这类可达性分析的原语，且**不用加载任何应用类**。
+
 ## 把结构改写接进 transformer
 
 `SelfTransformer` 新增 `ShapeRewriter` 扩展点：在**定义期**（`classBeingRedefined == null`）依次执行，
@@ -669,7 +681,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **179 项**（含上述 18 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **184 项**（含上述 18 个指令级 weaver 与类级依赖扫描），全部为零失败。
 
 ## native 方法的两条路径
 
