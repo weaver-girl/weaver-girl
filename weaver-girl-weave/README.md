@@ -539,13 +539,19 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 `xALOAD` / `xASTORE` / `arraylength` 上报（数组、下标、元素值）。元素按种类装箱成 `Object`，对象数组
 直接传引用。这是污点引擎跟踪"数据经过数组"的基础原语。
 
+### 类型检查（`TypeCheckWeaver`）
+
+`instanceof` / `checkcast` 也是单条指令，没有方法调用可 Hook。该 weaver 在检查执行后上报值、目标
+类型；`instanceof` 还上报 JVM 算出的结果（1/0）。这是"这段代码在探测哪些类型"的原始信号，也是
+定位 `ClassCastException` 路径时最先想看的东西。
+
 ### 循环回边（`LoopWeaver`）
 
 字节码里没有"循环"这种结构，循环就是**跳到一个已经走过的 label**。该 weaver 记录访问过的 label，
 在每个回边跳转前上报方法名与站点序号（栈中性，不改变分支）。`for`/`while`/`do-while`/带标签
 `continue` 一视同仁。没有回边的方法不可能循环——这是死循环诊断最便宜的信号。
 
-引擎测试共计 **101 项**（含上述 8 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **107 项**（含上述 9 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

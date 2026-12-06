@@ -24,6 +24,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | CATCH (try-block handler / method exit) | `MODE: catch` (method exit; Byte Buddy cannot see a caught inside the method) | `MethodWeaver.Mode.CATCH` + `CatchAdvice` **and** `CatchWeaver` (true handler-entry instrumentation) | in-JVM |
 | FIELD read / write | (via `FIELD` watch modes) | `FieldAccessWeaver` (instruction level) + accessor mode | in-JVM |
 | ARRAY element read / write / length | (no direct event) | `ArrayAccessWeaver` | weaver-girl only |
+| TYPE CHECK (`instanceof` / `checkcast`) | (no direct event) | `TypeCheckWeaver` | weaver-girl only |
 | CONSTANT (`ldc` String) | (no direct event) | `ConstantWeaver` | weaver-girl only |
 | MONITOR enter / exit | (no direct event) | `MonitorWeaver` (block form; `ACC_SYNCHRONIZED` unwrapping on the definition path) | weaver-girl only |
 | ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver` | weaver-girl only |
