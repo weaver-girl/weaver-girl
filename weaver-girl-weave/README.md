@@ -537,6 +537,18 @@ JDK 11 以下自动跳过（class-file version 55 是 JVM 约束，不是 weaver
 （0 是 `iconst_0`，100000 是 `ldc`），只报值会丢掉这个信息。这是"硬编码端口、超时、加密常量"
 一类审计的原始信号。
 
+### 算术指令（`ArithmeticWeaver`）
+
+其他 weaver 报的都是"跨过某个边界"的值（字段写、局部变量、数组元素、调用实参）；算术指令才是
+值**被算出来**的地方——校验和、哈希、偏移、长度，最终送进 sink 的那个数。操作数和结果都只存在于
+操作数栈上，方法钩子和调用点钩子都看不到。
+
+每个被选中的算术指令先照常执行，再把结果上报（方法名、opcode、值）：category-1 的结果（int 族、
+float）先存进该站点自己的 scratch 槽、压入 `[method, opcode]` 再 load、装箱、上报、重新 load；
+category-2 的结果（long、double）同样用槽——`DUP` 不能复制 wide 值。**每个站点独占一个槽**而不是
+共用一个：同一方法里 int 站点与 long 站点共用槽会让验证器把两种局部类型合并，报
+`Bad local variable type`（这一条踩过）。`<clinit>` 跳过。
+
 ### 同步块（`MonitorWeaver`）
 
 `monitorenter` 前上报（dup 一份对象给 hook），`monitorexit` 后上报。`ACC_SYNCHRONIZED` 方法没有
@@ -649,7 +661,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **163 项**（含上述 16 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **171 项**（含上述 17 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
