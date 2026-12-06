@@ -30,6 +30,7 @@ import com.github.cc11001100.weavergirl.api.plugin.PluginLogger;
 import com.github.cc11001100.weavergirl.api.plugin.PluginServices;
 import com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener;
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
+import com.github.cc11001100.weavergirl.api.probe.SinkSensor;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategy;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategyRegistry;
@@ -37,6 +38,7 @@ import com.github.cc11001100.weavergirl.api.tracing.SpanProcessor;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
 import com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks;
 import com.github.cc11001100.weavergirl.core.transformer.InstructionProbeHooks;
+import com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -230,6 +232,21 @@ public class DefaultPluginContext implements PluginContext {
     InstructionProbeHooks.setProbes(instructionProbes.toArray(new InstructionProbe[0]));
   }
 
+  private final List<SinkSensor> sinkSensors = new CopyOnWriteArrayList<>();
+
+  @Override
+  public void registerSinkSensor(SinkSensor sensor) {
+    if (sensor == null || !isExtensionEnabled(sensor) || containsInstance(sinkSensors, sensor)) {
+      return;
+    }
+    sinkSensors.add(sensor);
+    publishSinkSensors();
+  }
+
+  private void publishSinkSensors() {
+    SinkSensorHooks.setSensors(sinkSensors.toArray(new SinkSensor[0]));
+  }
+
   private final List<ClassDependencyListener> classDependencyListeners =
       new CopyOnWriteArrayList<>();
 
@@ -343,6 +360,10 @@ public class DefaultPluginContext implements PluginContext {
     if (!classDependencyListeners.isEmpty()) {
       classDependencyListeners.clear();
       publishDependencyListeners();
+    }
+    if (!sinkSensors.isEmpty()) {
+      sinkSensors.clear();
+      publishSinkSensors();
     }
     for (SpanSink sink : spanSinks) {
       SpanSinks.unregister(sink);

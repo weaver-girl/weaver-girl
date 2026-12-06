@@ -33,6 +33,14 @@
             <artifactId>slf4j-api</artifactId>
         </dependency>
 
+        <!-- Test-only: SinkSensorWeaverTest drives the real Taint sink runtime. The main code never
+             references it — the weaver emits the call by name, the way every other weaver does. -->
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-api</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

@@ -29,6 +29,7 @@ import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
 import java.util.Map;
 import com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener;
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
+import com.github.cc11001100.weavergirl.api.probe.SinkSensor;
 
 /**
  * Context provided to plugins during initialization, giving them access to agent services and
@@ -443,6 +444,25 @@ public interface PluginContext {
   default void registerInstructionProbe(InstructionProbe probe) {
     // No-op by default: only the agent's context can weave. A test double that wants to observe
     // registrations overrides it or holds the probe itself.
+  }
+
+  /**
+   * Register a taint sink check the base weaves into a method's own body.
+   *
+   * <p>{@link #registerInstructionProbe(InstructionProbe)} observes events; a {@link SinkSensor}
+   * <em>acts</em> on them: the base weaves one {@code Taint.sink(kind, value)} call per declared
+   * target, so a sink that must run before its method body (a flushing writer, a connecting URL)
+   * reaches the base's finding pipeline without a hand-written {@code ClassFileTransformer}.
+   *
+   * <p>The agent withdraws the sink when the plugin is unloaded or destroyed. The default does
+   * nothing, so a test double can call it safely.
+   *
+   * @param sensor the sink to weave
+   * @see SinkSensor
+   * @since 1.0.0
+   */
+  default void registerSinkSensor(SinkSensor sensor) {
+    // No-op by default: only the agent's context can weave.
   }
 
   /**

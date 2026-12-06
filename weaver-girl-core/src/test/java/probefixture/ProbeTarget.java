@@ -63,4 +63,12 @@ public class ProbeTarget {
   public java.util.function.Supplier<String> lambda(String value) {
     return () -> value;
   }
+
+  public String sinkArg(String value) {
+    return "seen:" + value.length();
+  }
+
+  public String passThrough(String value) {
+    return value;
+  }
 }

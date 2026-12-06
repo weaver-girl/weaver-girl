@@ -288,6 +288,57 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void aRegisteredSinkSensorWeavesARealSinkIntoTheMethodBody() {
+    final java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver observer =
+        (source, sinkKind, argument, start, end) -> seen.add(sinkKind + ":" + source);
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.addObserver(observer);
+    com.github.cc11001100.weavergirl.api.probe.SinkSensor sensor =
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor() {
+          @Override
+          public boolean wants(String className) {
+            return ProbeTarget.class.getName().equals(className);
+          }
+
+          @Override
+          public java.util.List<SinkSite> sites() {
+            return java.util.Collections.singletonList(
+                new SinkSite(
+                    ProbeTarget.class.getName(),
+                    "sinkArg",
+                    "probe-sink",
+                    java.util.Collections.singletonList(SinkSite.Target.argument(0))));
+          }
+        };
+    com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor[] {sensor});
+    try {
+      registry.register(
+          new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+              "sink-selector",
+              new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                      ProbeTarget.class.getName()),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+              new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+      installedTransformer = new WeaverTransformer(registry);
+      installedTransformer.install(instrumentation, true);
+
+      com.github.cc11001100.weavergirl.api.taint.Taint.openScope();
+      String value = "payload";
+      com.github.cc11001100.weavergirl.api.taint.Taint.tag(value, "http.parameter:q");
+      new ProbeTarget().sinkArg(value);
+      assertTrue(
+          seen.stream().anyMatch(e -> e.equals("probe-sink:http.parameter:q")),
+          "a registered SinkSensor must weave Taint.sink into the body: " + seen);
+    } finally {
+      com.github.cc11001100.weavergirl.api.taint.Taint.closeScope();
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(observer);
+      com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(null);
+    }
+  }
+
+  @Test
   void aClassDependencyReportReachesAListener() {
     final java.util.Map<String, List<String>> reports =
         new java.util.concurrent.ConcurrentHashMap<>();

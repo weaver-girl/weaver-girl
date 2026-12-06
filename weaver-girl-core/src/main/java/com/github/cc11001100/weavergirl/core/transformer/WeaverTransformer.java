@@ -353,7 +353,8 @@ public class WeaverTransformer {
         InstructionProbeHooks.probes();
     final com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe =
         probes.length == 0 ? null : probes[probes.length - 1];
-    final boolean listenersPresent = ClassDependencyHooks.listeners().length > 0;
+    final boolean listenersPresent =
+        ClassDependencyHooks.listeners().length > 0 || SinkSensorHooks.sensors().length > 0;
     if (engine != null && probe == wiredProbe && !listenersPresent) {
       return;
     }
@@ -524,6 +525,22 @@ public class WeaverTransformer {
             return classFile;
           });
     }
+    // Taint sink checks declared by a plugin (SinkSensor): the weaver emits Taint.sink into the
+    // body, so a value reaches the finding pipeline before the method runs. Registered here, before
+    // the retransform scan, for the same reason as the other instruction weavers.
+    final com.github.cc11001100.weavergirl.api.probe.SinkSensor[] sinkSensors =
+        SinkSensorHooks.sensors();
+    if (sinkSensors.length > 0) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) -> {
+            java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan> plans =
+                sinkPlansFor(internalName, sinkSensors);
+            if (plans.isEmpty()) {
+              return classFile;
+            }
+            return com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.weave(classFile, plans);
+          });
+    }
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.INVOKEDYNAMIC)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
@@ -535,6 +552,68 @@ public class WeaverTransformer {
                               null, null, hookOwner, "indy")))
                   : classFile);
     }
+  }
+
+  /** Builds one weaver plan per declared sink site in a class. */
+  private static java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan>
+      sinkPlansFor(
+          String internalName,
+          com.github.cc11001100.weavergirl.api.probe.SinkSensor[] sensors) {
+    String dotted = internalName.replace('/', '.');
+    java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan> plans =
+        new java.util.ArrayList<>(sensors.length);
+    for (int i = 0; i < sensors.length; i++) {
+      com.github.cc11001100.weavergirl.api.probe.SinkSensor sensor = sensors[i];
+      try {
+        if (!sensor.wants(dotted)) {
+          continue;
+        }
+      } catch (Throwable undecidable) {
+        continue;
+      }
+      java.util.List<com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite> sites;
+      try {
+        sites = sensor.sites();
+      } catch (Throwable unavailable) {
+        continue;
+      }
+      if (sites == null) {
+        continue;
+      }
+      java.util.Set<String> seen = new java.util.HashSet<>();
+      for (int s = 0; s < sites.size(); s++) {
+        com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite site = sites.get(s);
+        if (site == null || !dotted.equals(site.className())) {
+          continue;
+        }
+        // One plan per (method, kind, target set): a site registered twice must not double-report.
+        java.util.List<Integer> arguments = new java.util.ArrayList<>();
+        boolean returnValue = false;
+        for (com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite.Target target
+            : site.targets()) {
+          if (target == null) {
+            continue;
+          }
+          if (target.isReturnValue()) {
+            returnValue = true;
+          } else {
+            arguments.add(target.argumentIndex());
+          }
+        }
+        int[] indexes = new int[arguments.size()];
+        for (int a = 0; a < indexes.length; a++) {
+          indexes[a] = arguments.get(a);
+        }
+        String key = site.methodName() + '|' + site.sinkKind() + '|' + indexes + '|' + returnValue;
+        if (!seen.add(key)) {
+          continue;
+        }
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan(
+                internalName, site.methodName(), null, site.sinkKind(), indexes, returnValue));
+      }
+    }
+    return plans;
   }
 
   /** Whether a probe accepts a class, resolved through the probe's own matcher. */

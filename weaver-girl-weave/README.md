@@ -419,6 +419,28 @@ hook，而加一个合成初始化器会在 retransform 期改变类形状，JVM
 `java/lang/String`，基本类型数组不报），内部名保持 slash 形式。这是"哪些类能到达
 `java.lang.Runtime`"这类可达性分析的原语，且**不用加载任何应用类**。
 
+### 方法体内 sink 探测（`SinkSensorWeaver`）
+
+IAST 的汇点在**方法体之内**：响应写入器落盘、URL 连接、模板求值——调用方钩子只能包在方法外，拿不到
+"方法体跑之前把第 N 个实参交给污点引擎"。产品往往为此手写一个 `ClassFileTransformer`。
+
+`SinkSensorWeaver` 把它做到底座原生能力：按声明在方法入口把第 N 个实参（装箱后）、或返回前把返回值，
+交给 `Taint.sink(kind, value)`——与其它所有汇点同一条 finding 管线；织入的字节码只调底座 public 的
+`Taint`，绝不调产品类。无分支、返回的 `boolean` 直接丢弃，方法自身控制流与 StackMap 不变，retransform
+安全；`<clinit>` 跳过；返回值先存进 `maxLocals` 之后的槽再重新加载（category-2 值不能 `DUP`）。
+
+插件侧入口是 `PluginContext#registerSinkSensor(SinkSensor)`（`api.probe.SinkSensor` + `SinkSite`）：
+
+```java
+context.registerSinkSensor(new SinkSensor() {
+  public boolean wants(String className) { return className.startsWith("com.example."); }
+  public List<SinkSite> sites() {
+    return List.of(new SinkSite("com.example.Writer", "flush", "xss",
+        List.of(SinkSite.Target.argument(0))));
+  }
+});
+```
+
 ## 插件层入口：`InstructionProbe`
 
 以上能力原本只存在于引擎内部。`weaver-girl-api` 新增
@@ -713,7 +735,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **184 项**（含上述 19 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
+引擎测试共计 **192 项**（含上述 20 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
 
 ## native 方法的两条路径
 
