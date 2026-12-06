@@ -96,10 +96,14 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    API can express: `ConstantWeaver` (string `ldc`), `MonitorWeaver`, `AllocationWeaver`,
    `IndifiedCallWeaver` (`invokedynamic` sites: lambdas, `StringConcatFactory`, records),
    `CatchWeaver` (true handler-entry reporting — a caught-in-method exception, which Byte Buddy
-   explicitly cannot instrument), `ArrayAccessWeaver`, `LoopWeaver` (back-edges), and
-   `CallArgsWeaver` (a JDK call's arguments captured at the caller's stack). All run
-   through the generic `SelfTransformer.addExtraWeaver` extension point, so they apply on both the
-   definition and retransform paths without a bespoke planner per capability.
+   explicitly cannot instrument), `ArrayAccessWeaver`, and `LoopWeaver` (back-edges). A third
+   round closed the remaining instruction families: `SwitchWeaver` (dispatch key),
+   `BranchWeaver` (the taken/not-taken outcome of every `if*`), `LocalWeaver` (numeric local
+   reads/writes and `IINC`), `TypeCheckWeaver` (`instanceof`/`checkcast`), `CallReturnWeaver` (a
+   JDK call's return value at the caller), `CallArgsWeaver` (its arguments), and
+   `ClassConstantWeaver` (the `Class`/`MethodType` constants `ConstantWeaver` leaves alone). All
+   run through the generic `SelfTransformer.addExtraWeaver` extension point, so they apply on both
+   the definition and retransform paths without a bespoke planner per capability.
 2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C
    source. The bridge is `weaver-girl-weave-native`; it is wired in by `WeaverTransformer`:
    `installNativeHookLayer` registers hooks for already-loaded classes and installs a
