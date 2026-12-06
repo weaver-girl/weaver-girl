@@ -19,7 +19,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | THROWS (escaping exception) | `THROWS` | same, throwable hook on the method handler | in-JVM |
 | LINE (source line reached) | `LINE` | `LineWeaver` | in-JVM |
 | CALL_BEFORE / CALL_RETURN / CALL_THROWS | `CALL_*` | `CallWeaver` (`Style.FULL` adds callee name + elapsed ns) | in-JVM |
-| CALL-SITE ARGUMENTS | (no direct equivalent) | `CallArgsWeaver` — boxes the caller's stack operands and reports them before the invocation, so a JDK sink's arguments are visible without weaving the JDK | weaver-girl only |
+| CALL-SITE ARGUMENTS | (no direct equivalent) | `CallArgsWeaver` — boxes the caller's stack operands and reports them before the invocation, so a JDK sink's arguments are visible without weaving the JDK; an explicit `<init>` plan also captures constructor arguments (`new File(userInput)`) | weaver-girl only |
 | CALL-SITE RETURN VALUE | (no direct equivalent) | `CallReturnWeaver` — boxes and reports what the callee returned, at the caller; with the arguments this is a full data-flow edge through a JDK call | weaver-girl only |
 | THROW-SITE (each `athrow`, caught or not) | (no direct equivalent; Greys `throw`) | `ThrowWeaver` — fixes a real gap: a throw caught inside the same method was invisible to the entry/exit protocol | in-JVM |
 | CATCH (try-block handler / method exit) | `MODE: catch` (method exit; Byte Buddy cannot see a caught inside the method) | `MethodWeaver.Mode.CATCH` + `CatchAdvice` **and** `CatchWeaver` (true handler-entry instrumentation) | in-JVM |
@@ -108,8 +108,10 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    bootstrap-argument hook (a lambda's implementation-method `Handle` is only visible there).
    A fourth round filled the remaining gaps: `AllocationWeaver`'s constructed hook (a `new`
    object's identity after `<init>`, observable without weaving the allocated class),
-   `LocalWeaver`'s reference loads/stores, and `SwitchWeaver`'s arm hook (which jump-table entry a
-   switch took, the multi-way counterpart of `BranchWeaver`). All run through the generic
+   `LocalWeaver`'s reference loads/stores, `SwitchWeaver`'s arm hook (which jump-table entry a
+   switch took, the multi-way counterpart of `BranchWeaver`), and `CallArgsWeaver`'s constructor
+   call sites — the primitive behind seeing `new File(userInput)` without weaving the JDK. All run
+   through the generic
    `SelfTransformer.addExtraWeaver` extension point, so they apply on both the definition and
    retransform paths without a bespoke planner per capability.
 2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C

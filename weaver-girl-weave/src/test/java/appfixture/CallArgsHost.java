@@ -17,4 +17,9 @@ public class CallArgsHost {
   public long untouched(String value) {
     return value.length();
   }
+
+  /** A constructor call whose argument is the only place the value is visible. */
+  public Object construct(String value) {
+    return new StringBuilder(value);
+  }
 }

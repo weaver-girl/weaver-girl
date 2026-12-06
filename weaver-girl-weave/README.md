@@ -550,8 +550,13 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 所以"在方法入口 Hook 它"不可能。但实参就在**调用方的操作数栈**上：该 weaver 把每个实参存进方法
 局部变量之外的空槽，按声明类型装箱重建 `Object[]`，上报 owner/name/descriptor 与实参，再把原值
 逐个装回、执行原 `invoke`。这是"不改 sink 类也能看见 sink 入参"的原语，也是 JDK sink 上做
-调用点污点的基础。`invokespecial <init>` 跳过——构造器接收者此时是未初始化对象，验证器不允许把它
-交给 hook 调用。内部用 `emitting` 标志防止 wildcard plan 把 hook 调用本身再织一遍（否则递归）。
+调用点污点的基础。内部用 `emitting` 标志防止 wildcard plan 把 hook 调用本身再织一遍（否则递归）。
+
+构造器调用点同样可以上报，但需要 plan 显式点名 `<init>`（wildcard plan 不会突然把每次分配都报
+一遍）：`new File(userInput)`、`new ProcessBuilder(command)` 这类 sink 的构造参数因此可见，而
+不用织入 JDK 类。接收者在构造完成前是未初始化对象，不能存进局部变量，所以它原样留在栈上，实参
+在它上面被 park/上报/装回——"未初始化值压在调用实参下面"是验证器允许的形状，javac 的
+`new A(new B())` 就是这么发的。
 
 ### 调用点返回值（`CallReturnWeaver`）
 
@@ -617,7 +622,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **150 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **152 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

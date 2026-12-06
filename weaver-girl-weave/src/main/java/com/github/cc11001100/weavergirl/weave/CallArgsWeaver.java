@@ -20,8 +20,15 @@ import org.objectweb.asm.Type;
  * call-site taint at a JDK sink.
  *
  * <p>Primitive arguments are boxed according to their declared type; reference arguments pass
- * through unchanged. A constructor invocation ({@code invokespecial <init>}) is skipped: its
- * receiver is an uninitialized object, which the verifier does not allow to be used by a hook call.
+ * through unchanged.
+ *
+ * <p>A constructor invocation ({@code invokespecial <init>}) is reported only when the plan names
+ * {@code <init>} explicitly — a wildcard plan does not start reporting every allocation. This is the
+ * one way {@code new File(userInput)} / {@code new ProcessBuilder(command)} argument values become
+ * visible without weaving the JDK sink's class. The receiver cannot be parked (it is uninitialized
+ * until the constructor runs), so it is left on the stack while the arguments are parked and
+ * restored on top of it; an uninitialized value sitting below the call's arguments is legal — the
+ * same shape javac emits for {@code new A(new B())}.
  *
  * <p>The report is emitted with an {@code emitting} guard so the hook call itself is never treated
  * as a call site to report (a wildcard plan would otherwise recurse).
@@ -34,7 +41,8 @@ public final class CallArgsWeaver {
    * One callee whose call sites are reported.
    *
    * @param calleeOwner the callee's internal name ({@code java/lang/Integer}), or null for any
-   * @param calleeName the callee's method name, or null for any
+   * @param calleeName the callee's method name, or null for any; {@code <init>} opts this plan in
+   *     to constructor call sites (a null name never matches a constructor)
    * @param calleeDescriptor the callee's JVM descriptor, or null for any
    * @param hookOwner the internal name of the hook holder
    * @param hookName the hook called before the invocation, descriptor {@code
@@ -78,6 +86,11 @@ public final class CallArgsWeaver {
         return false;
       }
       return calleeDescriptor == null || calleeDescriptor.equals(descriptor);
+    }
+
+    /** Whether this plan opted in to constructor call sites by naming {@code <init>}. */
+    boolean coversConstructors() {
+      return "<init>".equals(calleeName);
     }
   }
 
@@ -205,11 +218,12 @@ public final class CallArgsWeaver {
         @Override
         public void visitMethodInsn(
             int opcode, String owner, String callee, String calleeDesc, boolean isInterface) {
-          if (emitting
-              || (opcode == Opcodes.INVOKESPECIAL && "<init>".equals(callee))) {
+          if (emitting) {
             super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
             return;
           }
+          boolean isConstructor =
+              opcode == Opcodes.INVOKESPECIAL && "<init>".equals(callee);
           Plan plan = null;
           for (int i = 0; i < plans.size(); i++) {
             if (plans.get(i).selects(owner, callee, calleeDesc)) {
@@ -217,7 +231,7 @@ public final class CallArgsWeaver {
               break;
             }
           }
-          if (plan == null) {
+          if (plan == null || (isConstructor && !plan.coversConstructors())) {
             super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
             return;
           }
@@ -234,7 +248,10 @@ public final class CallArgsWeaver {
             Plan plan, int opcode, String owner, String callee, String calleeDesc,
             boolean isInterface) {
           Type[] arguments = Type.getArgumentTypes(calleeDesc);
-          boolean instance = opcode != Opcodes.INVOKESTATIC;
+          boolean constructor = opcode == Opcodes.INVOKESPECIAL && "<init>".equals(callee);
+          // A constructor's receiver is uninitialized: it stays on the stack untouched while the
+          // arguments (which are initialized) are parked and reported above it.
+          boolean instance = opcode != Opcodes.INVOKESTATIC && !constructor;
           int base = maxLocals.containsKey(methodKey) ? maxLocals.get(methodKey) : fallbackBase;
           int receiverSlot = -1;
           int cursor = base;

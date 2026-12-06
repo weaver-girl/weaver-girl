@@ -104,6 +104,40 @@ class CallArgsWeaverTest {
   }
 
   @Test
+  void aConstructorCallReportsItsArgumentsWhenThePlanNamesInit() throws Exception {
+    appfixture.CallArgsHooks.events.setLength(0);
+    Class<?> hostType =
+        weave(
+            "construct",
+            "java/lang/StringBuilder",
+            "<init>",
+            "(Ljava/lang/String;)V");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    Object result = hostType.getMethod("construct", String.class).invoke(instance, "hello");
+    assertEquals("hello", result.toString(), "the constructor must still run with its arguments");
+    assertTrue(
+        appfixture.CallArgsHooks.events.toString()
+            .contains("java.lang.StringBuilder.<init>(hello,);"),
+        "a JDK constructor's arguments must be visible without weaving the JDK: "
+            + appfixture.CallArgsHooks.events);
+  }
+
+  @Test
+  void aWildcardPlanDoesNotStartReportingEveryAllocation() throws Exception {
+    appfixture.CallArgsHooks.events.setLength(0);
+    Class<?> hostType = weave("construct", null, null, null);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    assertEquals(
+        "x", hostType.getMethod("construct", String.class).invoke(instance, "x").toString());
+    assertEquals(
+        "",
+        appfixture.CallArgsHooks.events.toString(),
+        "constructors need an explicit <init> plan to be reported");
+  }
+
+  @Test
   void aCalleeNoPlanSelectsIsNotReported() throws Exception {
     appfixture.CallArgsHooks.events.setLength(0);
     // The method calls String.length(), but the plan selects Math.max: nothing is reported.
