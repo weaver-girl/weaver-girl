@@ -21,11 +21,17 @@ import org.objectweb.asm.Type;
  * the same dispatch and the same registry:
  *
  * <ul>
- *   <li>a <b>read</b> becomes {@code readHook(target) -> value}: the original value is replaced by
- *       whatever the hook returns, and the hook answers its own value to leave it unchanged.
- *   <li>a <b>write</b> becomes {@code writeHook(target, value) -> value}: the hook may replace the
- *       value that is actually stored, or answer the original to leave it unchanged.
+ *   <li>a <b>read</b> becomes {@code readHook(target, owner, name, descriptor) -> value}: the
+ *       original value is replaced by whatever the hook returns, and the hook answers its own
+ *       value to leave it unchanged.
+ *   <li>a <b>write</b> becomes {@code writeHook(target, value, owner, name, descriptor) -> value}:
+ *       the hook may replace the value that is actually stored, or answer the original to leave
+ *       it unchanged.
  * </ul>
+ *
+ * <p>The field's identity is passed to every hook rather than baked into the plan's call: one
+ * woven body can then route several fields of a class, and a hook that dispatches by
+ * {@code (owner, name)} (as a field interceptor does) cannot confuse two fields.
  *
  * <p>Static fields pass {@code null} as the target, matching how the method advice reports a
  * static method's receiver.
@@ -33,6 +39,16 @@ import org.objectweb.asm.Type;
  * @since 1.0.0
  */
 public final class FieldAccessWeaver {
+
+  /** Read hook: (target, owner, name, descriptor) -> boxed value. */
+  static final String READ_DESCRIPTOR =
+      "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)"
+          + "Ljava/lang/Object;";
+
+  /** Write hook: (target, value, owner, name, descriptor) -> boxed value to store. */
+  static final String WRITE_DESCRIPTOR =
+      "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;"
+          + "Ljava/lang/String;)Ljava/lang/Object;";
 
   /**
    * One field to route, and the hook methods to route it to.
@@ -44,7 +60,7 @@ public final class FieldAccessWeaver {
    * @param writeHook the write hook's name
    */
   public static final class Plan {
-    private final Class<?> ownerType;
+    private final String ownerInternalName;
     private final String fieldName;
     private final String hookOwner;
     private final String readHook;
@@ -65,7 +81,26 @@ public final class FieldAccessWeaver {
         String hookOwner,
         String readHook,
         String writeHook) {
-      this.ownerType = ownerType;
+      this(Type.getInternalName(ownerType), fieldName, hookOwner, readHook, writeHook);
+    }
+
+    /**
+     * Creates a plan from the owner's internal name, for a transform path that has no loaded class
+     * (a class being defined).
+     *
+     * @param ownerInternalName the declaring class's internal name
+     * @param fieldName the field name
+     * @param hookOwner the internal name of the hook holder
+     * @param readHook the read hook method name
+     * @param writeHook the write hook method name
+     */
+    public Plan(
+        String ownerInternalName,
+        String fieldName,
+        String hookOwner,
+        String readHook,
+        String writeHook) {
+      this.ownerInternalName = ownerInternalName;
       this.fieldName = fieldName;
       this.hookOwner = hookOwner;
       this.readHook = readHook;
@@ -78,7 +113,7 @@ public final class FieldAccessWeaver {
      * @return the owner's internal name
      */
     public String ownerInternalName() {
-      return Type.getInternalName(ownerType);
+      return ownerInternalName;
     }
   }
 
@@ -163,17 +198,15 @@ public final class FieldAccessWeaver {
           Type fieldType = Type.getType(fieldDesc);
           switch (opcode) {
             case Opcodes.GETFIELD:
-              // [object] -> [object, object] -> hook consumes the top -> [object, boxedValue].
-              // Swap so the hook's value is on top, then drop the receiver the field access would
-              // have consumed.
-              // [object] -> park the receiver, call the hook, drop the receiver, keep the value.
+              // [receiver] -> [receiver, owner, name, descriptor] -> hook -> [boxedValue].
               super.visitVarInsn(Opcodes.ASTORE, receiverSlot);
               super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
+              pushFieldIdentity(owner, fieldName, fieldDesc);
               super.visitMethodInsn(
                   Opcodes.INVOKESTATIC,
                   plan.hookOwner,
                   plan.readHook,
-                  "(Ljava/lang/Object;)Ljava/lang/Object;",
+                  READ_DESCRIPTOR,
                   false);
               unbox(this, fieldType);
               break;
@@ -181,13 +214,16 @@ public final class FieldAccessWeaver {
               routeWrite(opcode, owner, fieldName, fieldDesc, fieldType, plan, false);
               break;
             case Opcodes.GETSTATIC:
+              // [null, owner, name, descriptor] — a static field has no target.
+              super.visitInsn(Opcodes.ACONST_NULL);
+              pushFieldIdentity(owner, fieldName, fieldDesc);
               super.visitMethodInsn(
                   Opcodes.INVOKESTATIC,
                   plan.hookOwner,
                   plan.readHook,
-                  "(Ljava/lang/Object;)Ljava/lang/Object;",
+                  READ_DESCRIPTOR,
                   false);
-              unbox(mv, fieldType);
+              unbox(this, fieldType);
               break;
             case Opcodes.PUTSTATIC:
               routeWrite(opcode, owner, fieldName, fieldDesc, fieldType, plan, true);
@@ -210,24 +246,23 @@ public final class FieldAccessWeaver {
             super.visitFieldInsn(opcode, owner, fieldName, fieldDesc);
             return;
           }
-          String hookDescriptor = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
           // The stack holds [receiver, value] for an instance write, [value] for a static one.
-          // Park each so the hook receives (target, value) in that order.
+          // Park both so the hook receives (target, value, owner, name, descriptor).
           super.visitVarInsn(fieldType.getOpcode(Opcodes.ISTORE), valueSlot);
           if (isStatic) {
             super.visitInsn(Opcodes.ACONST_NULL);
           } else {
-            // The receiver is now on top of the stack; park it as well.
             super.visitVarInsn(Opcodes.ASTORE, receiverSlot);
             super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
           }
           super.visitVarInsn(fieldType.getOpcode(Opcodes.ILOAD), valueSlot);
           box(this, fieldType);
+          pushFieldIdentity(owner, fieldName, fieldDesc);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner, plan.writeHook, hookDescriptor, false);
+              Opcodes.INVOKESTATIC, plan.hookOwner, plan.writeHook, WRITE_DESCRIPTOR, false);
           unbox(this, fieldType);
-          // The hook consumed the target and answered the value; the store still needs a
-          // receiver under it, so re-push it (or null for a static field).
+          // The hook answered the value to store; the store still needs a receiver under it, so
+          // re-push it (or null for a static field).
           if (isStatic) {
             super.visitInsn(Opcodes.ACONST_NULL);
             super.visitInsn(Opcodes.SWAP);
@@ -236,6 +271,13 @@ public final class FieldAccessWeaver {
             super.visitInsn(Opcodes.SWAP);
           }
           super.visitFieldInsn(opcode, owner, fieldName, fieldDesc);
+        }
+
+        /** Pushes [owner, fieldName, descriptor] — the field's identity for the hook. */
+        private void pushFieldIdentity(String owner, String fieldName, String fieldDesc) {
+          super.visitLdcInsn(owner);
+          super.visitLdcInsn(fieldName);
+          super.visitLdcInsn(fieldDesc);
         }
       };
     }

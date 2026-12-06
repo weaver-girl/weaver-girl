@@ -417,6 +417,16 @@ MemberAddition.add(classFile,
   rewriter 阻止类加载**
 - introduction 也走同一条路径（`IntroductionPlanner` 在它之前执行）
 
+`FieldAccessWeaver` 实际走的是更合适的 `addExtraWeaver`：它只在 `getfield`/`putfield` 旁加一条
+`invokestatic`，不改类形状，所以定义期和 retransform 期都生效。接线在
+`WeaverTransformer.installFieldAccessRewriter`，**必须在 `retransformNewlyMatching()` 之前注册**——
+后者对已加载类只扫一次，之后再加的 extra weaver 会整轮扫不到（这一条踩过）。
+
+开关是 `-Dweavergirl.weave.fieldAccess=true`（默认关）：它改写选中字段的每一次直接读写，只用
+accessor 的部署不该为此付钱。协议与 `FieldAccessHooks` 对齐，hook 收到字段身份
+`(target, owner, name, descriptor)`；`byName` 与 `byType` 的字段匹配器能转成计划，`ANNOTATION`
+需要字段注解、`GET`/`SET` 需要指令操作码，这两类仍留在 accessor 路径，不做半截改写。
+
 ## native 方法插桩
 
 之前在 `visitMethod` 里对 `ACC_NATIVE` 直接跳过——这是能力缺口。`NativeMethodWeaver` 补上了，

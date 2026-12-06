@@ -321,50 +321,121 @@ public class WeaverTransformer {
    * @param eagerRetransform whether already-loaded classes should be revisited now
    */
   /**
-   * Hand the engine a shape rewriter that also routes direct field reads and writes.
+   * Hand the engine an instruction-level rewriter that also routes direct field reads and writes.
    *
    * <p>An accessor rewrite only sees {@code getX}/{@code setX}; a field a plugin needs may be
-   * touched inside any method body. This is opt-in because it rewrites every {@code getfield}/
-   * {@code putfield} on the selected fields — a deployment that only uses accessors should not pay
-   * for it.
+   * touched inside any method body. A field definition (a {@code FieldInterceptor} with a {@code
+   * FieldPointcut}) turns into {@code FieldAccessWeaver} plans, and the class is rewritten on both
+   * the definition and retransform paths.
    *
-   * @param interceptorDefinitions definitions whose field matcher selects the fields to route
-   * @param ownerClass the class declaring those fields
+   * <p>This is opt-in: set {@code -Dweavergirl.weave.fieldAccess=true}. A deployment that only
+   * uses accessors should not pay for rewriting every {@code getfield}/{@code putfield}.
+   *
+   * <p>Only matchers that can be decided from the class name and the constant pool are planned on
+   * the definition path. {@code ANNOTATION}, {@code SUPER_CLASS} and {@code INTERFACE} class
+   * matchers need the loaded type; such a definition is picked up when the class is retransformed,
+   * because this runs on every install/registry change and the project's retransform scan revisits
+   * loaded classes whenever the pointcut cannot be decided eagerly.
    */
   private void installFieldAccessRewriter(
-      java.util.List<InterceptorDefinition> interceptorDefinitions, Class<?> ownerClass) {
-    if (selfTransformer == null || interceptorDefinitions.isEmpty() || ownerClass == null) {
+      java.util.List<InterceptorDefinition> interceptorDefinitions) {
+    if (selfTransformer == null
+        || interceptorDefinitions == null
+        || interceptorDefinitions.isEmpty()
+        || !Boolean.getBoolean("weavergirl.weave.fieldAccess")) {
       return;
     }
-    java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan> plans =
+    final java.util.List<InterceptorDefinition> fieldDefinitions =
         new java.util.ArrayList<>(interceptorDefinitions.size());
     for (int i = 0; i < interceptorDefinitions.size(); i++) {
       InterceptorDefinition definition = interceptorDefinitions.get(i);
-      com.github.cc11001100.weavergirl.api.matcher.MethodMatcher matcher =
-          definition.getPointcut().getMethodMatcher();
-      if (matcher.getMatchType()
-          != com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType.CFIELD_GET
-              && matcher.getMatchType()
-                  != com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.MatchType
-                      .CFIELD_SET) {
+      if (definition.getAdviceMode() != InterceptorDefinition.AdviceMode.FIELD
+          || !(definition.getInterceptor()
+              instanceof com.github.cc11001100.weavergirl.api.interceptor.FieldInterceptor)) {
         continue;
       }
-      plans.add(
-          new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
-              ownerClass,
-              matcher.getPattern(),
-              FieldAccessHooks.class.getName().replace('.', '/'),
-              "read",
-              "write"));
+      fieldDefinitions.add(definition);
     }
-    if (plans.isEmpty()) {
+    if (fieldDefinitions.isEmpty()) {
       return;
     }
-    selfTransformer.addShapeRewriter(
-        (className, classLoader, classFile) ->
-            className.equals(ownerClass.getName().replace('.', '/'))
-                ? com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.weave(classFile, plans)
-                : classFile);
+    selfTransformer.addExtraWeaver(
+        (className, classLoader, loaded, classFile) -> {
+          java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan> plans =
+              fieldPlansFor(className, loaded, fieldDefinitions);
+          if (plans.isEmpty()) {
+            return classFile;
+          }
+          return com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.weave(classFile, plans);
+        });
+  }
+
+  /** Builds the FieldAccessWeaver plans whose class criterion matches {@code className}. */
+  private java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan>
+      fieldPlansFor(
+          String className,
+          Class<?> loaded,
+          java.util.List<InterceptorDefinition> fieldDefinitions) {
+    String dottedName = className.replace('/', '.');
+    java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan> plans =
+        new java.util.ArrayList<>(fieldDefinitions.size());
+    for (int i = 0; i < fieldDefinitions.size(); i++) {
+      InterceptorDefinition definition = fieldDefinitions.get(i);
+      com.github.cc11001100.weavergirl.api.matcher.ClassMatcher classMatcher =
+          definition.getPointcut().getClassMatcher();
+      // A matcher that needs the loaded type is decided against it; the definition path only sees
+      // a name. Loading the class here is safe — this runs during a real transform.
+      if (!classMatcher.matches(dottedName)
+          && (loaded == null || !classMatcher.matches(loaded))) {
+        continue;
+      }
+      com.github.cc11001100.weavergirl.api.interceptor.FieldInterceptor interceptor =
+          (com.github.cc11001100.weavergirl.api.interceptor.FieldInterceptor)
+              definition.getInterceptor();
+      com.github.cc11001100.weavergirl.api.pointcut.FieldPointcut[] pointcuts =
+          interceptor.fieldPointcuts();
+      if (pointcuts == null) {
+        continue;
+      }
+      for (int p = 0; p < pointcuts.length; p++) {
+        com.github.cc11001100.weavergirl.api.matcher.FieldMatcher fieldMatcher =
+            pointcuts[p].getFieldMatcher();
+        com.github.cc11001100.weavergirl.api.matcher.FieldMatcher.MatchType type =
+            fieldMatcher.getMatchType();
+        // FieldAccessWeaver plans name one exact field. Annotation and access-kind matchers need
+        // the field list or the instruction opcode, which a plan cannot express; those stay on
+        // the accessor path so a plugin is never silently half-rewritten.
+        if (type != com.github.cc11001100.weavergirl.api.matcher.FieldMatcher.MatchType.EXACT_NAME
+            && type
+                != com.github.cc11001100.weavergirl.api.matcher.FieldMatcher.MatchType.TYPE) {
+          continue;
+        }
+        if (type == com.github.cc11001100.weavergirl.api.matcher.FieldMatcher.MatchType.TYPE) {
+          // A type matcher selects any field of that type: plan each declared field that matches.
+          if (loaded == null) {
+            continue;
+          }
+          for (java.lang.reflect.Field field : loaded.getDeclaredFields()) {
+            if (fieldMatcher.matches(field.getName(), field.getType().getName())) {
+              plans.add(fieldPlan(className, field.getName()));
+            }
+          }
+          continue;
+        }
+        plans.add(fieldPlan(className, fieldMatcher.getPattern()));
+      }
+    }
+    return plans;
+  }
+
+  private com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan fieldPlan(
+      String ownerInternalName, String fieldName) {
+    return new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
+        ownerInternalName,
+        fieldName,
+        FieldAccessHooks.class.getName().replace('.', '/'),
+        "read",
+        "write");
   }
 
   private void installSelfDesignedEngine(boolean eagerRetransform) {
@@ -400,6 +471,12 @@ public class WeaverTransformer {
     installNativeHookLayer(instrumentation);
     // The listener needs both the engine and the native layer, which now both exist.
     wireNativeClassLoadListener(instrumentation);
+    // Optional instruction-level field routing (opt-in via -Dweavergirl.weave.fieldAccess=true).
+    // It only adds an invokestatic next to each getfield/putfield, so it is retransform-safe and
+    // registered as an extra weaver rather than a definition-only shape rewrite. Registered
+    // BEFORE the retransform scan: the scan visits already-loaded classes once, and an extra weaver
+    // added afterwards would miss that pass entirely.
+    installFieldAccessRewriter(registry.getAllDefinitions());
     // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
     // exact name (a pattern, a return type, parameter types, an annotation) can only be decided
     // against a class's real method list, and that exists only once the class is loaded. Without

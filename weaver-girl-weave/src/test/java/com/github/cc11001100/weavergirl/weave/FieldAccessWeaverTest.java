@@ -78,7 +78,10 @@ class FieldAccessWeaverTest {
     // The hook answers 1 for every read, so both accessors see it regardless of what is stored.
     assertEquals(1, hostType.getMethod("read").invoke(instance));
     assertEquals(2, hostType.getMethod("plusOne").invoke(instance), "value + 1 from the hook");
-    assertEquals("rr", appfixture.FieldHooks.events.toString(), "each read must be observed");
+    assertEquals(
+        "r:appfixture/FieldHost.value;r:appfixture/FieldHost.value;",
+        appfixture.FieldHooks.events.toString(),
+        "each read must be observed with the field's identity");
   }
 
   @Test
@@ -89,7 +92,10 @@ class FieldAccessWeaverTest {
     Object instance = hostType.getDeclaredConstructor().newInstance();
 
     hostType.getMethod("write", int.class).invoke(instance, 21);
-    assertEquals("w", appfixture.FieldHooks.events.toString(), "the write must be observed");
+    assertEquals(
+        "w:appfixture/FieldHost.value;",
+        appfixture.FieldHooks.events.toString(),
+        "the write must be observed with the field's identity");
     // The hook doubled the value before it reached the store.
     assertEquals(42, hostType.getField("value").get(instance), "the hook's value must be stored");
     appfixture.FieldHooks.doubleOnWrite = false;

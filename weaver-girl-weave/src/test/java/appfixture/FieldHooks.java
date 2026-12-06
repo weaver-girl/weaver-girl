@@ -5,13 +5,15 @@ public final class FieldHooks {
   public static final StringBuilder events = new StringBuilder();
   public static boolean doubleOnWrite;
 
-  public static Object readHook(Object target) {
-    events.append("r");
+  public static Object readHook(
+      Object target, String owner, String fieldName, String descriptor) {
+    events.append("r:").append(owner).append('.').append(fieldName).append(';');
     return 1;
   }
 
-  public static Object writeHook(Object target, Object value) {
-    events.append("w");
+  public static Object writeHook(
+      Object target, Object value, String owner, String fieldName, String descriptor) {
+    events.append("w:").append(owner).append('.').append(fieldName).append(';');
     int stored = (Integer) value;
     if (doubleOnWrite) {
       stored *= 2;
