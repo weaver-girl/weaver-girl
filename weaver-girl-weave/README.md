@@ -429,6 +429,9 @@ IAST 的汇点在**方法体之内**：响应写入器落盘、URL 连接、模�
 `Taint`，绝不调产品类。无分支、返回的 `boolean` 直接丢弃，方法自身控制流与 StackMap 不变，retransform
 安全；`<clinit>` 跳过；返回值先存进 `maxLocals` 之后的槽再重新加载（category-2 值不能 `DUP`）。
 
+一个 sink 声明既可以精确到类名，也可以用 `SinkSite.matching(ClassMatcher, ...)` 选一组类——声明在
+框架基类上的 sink 因此能像 `bySuperClass` 拦截器一样到达应用的每个子类（真实 Servlet 的形状）。
+
 三个可检查的位置：**参数**（`SinkSite.Target.argument(n)`）、**返回值**
 （`Target.returnValue()`）、**接收者本身**（`Target.receiver()`，即 IAST 策略里的 `O` 位置——
 一个只处理自身状态的 sink 没有任何参数能命名载荷；静态方法上自动跳过）。

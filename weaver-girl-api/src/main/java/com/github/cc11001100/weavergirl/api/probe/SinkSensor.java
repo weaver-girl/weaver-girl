@@ -126,12 +126,13 @@ public interface SinkSensor {
     }
 
     private final String className;
+    private final com.github.cc11001100.weavergirl.api.matcher.ClassMatcher classMatcher;
     private final String methodName;
     private final String sinkKind;
     private final java.util.List<Target> targets;
 
     /**
-     * Creates one method's sink check.
+     * Creates one method's sink check on an exact class.
      *
      * @param className the declaring class's dotted name
      * @param methodName the method name
@@ -140,19 +141,74 @@ public interface SinkSensor {
      */
     public SinkSite(
         String className, String methodName, String sinkKind, java.util.List<Target> targets) {
+      this(null, className, methodName, sinkKind, targets, false);
+    }
+
+    /**
+     * Creates one method's sink check selected by a class matcher, so a sink declared on a
+     * framework base class reaches every subclass.
+     *
+     * <p>This is the shape a framework sink needs: an interceptor registered on
+     * {@code HttpServlet} is woven into the application's own subclasses through
+     * {@code bySuperClass}, and a sink declared on the base should reach them the same way rather
+     * than having to name each concrete servlet.
+     *
+     * @param classMatcher the declaring classes' matcher, or null to use {@code className}
+     * @param className the exact class name, or null when a matcher is given
+     * @param methodName the method name
+     * @param sinkKind the sink label recorded in the finding
+     * @param targets the values to check
+     * @since 1.0.0
+     */
+    private SinkSite(
+        com.github.cc11001100.weavergirl.api.matcher.ClassMatcher classMatcher,
+        String className,
+        String methodName,
+        String sinkKind,
+        java.util.List<Target> targets,
+        boolean unused) {
       this.className = className;
+      this.classMatcher = classMatcher;
       this.methodName = methodName;
       this.sinkKind = sinkKind;
       this.targets = targets == null ? java.util.Collections.<Target>emptyList() : targets;
     }
 
     /**
-     * The declaring class's dotted name.
+     * One method's sink check selected by a class matcher.
+     *
+     * @param classMatcher the declaring classes' matcher
+     * @param methodName the method name
+     * @param sinkKind the sink label
+     * @param targets the values to check
+     * @return the site
+     * @since 1.0.0
+     */
+    public static SinkSite matching(
+        com.github.cc11001100.weavergirl.api.matcher.ClassMatcher classMatcher,
+        String methodName,
+        String sinkKind,
+        java.util.List<Target> targets) {
+      return new SinkSite(classMatcher, null, methodName, sinkKind, targets, false);
+    }
+
+    /**
+     * The declaring class's dotted name, or null when a {@link #classMatcher()} selects it.
      *
      * @return the class name
      */
     public String className() {
       return className;
+    }
+
+    /**
+     * The class matcher that selects the declaring classes, or null for an exact name.
+     *
+     * @return the matcher
+     * @since 1.0.0
+     */
+    public com.github.cc11001100.weavergirl.api.matcher.ClassMatcher classMatcher() {
+      return classMatcher;
     }
 
     /**

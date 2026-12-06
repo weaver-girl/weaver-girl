@@ -536,7 +536,7 @@ public class WeaverTransformer {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) -> {
             java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan> plans =
-                sinkPlansFor(internalName, sinkSensors);
+                sinkPlansFor(internalName, loaded, sinkSensors);
             if (plans.isEmpty()) {
               return classFile;
             }
@@ -613,6 +613,7 @@ public class WeaverTransformer {
   private static java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan>
       sinkPlansFor(
           String internalName,
+          Class<?> loaded,
           com.github.cc11001100.weavergirl.api.probe.SinkSensor[] sensors) {
     String dotted = internalName.replace('/', '.');
     java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan> plans =
@@ -638,7 +639,7 @@ public class WeaverTransformer {
       java.util.Set<String> seen = new java.util.HashSet<>();
       for (int s = 0; s < sites.size(); s++) {
         com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite site = sites.get(s);
-        if (site == null || !dotted.equals(site.className())) {
+        if (site == null || !siteSelects(site, dotted, loaded)) {
           continue;
         }
         // One plan per (method, kind, target set): a site registered twice must not double-report.
@@ -675,6 +676,36 @@ public class WeaverTransformer {
       }
     }
     return plans;
+  }
+
+  /**
+   * Whether a sink site selects the class being woven.
+   *
+   * <p>An exact name is compared directly. A matcher that needs the type (a superclass, an
+   * interface, a package pattern) is answered reflectively when the class is already loaded (the
+   * retransform path). On the definition path the class is mid-definition and cannot be loaded,
+   * so such a site is picked up by the retransform pass — the same rule the interceptor registry
+   * follows.
+   */
+  private static boolean siteSelects(
+      com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite site,
+      String dotted,
+      Class<?> loaded) {
+    com.github.cc11001100.weavergirl.api.matcher.ClassMatcher matcher = site.classMatcher();
+    if (matcher == null) {
+      return dotted.equals(site.className());
+    }
+    if (matcher.matches(dotted)) {
+      return true;
+    }
+    if (loaded != null) {
+      try {
+        return matcher.matches(loaded);
+      } catch (Throwable undecidable) {
+        return false;
+      }
+    }
+    return false;
   }
 
   /** Whether a probe accepts a class, resolved through the probe's own matcher. */

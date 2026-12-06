@@ -386,6 +386,60 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void aSinkSiteSelectedByASuperclassMatcherReachesASubclass() {
+    final java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver observer =
+        (source, sinkKind, argument, start, end) -> seen.add(sinkKind + ":" + source);
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.addObserver(observer);
+    com.github.cc11001100.weavergirl.api.probe.SinkSensor sensor =
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor() {
+          @Override
+          public boolean wants(String className) {
+            return className.startsWith("probefixture.");
+          }
+
+          @Override
+          public java.util.List<SinkSite> sites() {
+            // Declared on the base; must reach the application's subclass, the way an
+            // bySuperClass interceptor does.
+            return java.util.Collections.singletonList(
+                SinkSite.matching(
+                    com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.bySuperClass(
+                        probefixture.SinkBase.class.getName()),
+                    "handle",
+                    "probe-super",
+                    java.util.Collections.singletonList(SinkSite.Target.argument(0))));
+          }
+        };
+    com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor[] {sensor});
+    try {
+      registry.register(
+          new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+              "sink-child-selector",
+              new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                      probefixture.SinkChild.class.getName()),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+              new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+      installedTransformer = new WeaverTransformer(registry);
+      installedTransformer.install(instrumentation, true);
+
+      com.github.cc11001100.weavergirl.api.taint.Taint.openScope();
+      String value = "payload";
+      com.github.cc11001100.weavergirl.api.taint.Taint.tag(value, "http.parameter:q");
+      new probefixture.SinkChild().handle(value);
+      assertTrue(
+          seen.stream().anyMatch(e -> e.equals("probe-super:http.parameter:q")),
+          "a bySuperClass sink site must reach the application subclass: " + seen);
+    } finally {
+      com.github.cc11001100.weavergirl.api.taint.Taint.closeScope();
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(observer);
+      com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(null);
+    }
+  }
+
+  @Test
   void aClassDependencyReportReachesAListener() {
     final java.util.Map<String, List<String>> reports =
         new java.util.concurrent.ConcurrentHashMap<>();
