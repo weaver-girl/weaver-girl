@@ -386,6 +386,127 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void aSuperclassSinkReachesASubclassDefinedAfterInstall() throws Exception {
+    // The real container shape: the application's servlet subclass is defined only after the
+    // agent installed. A sink declared on the framework base must reach it then; otherwise a
+    // product's sink silently never fires on the very class it targets.
+    final java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver observer =
+        (source, sinkKind, argument, start, end) -> seen.add(sinkKind + ":" + source);
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.addObserver(observer);
+    // A unique base per run: SinkBase is woven by the other test in this fork, and redefining it
+    // here would race that transform.
+    final String baseName = "probefixture.LateSinkBase" + System.nanoTime();
+    final String lateName = "probefixture.LateSinkChild" + System.nanoTime();
+    final byte[] baseBytes =
+        new net.bytebuddy.ByteBuddy()
+            .subclass(Object.class)
+            .name(baseName)
+            .defineMethod("handle", String.class, net.bytebuddy.description.modifier.Visibility.PUBLIC)
+            .withParameters(String.class)
+            .intercept(net.bytebuddy.implementation.MethodDelegation.to(LateSinkBaseHandler.class))
+            .make()
+            .getBytes();
+    final byte[] baseBytesToLoad = baseBytes;
+    ClassLoader baseLoader =
+        new ClassLoader(getClass().getClassLoader()) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.equals(baseName)) {
+              Class<?> loaded = findLoadedClass(name);
+              if (loaded == null) {
+                loaded = defineClass(name, baseBytesToLoad, 0, baseBytesToLoad.length);
+              }
+              if (resolve) {
+                resolveClass(loaded);
+              }
+              return loaded;
+            }
+            return super.loadClass(name, resolve);
+          }
+        };
+    Class<?> lateBase = baseLoader.loadClass(baseName);
+    com.github.cc11001100.weavergirl.api.probe.SinkSensor sensor =
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor() {
+          @Override
+          public boolean wants(String className) {
+            return true;
+          }
+
+          @Override
+          public java.util.List<SinkSite> sites() {
+            return java.util.Collections.singletonList(
+                new SinkSite(
+                    lateName,
+                    "handle",
+                    "probe-late",
+                    java.util.Collections.singletonList(SinkSite.Target.argument(0))));
+          }
+        };
+    com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor[] {sensor});
+    try {
+      installedTransformer = new WeaverTransformer(registry);
+      installedTransformer.install(instrumentation, true);
+
+      // Only now is the application's class defined; nothing selects it in the registry, so this
+      // exercises the extra weaver on the definition path rather than the retransform pass.
+      // A separate loader defines the child without the parent's definition racing this
+      // transform: ByteBuddy's subclass step would otherwise load SinkBase again.
+      Class<?> late;
+      {
+        byte[] childBytes =
+            new net.bytebuddy.ByteBuddy()
+                .subclass(lateBase)
+                .name(lateName)
+                .defineMethod(
+                    "handle", String.class, net.bytebuddy.description.modifier.Visibility.PUBLIC)
+                .withParameters(String.class)
+                .intercept(
+                    net.bytebuddy.implementation.MethodDelegation.to(LateSinkBaseHandler.class))
+                .make()
+                .getBytes();
+        final byte[] toLoad = childBytes;
+        ClassLoader childLoader =
+            new ClassLoader(baseLoader) {
+              @Override
+              protected Class<?> loadClass(String name, boolean resolve)
+                  throws ClassNotFoundException {
+                if (name.equals(lateName)) {
+                  Class<?> loaded = findLoadedClass(name);
+                  if (loaded == null) {
+                    loaded = defineClass(name, toLoad, 0, toLoad.length);
+                  }
+                  if (resolve) {
+                    resolveClass(loaded);
+                  }
+                  return loaded;
+                }
+                return super.loadClass(name, resolve);
+              }
+            };
+        late = childLoader.loadClass(lateName);
+      }
+      Object instance = late.getDeclaredConstructor().newInstance();
+
+      com.github.cc11001100.weavergirl.api.taint.Taint.openScope();
+      String value = "payload";
+      com.github.cc11001100.weavergirl.api.taint.Taint.tag(value, "http.parameter:q");
+      String result = (String) late.getMethod("handle", String.class).invoke(instance, value);
+      assertEquals(value, result);
+      assertTrue(
+          seen.stream().anyMatch(e -> e.equals("probe-late:http.parameter:q")),
+          "a superclass sink must reach a subclass defined after install: seen=" + seen
+              + " base=" + baseName + " child=" + lateName
+              + " super=" + late.getSuperclass().getName());
+    } finally {
+      com.github.cc11001100.weavergirl.api.taint.Taint.closeScope();
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(observer);
+      com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(null);
+    }
+  }
+
+  @Test
   void aSinkSiteSelectedByASuperclassMatcherReachesASubclass() {
     final java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
     com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver observer =
@@ -469,6 +590,13 @@ class InstructionProbeWiringTest {
     assertTrue(
         deps != null && deps.stream().anyMatch(d -> d.startsWith("SUPER:")),
         "the fixture's dependencies must be reported: " + reports.keySet());
+  }
+
+  /** The body the generated base delegates to; {@code handle} returns its argument unchanged. */
+  public static class LateSinkBaseHandler {
+    public static String handle(String value) {
+      return value;
+    }
   }
 
   private static String put(List<String> events) {

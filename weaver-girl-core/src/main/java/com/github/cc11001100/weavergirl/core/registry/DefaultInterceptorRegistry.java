@@ -582,7 +582,21 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
    * <p>Walks superclass and interface names by reading {@code .class} resources from the defining
    * loader (and its parents). No class is defined, so this is safe while the JVM is defining the
    * class itself. A name that cannot be read stops that branch; the matcher then answers false.
+   *
+   * <p>Public wrapper: the sink-site selection has the header but not the defining loader, so it
+   * asks with the context loader instead.
+   *
+   * @param matcher the matcher
+   * @param superName the class's superclass internal name, or null
+   * @param interfaces its direct interfaces, or null
+   * @return true when the pattern is an ancestor or a direct interface
    */
+  public static boolean matchesHierarchyNames(
+      ClassMatcher matcher, String superName, String[] interfaces) {
+    return matchesHierarchy(
+        matcher, null, superName, interfaces, Thread.currentThread().getContextClassLoader());
+  }
+
   private static boolean matchesHierarchy(
       ClassMatcher matcher, String internalName, String superName, String[] interfaces,
       ClassLoader loader) {

@@ -536,7 +536,7 @@ public class WeaverTransformer {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) -> {
             java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan> plans =
-                sinkPlansFor(internalName, loaded, sinkSensors);
+                sinkPlansFor(internalName, loaded, classFile, sinkSensors);
             if (plans.isEmpty()) {
               return classFile;
             }
@@ -614,6 +614,7 @@ public class WeaverTransformer {
       sinkPlansFor(
           String internalName,
           Class<?> loaded,
+          byte[] classFile,
           com.github.cc11001100.weavergirl.api.probe.SinkSensor[] sensors) {
     String dotted = internalName.replace('/', '.');
     java.util.List<com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan> plans =
@@ -639,7 +640,7 @@ public class WeaverTransformer {
       java.util.Set<String> seen = new java.util.HashSet<>();
       for (int s = 0; s < sites.size(); s++) {
         com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite site = sites.get(s);
-        if (site == null || !siteSelects(site, dotted, loaded)) {
+        if (site == null || !siteSelects(site, dotted, loaded, classFile)) {
           continue;
         }
         // One plan per (method, kind, target set): a site registered twice must not double-report.
@@ -690,13 +691,35 @@ public class WeaverTransformer {
   private static boolean siteSelects(
       com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite site,
       String dotted,
-      Class<?> loaded) {
+      Class<?> loaded,
+      byte[] classFile) {
     com.github.cc11001100.weavergirl.api.matcher.ClassMatcher matcher = site.classMatcher();
     if (matcher == null) {
       return dotted.equals(site.className());
     }
     if (matcher.matches(dotted)) {
       return true;
+    }
+    // The definition path has no loaded type, but the class file names its superclass and
+    // interfaces. Walking those names over the class path answers bySuperClass/byInterface
+    // without defining the class - the same rule the interceptor registry follows, so a sink
+    // declared on a framework base reaches the container's subclass on its first load.
+    if (classFile != null) {
+      String superName = null;
+      String[] interfaces = null;
+      try {
+        org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(classFile);
+        superName = reader.getSuperName();
+        interfaces = reader.getInterfaces();
+      } catch (Throwable unreadable) {
+        // keep the null header: the matcher answers false
+      }
+      if (superName != null || (interfaces != null && interfaces.length > 0)) {
+        if (com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry
+            .matchesHierarchyNames(matcher, superName, interfaces)) {
+          return true;
+        }
+      }
     }
     if (loaded != null) {
       try {
@@ -707,6 +730,7 @@ public class WeaverTransformer {
     }
     return false;
   }
+
 
   /** Whether a probe accepts a class, resolved through the probe's own matcher. */
   private static boolean accepts(
