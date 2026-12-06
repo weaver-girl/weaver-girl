@@ -442,8 +442,14 @@ context.registerInstructionProbe(new InstructionProbe() {
   每条事件付钱。
 - **探针抛异常被吞掉**：与拦截器回调一致，坏探针不能改变应用行为。
 
-1.0.0 接通的是 `ARITHMETIC`、`CONVERSION`、`BRANCH`、`SWITCH` 四族（有端到端测试）；其余事件族
-已在 API 中声明，接上新的 weaver 即可，插件不用改。
+1.0.0 接通全部 12 族（各有端到端测试）：`ARITHMETIC`、`CONVERSION`、`BRANCH`、`SWITCH`、
+`ALLOCATION`、`ARRAY_ACCESS`、`MONITOR`、`CONSTANT`、`LOCAL`、`CATCH`、`THROW`、`INVOKEDYNAMIC`。
+`MONITOR` 只有同步**块**（有 `monitorenter`）；同步**方法**只有 `ACC_SYNCHRONIZED` 标志，需要用
+`MonitorWeaver` 的结构改写，且只能在定义期做。
+
+插件还可以注册 `ClassDependencyListener`（`PluginContext#registerClassDependencyListener`）：每个
+被转换的类扫描一次，把 `kind:类名` 形式的引用集合交给监听器——这就是类级可达性分析在插件层的
+入口，不需要加载类，也不需要执行任何代码。
 
 ## 把结构改写接进 transformer
 
@@ -707,7 +713,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **184 项**（含上述 18 个指令级 weaver 与类级依赖扫描），全部为零失败。
+引擎测试共计 **184 项**（含上述 19 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
 
 ## native 方法的两条路径
 

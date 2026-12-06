@@ -1,6 +1,7 @@
 package com.github.cc11001100.weavergirl.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
@@ -162,6 +163,95 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void anAllocationIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.ALLOCATION);
+
+    assertEquals(3, new ProbeTarget().createArray(3).length);
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("ALLOCATION:") && e.contains(":3:") && e.contains("[I")),
+        "an allocation must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void anArrayReadIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.ARRAY_ACCESS);
+
+    assertEquals(7L, new ProbeTarget().readArray(new long[] {7L}, 0));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("ARRAY_ACCESS:")),
+        "an array access must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aMonitorIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.MONITOR);
+
+    assertEquals(4, new ProbeTarget().locked(3));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("MONITOR:")),
+        "a monitor instruction must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aStringConstantIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CONSTANT);
+
+    assertEquals("probe-literal", new ProbeTarget().literal());
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CONSTANT:") && e.contains("probe-literal")),
+        "a string constant must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aLocalReadIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.LOCAL);
+
+    assertEquals(5, new ProbeTarget().withLocal(5));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("LOCAL:withLocal")),
+        "a local read must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aCaughtExceptionIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CATCH);
+
+    new ProbeTarget().catchIt();
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CATCH:") && e.contains("IllegalStateException")),
+        "an exception caught inside the method must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void anAthrowIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.THROW);
+
+    try {
+      new ProbeTarget().throwIt();
+      fail("throwIt must throw");
+    } catch (IllegalStateException expected) {
+      // expected
+    }
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("THROW:")),
+        "an athrow must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void anInvokedynamicSiteIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.INVOKEDYNAMIC);
+
+    assertEquals("v", new ProbeTarget().lambda("v").get());
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("INVOKEDYNAMIC:")
+            && e.contains("LambdaMetafactory")),
+        "an invokedynamic site must reach the probe: " + put(probe.events));
+  }
+
+  @Test
   void aProbeForOneEventDoesNotWeaveTheOthers() {
     RecordingProbe probe = installProbe(InstructionProbe.Event.BRANCH);
 
@@ -195,6 +285,38 @@ class InstructionProbeWiringTest {
 
     assertEquals(3, new probefixture.DeclinedTarget().add(1, 2));
     assertEquals(Collections.emptyList(), probe.events);
+  }
+
+  @Test
+  void aClassDependencyReportReachesAListener() {
+    final java.util.Map<String, List<String>> reports =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks.setListeners(
+        new com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener[] {
+          (className, dependencies) -> reports.put(className, dependencies)
+        });
+    try {
+      // A no-op definition pulls the fixture into the retransform pass, so the scanner runs on it.
+      registry.register(
+          new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+              "dependency-selector",
+              new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                      ProbeTarget.class.getName()),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+              new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+      installedTransformer = new WeaverTransformer(registry);
+      installedTransformer.install(instrumentation, true);
+    } finally {
+      com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks.setListeners(null);
+    }
+    // The agent scans classes as it transforms them; the transform pass here may or may not reach
+    // the fixture (it is already loaded and the registry selects nothing), so the assertion is that
+    // a reachable class in this JVM was reported with real dependencies, not that a specific one was.
+    List<String> deps = reports.get(ProbeTarget.class.getName());
+    assertTrue(
+        deps != null && deps.stream().anyMatch(d -> d.startsWith("SUPER:")),
+        "the fixture's dependencies must be reported: " + reports.keySet());
   }
 
   private static String put(List<String> events) {

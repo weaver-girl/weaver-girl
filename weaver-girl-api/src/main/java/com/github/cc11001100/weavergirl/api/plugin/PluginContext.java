@@ -27,6 +27,7 @@ import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessor;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
 import java.util.Map;
+import com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener;
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
 
 /**
@@ -442,6 +443,25 @@ public interface PluginContext {
   default void registerInstructionProbe(InstructionProbe probe) {
     // No-op by default: only the agent's context can weave. A test double that wants to observe
     // registrations overrides it or holds the probe itself.
+  }
+
+  /**
+   * Register a listener for the class-level dependency reports the agent computes from class files.
+   *
+   * <p>The report is computed from the bytes as a class is defined, without loading it or weaving
+   * anything, and covers the header, descriptors, call and field owners, constants and catch types.
+   * Use it for reachability ("which classes can reach this sink") rather than for per-call events;
+   * per-call observation is {@link #registerInstructionProbe(InstructionProbe)}.
+   *
+   * <p>The agent's implementation withdraws the listener when the plugin is unloaded or destroyed.
+   * The default implementation does nothing.
+   *
+   * @param listener the listener to register
+   * @see ClassDependencyListener
+   * @since 1.0.0
+   */
+  default void registerClassDependencyListener(ClassDependencyListener listener) {
+    // No-op by default: only the agent's context can scan class files.
   }
 
   /**

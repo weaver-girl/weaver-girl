@@ -21,4 +21,46 @@ public class ProbeTarget {
     }
     return "small";
   }
+
+  public int[] createArray(int size) {
+    return new int[size];
+  }
+
+  public long readArray(long[] values, int index) {
+    return values[index];
+  }
+
+  public int locked(int value) {
+    // A synchronized *block* has monitorenter/monitorexit bytecode; a synchronized *method* only
+    // carries the ACC_SYNCHRONIZED flag, which MonitorWeaver's block path does not see.
+    Object lock = this;
+    synchronized (lock) {
+      return value + 1;
+    }
+  }
+
+  public String literal() {
+    return "probe-literal";
+  }
+
+  public int withLocal(int value) {
+    int copy = value;
+    return copy;
+  }
+
+  public void catchIt() {
+    try {
+      throw new IllegalStateException("boom");
+    } catch (IllegalStateException expected) {
+      // caught inside the method: only CatchWeaver sees this
+    }
+  }
+
+  public void throwIt() {
+    throw new IllegalStateException("thrown");
+  }
+
+  public java.util.function.Supplier<String> lambda(String value) {
+    return () -> value;
+  }
 }

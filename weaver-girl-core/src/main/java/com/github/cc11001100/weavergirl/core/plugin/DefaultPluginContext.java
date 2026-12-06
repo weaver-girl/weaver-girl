@@ -28,12 +28,14 @@ import com.github.cc11001100.weavergirl.api.observability.TagEnrichers;
 import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.plugin.PluginLogger;
 import com.github.cc11001100.weavergirl.api.plugin.PluginServices;
+import com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener;
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategy;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategyRegistry;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessor;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
+import com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks;
 import com.github.cc11001100.weavergirl.core.transformer.InstructionProbeHooks;
 import java.util.Collections;
 import java.util.List;
@@ -228,6 +230,25 @@ public class DefaultPluginContext implements PluginContext {
     InstructionProbeHooks.setProbes(instructionProbes.toArray(new InstructionProbe[0]));
   }
 
+  private final List<ClassDependencyListener> classDependencyListeners =
+      new CopyOnWriteArrayList<>();
+
+  @Override
+  public void registerClassDependencyListener(ClassDependencyListener listener) {
+    if (listener == null
+        || !isExtensionEnabled(listener)
+        || containsInstance(classDependencyListeners, listener)) {
+      return;
+    }
+    classDependencyListeners.add(listener);
+    publishDependencyListeners();
+  }
+
+  private void publishDependencyListeners() {
+    ClassDependencyHooks.setListeners(
+        classDependencyListeners.toArray(new ClassDependencyListener[0]));
+  }
+
   @Override
   public void registerEventListener(InterceptorEventListener listener) {
     if (!isExtensionEnabled(listener)) {
@@ -318,6 +339,10 @@ public class DefaultPluginContext implements PluginContext {
     if (!instructionProbes.isEmpty()) {
       instructionProbes.clear();
       publishProbes();
+    }
+    if (!classDependencyListeners.isEmpty()) {
+      classDependencyListeners.clear();
+      publishDependencyListeners();
     }
     for (SpanSink sink : spanSinks) {
       SpanSinks.unregister(sink);

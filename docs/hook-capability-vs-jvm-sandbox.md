@@ -42,6 +42,24 @@ Two layers are distinguished, because they are built differently and fail differ
 | LOCAL read / write | (no direct event) | `LocalWeaver` — `ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`, their stores and `IINC`, plus `ALOAD`/`ASTORE` in methods without a `NEW` (where no slot can hold an uninitialized reference), with slot and value | weaver-girl only |
 | NATIVE method entry/exit | renamed proxy + `setNativeMethodPrefix` | `NativeMethodWeaver` (library natives) **and** `NativeHookRegistry` + JVMTI bridge (any native bound after the bridge loads) | both |
 
+## Where the instruction-level events reach plugins
+
+All 19 in-JVM capabilities above (19 instruction weavers plus the class dependency scan) were
+engine-internal until this round. A plugin now reaches them through two small interfaces:
+
+- **`InstructionProbe`** (`PluginContext#registerInstructionProbe`) — per-executed-instruction events:
+  arithmetic, conversion, branch outcome, switch arm, allocation (and the constructed instance),
+  array access, monitor, string constant, local slot, catch-handler entry, `athrow`, and
+  `invokedynamic` sites. Only the families a probe declares are woven, and only into the classes its
+  `wants` matcher accepts.
+- **`ClassDependencyListener`** (`PluginContext#registerClassDependencyListener`) — the class-level
+  dependency set of every transformed class, computed from the class file without loading it.
+
+The landing points (`InstructionProbeHooks`, `ClassDependencyHooks`) are typed per event so each
+weaver's emitted descriptor matches one exactly; a mismatch would be a `NoSuchMethodError` on the
+first woven call. A faulty probe or listener is skipped, never allowed to change application
+behaviour.
+
 ## Native-layer design difference (important)
 
 jvm-sandbox instruments a native method the way the JDK documents: it renames the declaration to

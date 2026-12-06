@@ -353,22 +353,25 @@ public class WeaverTransformer {
         InstructionProbeHooks.probes();
     final com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe =
         probes.length == 0 ? null : probes[probes.length - 1];
-    if (engine != null && probe == wiredProbe) {
+    final boolean listenersPresent = ClassDependencyHooks.listeners().length > 0;
+    if (engine != null && probe == wiredProbe && !listenersPresent) {
       return;
     }
     wiredProbe = probe;
-    if (engine == null || probe == null) {
+    if (engine == null) {
       return;
     }
     final String hookOwner = InstructionProbeHooks.class.getName().replace('.', '/');
     final java.util.Set<com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event> wanted =
         new java.util.HashSet<>();
-    com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared = probe.events();
-    if (declared != null) {
-      java.util.Collections.addAll(wanted, declared);
+    if (probe != null) {
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared = probe.events();
+      if (declared != null) {
+        java.util.Collections.addAll(wanted, declared);
+      }
     }
-    if (wanted.contains(
-        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ARITHMETIC)) {
+
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ARITHMETIC)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
               accepts(probe, internalName)
@@ -379,8 +382,7 @@ public class WeaverTransformer {
                               null, null, hookOwner, "arithmetic")))
                   : classFile);
     }
-    if (wanted.contains(
-        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CONVERSION)) {
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CONVERSION)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
               accepts(probe, internalName)
@@ -391,8 +393,7 @@ public class WeaverTransformer {
                               null, null, hookOwner, "conversion")))
                   : classFile);
     }
-    if (wanted.contains(
-        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.BRANCH)) {
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.BRANCH)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
               accepts(probe, internalName)
@@ -403,8 +404,7 @@ public class WeaverTransformer {
                               null, null, hookOwner, "branch")))
                   : classFile);
     }
-    if (wanted.contains(
-        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.SWITCH)) {
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.SWITCH)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
               accepts(probe, internalName)
@@ -413,6 +413,126 @@ public class WeaverTransformer {
                       java.util.Collections.singletonList(
                           new com.github.cc11001100.weavergirl.weave.SwitchWeaver.Plan(
                               null, null, hookOwner, "switchKey", "switchArm")))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ALLOCATION)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.AllocationWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.AllocationWeaver.Plan(
+                              null, null, hookOwner, "allocation", "constructed")))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ARRAY_ACCESS)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.ArrayAccessWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.ArrayAccessWeaver.Plan(
+                              null, null, hookOwner, "arrayLoad", "arrayStore", "arrayLength")))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.MONITOR)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.MonitorWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.MonitorWeaver.Plan(
+                              null, null, hookOwner, "monitorEnter", "monitorExit", false)))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CONSTANT)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.ConstantWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.ConstantWeaver.Plan(
+                              null, null, hookOwner, "constant")))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.LOCAL)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.LocalWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.LocalWeaver.Plan(
+                              null, null, hookOwner, "local")))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CATCH)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.CatchWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CatchWeaver.Plan(
+                              null, null, hookOwner, "caught")))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.THROW)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.ThrowWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.ThrowWeaver.Plan(
+                              null, null, hookOwner, "thrown")))
+                  : classFile);
+    }
+    final com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener[] listeners =
+        ClassDependencyHooks.listeners();
+    if (listeners.length > 0) {
+      final java.util.Set<String> scanned = java.util.concurrent.ConcurrentHashMap.newKeySet();
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) -> {
+            String dotted = internalName.replace('/', '.');
+            if (scanned.contains(dotted)) {
+              return classFile;
+            }
+            // Scan once per class: definition and retransform both reach this weaver.
+            for (int i = 0; i < listeners.length; i++) {
+              final com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener listener =
+                  listeners[i];
+              final java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+              final boolean[] first = {true};
+              com.github.cc11001100.weavergirl.weave.ClassDependencyWeaver.weave(
+                  classFile,
+                  new com.github.cc11001100.weavergirl.weave.ClassDependencyWeaver.Plan(
+                      (self, kind, owner) -> seen.add(kind + ":" + owner.replace('/', '.')), null));
+              if (!seen.isEmpty()) {
+                try {
+                  listener.onDependencies(dotted, new java.util.ArrayList<>(seen));
+                } catch (Throwable ignored) {
+                  // A listener must never abort a transform.
+                }
+              }
+            }
+            scanned.add(dotted);
+            return classFile;
+          });
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.INVOKEDYNAMIC)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.IndifiedCallWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.IndifiedCallWeaver.Plan(
+                              null, null, hookOwner, "indy")))
                   : classFile);
     }
   }

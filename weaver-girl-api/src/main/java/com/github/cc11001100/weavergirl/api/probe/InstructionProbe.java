@@ -24,10 +24,11 @@ package com.github.cc11001100.weavergirl.api.probe;
  * woven method. They must be fast and must not throw: a probe that throws is skipped, exactly as a
  * faulty interceptor callback is, so a probe can never change the application's behaviour.
  *
- * <p><b>Reach (1.0.0).</b> The agent wires {@link Event#ARITHMETIC}, {@link Event#CONVERSION},
- * {@link Event#BRANCH} and {@link Event#SWITCH}. The other event families are declared so a future
- * weaver can be wired without an API change; registering for one that is not wired yet simply
- * receives nothing (a missing report, never a wrong one).
+ * <p><b>Reach (1.0.0).</b> Every declared family is wired: arithmetic, conversion, branch, switch,
+ * allocation (including the constructed instance), array access, monitor, constant, local, catch,
+ * throw and invokedynamic. {@code MONITOR} covers {@code synchronized} <em>blocks</em>; a
+ * {@code synchronized} <em>method</em> has no monitor instruction and needs the structural
+ * {@code MonitorWeaver} flag rewrite, which is a definition-path-only shape change.
  *
  * @since 1.0.0
  */
@@ -84,12 +85,16 @@ public interface InstructionProbe {
   /**
    * Called for each selected event.
    *
+   * <p>{@code className} and {@code methodName} are populated for the families whose weaver already
+   * carries them (arithmetic, conversion, branch, local, constant); for the value-only families they
+   * are null and the location comes from the {@link #wants} matcher.
+   *
    * @param event the event family
-   * @param className the dotted name of the class that emitted the event
-   * @param methodName the method that emitted the event
-   * @param opcode the JVM opcode, or a site index for a switch/arm event
-   * @param first the first value (a branch's taken flag, a key, a source, the target, …)
-   * @param second the second value (a converted value, an element, a site descriptor, …)
+   * @param className the class that emitted the event, or null when the weaver does not pass it
+   * @param methodName the method that emitted the event, or null for a value-only family
+   * @param opcode the JVM opcode (a branch/switch site index, a line number, or a slot index)
+   * @param first the first value (a branch's taken flag, a key, a source, an object, a throwable)
+   * @param second the second value (a converted value, an element, a catch type, a descriptor)
    */
   void onEvent(
       Event event, String className, String methodName, int opcode, Object first, Object second);
