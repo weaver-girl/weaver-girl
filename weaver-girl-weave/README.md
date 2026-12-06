@@ -581,7 +581,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 可靠地区分这个窗口需要额外的未初始化类型分析；引用数据流已由字段、数组、调用点、返回点几个
 weaver 覆盖。`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **131 项**（含上述 13 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **134 项**（含上述 13 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

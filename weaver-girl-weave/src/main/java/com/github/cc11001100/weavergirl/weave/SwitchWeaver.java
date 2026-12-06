@@ -87,7 +87,25 @@ public final class SwitchWeaver {
             return "java/lang/Object";
           }
         };
-    Adapter adapter = new Adapter(writer, plans);
+    // Pre-read each method's local count, so the switch key is parked past every body local. The
+    // first slot after the parameters is where javac puts the first body local.
+    final java.util.Map<String, Integer> maxLocals = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int access, String name, String descriptor, String signature, String[] exceptions) {
+            final String key = name + descriptor;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocalsCount) {
+                maxLocals.put(key, maxLocalsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, plans, maxLocals);
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
   }
@@ -95,11 +113,13 @@ public final class SwitchWeaver {
   /** Reports every switch dispatch of a selected method. */
   private static final class Adapter extends ClassVisitor {
     private final List<Plan> plans;
+    private final java.util.Map<String, Integer> maxLocals;
     boolean wovenAnything;
 
-    Adapter(ClassVisitor next, List<Plan> plans) {
+    Adapter(ClassVisitor next, List<Plan> plans, java.util.Map<String, Integer> maxLocals) {
       super(Opcodes.ASM9, next);
       this.plans = plans;
+      this.maxLocals = maxLocals;
     }
 
     @Override
@@ -120,14 +140,19 @@ public final class SwitchWeaver {
       if (selected == null) {
         return next;
       }
-      wovenAnything = true;
       final Plan plan = selected;
       final String methodName = name;
-      int firstFree = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
-      for (Type argument : Type.getArgumentTypes(descriptor)) {
-        firstFree += argument.getSize();
+      // A scratch local past every body local; each switch reuses it (reports do not nest).
+      final int temp;
+      if (maxLocals.containsKey(name + descriptor)) {
+        temp = maxLocals.get(name + descriptor);
+      } else {
+        int fallback = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+        for (Type argument : Type.getArgumentTypes(descriptor)) {
+          fallback += argument.getSize();
+        }
+        temp = fallback;
       }
-      final int temp = firstFree;
       return new MethodVisitor(Opcodes.ASM9, next) {
         private int sites;
 
@@ -145,6 +170,7 @@ public final class SwitchWeaver {
 
         /** [key] -> park -> [method, site, key] report -> [key]. */
         private void emitReport() {
+          wovenAnything = true;
           super.visitVarInsn(Opcodes.ISTORE, temp);
           super.visitLdcInsn(methodName);
           super.visitLdcInsn(sites++);

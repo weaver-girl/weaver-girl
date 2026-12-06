@@ -98,7 +98,25 @@ public final class TypeCheckWeaver {
             return "java/lang/Object";
           }
         };
-    Adapter adapter = new Adapter(writer, plans);
+    // Pre-read each method's local count, so the instanceof result is parked past every body
+    // local. The first slot after the parameters is where javac puts the first body local.
+    final java.util.Map<String, Integer> maxLocals = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int access, String name, String descriptor, String signature, String[] exceptions) {
+            final String key = name + descriptor;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocalsCount) {
+                maxLocals.put(key, maxLocalsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, plans, maxLocals);
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
   }
@@ -106,11 +124,13 @@ public final class TypeCheckWeaver {
   /** Reports every instanceof/checkcast of a selected method. */
   private static final class Adapter extends ClassVisitor {
     private final List<Plan> plans;
+    private final java.util.Map<String, Integer> maxLocals;
     boolean wovenAnything;
 
-    Adapter(ClassVisitor next, List<Plan> plans) {
+    Adapter(ClassVisitor next, List<Plan> plans, java.util.Map<String, Integer> maxLocals) {
       super(Opcodes.ASM9, next);
       this.plans = plans;
+      this.maxLocals = maxLocals;
     }
 
     @Override
@@ -131,17 +151,23 @@ public final class TypeCheckWeaver {
       if (selected == null) {
         return next;
       }
-      wovenAnything = true;
       final Plan plan = selected;
-      int firstFree = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
-      for (Type argument : Type.getArgumentTypes(descriptor)) {
-        firstFree += argument.getSize();
+      // A scratch local past every body local; each check reuses it (reports do not nest).
+      final int temp;
+      if (maxLocals.containsKey(name + descriptor)) {
+        temp = maxLocals.get(name + descriptor);
+      } else {
+        int fallback = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+        for (Type argument : Type.getArgumentTypes(descriptor)) {
+          fallback += argument.getSize();
+        }
+        temp = fallback;
       }
-      final int temp = firstFree;
       return new MethodVisitor(Opcodes.ASM9, next) {
         @Override
         public void visitTypeInsn(int opcode, String type) {
           if (opcode == Opcodes.INSTANCEOF) {
+            wovenAnything = true;
             // [value] -> [value, value] -> [value, result] -> park result -> report -> [result].
             super.visitInsn(Opcodes.DUP);
             super.visitTypeInsn(opcode, type);
@@ -158,6 +184,7 @@ public final class TypeCheckWeaver {
             return;
           }
           if (opcode == Opcodes.CHECKCAST) {
+            wovenAnything = true;
             // The check runs first; then report the now-typed value and leave it on the stack.
             super.visitTypeInsn(opcode, type);
             super.visitInsn(Opcodes.DUP);

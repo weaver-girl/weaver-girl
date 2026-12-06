@@ -103,7 +103,25 @@ public final class ArrayAccessWeaver {
             return "java/lang/Object";
           }
         };
-    Adapter adapter = new Adapter(writer, plans);
+    // Pre-read each method's local count, so the parked element starts past every body local.
+    // The first slot after the parameters is not free: it is where javac puts the first body local.
+    final java.util.Map<String, Integer> maxLocals = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int access, String name, String descriptor, String signature, String[] exceptions) {
+            final String key = name + descriptor;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocalsCount) {
+                maxLocals.put(key, maxLocalsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, plans, maxLocals);
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
   }
@@ -111,11 +129,13 @@ public final class ArrayAccessWeaver {
   /** Reports every array access of a selected method. */
   private static final class Adapter extends ClassVisitor {
     private final List<Plan> plans;
+    private final java.util.Map<String, Integer> maxLocals;
     boolean wovenAnything;
 
-    Adapter(ClassVisitor next, List<Plan> plans) {
+    Adapter(ClassVisitor next, List<Plan> plans, java.util.Map<String, Integer> maxLocals) {
       super(Opcodes.ASM9, next);
       this.plans = plans;
+      this.maxLocals = maxLocals;
     }
 
     @Override
@@ -137,13 +157,18 @@ public final class ArrayAccessWeaver {
         return next;
       }
       final Plan plan = selected;
-      int firstFree = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
-      for (Type argument : Type.getArgumentTypes(descriptor)) {
-        firstFree += argument.getSize();
+      // A scratch local past every body local; each access reuses it (reports do not nest).
+      final int temp;
+      if (maxLocals.containsKey(name + descriptor)) {
+        temp = maxLocals.get(name + descriptor);
+      } else {
+        int fallback = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+        for (Type argument : Type.getArgumentTypes(descriptor)) {
+          fallback += argument.getSize();
+        }
+        temp = fallback;
       }
-      final int temp = firstFree;
       return new MethodVisitor(Opcodes.ASM9, next) {
-        /** A scratch local past every parameter; each access reuses it (reports do not nest). */
 
         @Override
         public void visitInsn(int opcode) {

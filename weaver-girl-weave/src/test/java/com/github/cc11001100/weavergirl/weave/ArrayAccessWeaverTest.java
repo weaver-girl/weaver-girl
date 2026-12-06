@@ -96,6 +96,20 @@ class ArrayAccessWeaverTest {
   }
 
   @Test
+  void anArrayAccessDoesNotClobberALiveLocal() throws Exception {
+    appfixture.ArrayHooks.events.setLength(0);
+    Class<?> hostType = weave("markerSurvivesRead");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    int value =
+        (int) hostType.getMethod("markerSurvivesRead", int[].class).invoke(instance, new int[] {5});
+    assertEquals(12, value, "the live local must keep its value (7 + 5)");
+    assertTrue(
+        appfixture.ArrayHooks.events.toString().contains("L0=5,"),
+        "the read must still be reported: " + appfixture.ArrayHooks.events);
+  }
+
+  @Test
   void anArrayLengthIsReported() throws Exception {
     appfixture.ArrayHooks.events.setLength(0);
     Class<?> hostType = weave("length");

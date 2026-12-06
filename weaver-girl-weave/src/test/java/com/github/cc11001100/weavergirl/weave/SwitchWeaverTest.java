@@ -91,6 +91,18 @@ class SwitchWeaverTest {
   }
 
   @Test
+  void aSwitchDoesNotClobberALiveLocal() throws Exception {
+    appfixture.SwitchHooks.events.setLength(0);
+    Class<?> hostType = weave("markerSurvivesSwitch");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    assertEquals(8, (int) hostType.getMethod("markerSurvivesSwitch", int.class).invoke(instance, 1));
+    assertTrue(
+        appfixture.SwitchHooks.events.toString().contains("markerSurvivesSwitch#0=1,"),
+        "the switch key must still be reported: " + appfixture.SwitchHooks.events);
+  }
+
+  @Test
   void aMethodWithNoSwitchReportsNothing() throws Exception {
     appfixture.SwitchHooks.events.setLength(0);
     Class<?> hostType = weave("noSwitch");

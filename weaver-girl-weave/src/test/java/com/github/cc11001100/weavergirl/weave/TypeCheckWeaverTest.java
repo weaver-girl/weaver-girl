@@ -94,6 +94,23 @@ class TypeCheckWeaverTest {
   }
 
   @Test
+  void anInstanceofDoesNotClobberALiveLocal() throws Exception {
+    appfixture.TypeCheckHooks.events.setLength(0);
+    Class<?> hostType = weave("markerSurvivesInstanceOf");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    assertEquals(
+        7,
+        (int)
+            hostType
+                .getMethod("markerSurvivesInstanceOf", Object.class)
+                .invoke(instance, "x"));
+    assertTrue(
+        appfixture.TypeCheckHooks.events.toString().contains("I1:java.lang.String:x,"),
+        "the instanceof must still be reported: " + appfixture.TypeCheckHooks.events);
+  }
+
+  @Test
   void aMethodWithNoTypeCheckReportsNothing() throws Exception {
     appfixture.TypeCheckHooks.events.setLength(0);
     Class<?> hostType = weave("noCheck");

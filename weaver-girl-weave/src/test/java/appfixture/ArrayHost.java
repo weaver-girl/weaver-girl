@@ -21,4 +21,11 @@ public class ArrayHost {
   public String readObject(String[] values, int index) {
     return values[index];
   }
+
+  /** A live local at the first slot past the parameters, read after an array access. */
+  public int markerSurvivesRead(int[] values) {
+    int marker = 7;
+    int element = values[0];
+    return marker + element;
+  }
 }

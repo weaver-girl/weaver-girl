@@ -27,4 +27,18 @@ public class SwitchHost {
   public int noSwitch(int value) {
     return value + 1;
   }
+
+  /** A live local at the first slot past the parameters, read after the switch. */
+  public int markerSurvivesSwitch(int key) {
+    int marker = 7;
+    int chosen;
+    switch (key) {
+      case 1:
+        chosen = 1;
+        break;
+      default:
+        chosen = 0;
+    }
+    return marker + chosen;
+  }
 }
