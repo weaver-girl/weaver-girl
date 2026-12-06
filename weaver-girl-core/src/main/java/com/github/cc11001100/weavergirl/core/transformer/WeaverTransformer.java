@@ -393,6 +393,13 @@ public class WeaverTransformer {
                 noteTransformFailure(failedClassName.replace('/', '.'), failure),
             introductionRegistry);
     installedGeneration = registryGeneration();
+    // Native methods cannot be woven (no bytecode), so a definition that selects one is served by
+    // the native bridge instead: it replaces the method's bound entry and dispatches into the same
+    // interceptor protocol. The bridge reports itself unsupported on a platform/JVM where that is
+    // not possible, in which case native targets stay invisible and everything else works.
+    installNativeHookLayer(instrumentation);
+    // The listener needs both the engine and the native layer, which now both exist.
+    wireNativeClassLoadListener(instrumentation);
     // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
     // exact name (a pattern, a return type, parameter types, an annotation) can only be decided
     // against a class's real method list, and that exists only once the class is loaded. Without
@@ -413,6 +420,83 @@ public class WeaverTransformer {
 
   /** The engine instance when the self-designed path is active, otherwise null. */
   private volatile com.github.cc11001100.weavergirl.weave.SelfTransformer selfTransformer;
+
+  /** The native hook layer, when this platform supports it. */
+  private volatile com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator
+      nativeHookLayer;
+
+  /**
+   * Installs the native hook layer: definitions that select a {@code native} method are registered
+   * with the JVMTI bridge, which replaces the method's bound entry with a libffi dispatcher.
+   *
+   * <p>Native methods cannot be woven — they have no bytecode — so a plugin targeting one would
+   * otherwise silently never fire. This is the one capability a bytecode weaver cannot provide
+   * (Byte Buddy included), and the one jvm-sandbox reaches only for its own renamed proxies.
+   */
+  private void installNativeHookLayer(Instrumentation instrumentation) {
+    try {
+      com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator layer =
+          new com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator();
+      if (layer.install(registry, instrumentation)) {
+        nativeHookLayer = layer;
+        // A class loaded after install has its native methods registered as it loads, so a
+        // library native that binds on its first call still gets its rule in place first.
+      }
+    } catch (Throwable unavailable) {
+      // The native layer is optional: a JVM without JVMTI, or a platform with no built library,
+      // leaves it off and every other capability still works.
+      log.debug("Native hook layer unavailable: {}", unavailable.toString());
+    }
+  }
+
+  /**
+   * Wire the native layer into the engine's class-load path.
+   *
+   * <p>Called after both the engine and the native layer exist. The listener registers a native
+   * method's rule from the class bytes the JVM is defining — the only moment before that method can
+   * bind. A loaded class (the retransform path) is registered from its reflective methods.
+   */
+  private void wireNativeClassLoadListener(Instrumentation instrumentation) {
+    final com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator layer =
+        nativeHookLayer;
+    final com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    if (layer == null || engine == null) {
+      return;
+    }
+    engine.setClassLoadListener(
+        (className, classLoader, loaded) -> {
+          if (loaded != null) {
+            layer.registerLoadedClass(loaded);
+          } else {
+            // The bytes are not passed to the listener; the class file is re-read from the loader
+            // here, which is the only way to see the native declarations before the class binds.
+            byte[] bytes = null;
+            try {
+              java.io.InputStream in =
+                  (classLoader != null ? classLoader.getResourceAsStream(className + ".class")
+                      : ClassLoader.getSystemResourceAsStream(className + ".class"));
+              if (in != null) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[4096];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                  out.write(buffer, 0, read);
+                }
+                in.close();
+                bytes = out.toByteArray();
+              }
+            } catch (Throwable unreadable) {
+              // A class whose bytes cannot be re-read simply gets no native rule on this path.
+            }
+            if (bytes != null) {
+              int n = layer.registerClassBytes(className, bytes);
+              if (n > 0) {
+                log.info("Registered {} native hook(s) for {}", n, className);
+              }
+            }
+          }
+        });
+  }
 
   /**
    * Install the introduction chain: for each registered introduction, a type transformer that makes
@@ -942,6 +1026,7 @@ public class WeaverTransformer {
       // which is what makes the JVM invalidate it. Counting is only needed to tell "the
       // transformer ran but returned the original bytes" from "the transformer declined".
       int accepted = engine.retransform(classes.toArray(new Class<?>[0]));
+
       if (accepted > 0) {
         wovenSignature.clear();
       }
@@ -1035,6 +1120,15 @@ public class WeaverTransformer {
       return 0;
     }
     com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator nativeLayer =
+        nativeHookLayer;
+    if (nativeLayer != null) {
+      // The native dispatchers are removed from the registry too: a method already wrapped keeps
+      // its closure (the JVM cannot unbind a native entry), but the closure then finds no rule and
+      // calls the implementation straight through.
+      nativeLayer.uninstall();
+      nativeHookLayer = null;
+    }
     if (engine != null) {
       engine.uninstall();
       selfTransformer = null;

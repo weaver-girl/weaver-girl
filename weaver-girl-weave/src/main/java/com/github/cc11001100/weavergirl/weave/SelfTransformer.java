@@ -51,6 +51,62 @@ public final class SelfTransformer implements ClassFileTransformer {
   /** How many classes one {@code retransformClasses} call carries. */
   private static final int RETRANSFORM_BATCH = 64;
 
+  /**
+   * Class names that are never selected by a wildcard plan, though they may be woven by a plan that
+   * names them explicitly.
+   *
+   * <p>These are the classes a broad matcher should not touch, taken from jvm-sandbox's
+   * {@code UnsupportedMatcher}:
+   *
+   * <ul>
+   *   <li>{@code $$Lambda$} — a lambda's body runs on a path the VM itself dispatches; weaving it
+   *       is unstable and offers nothing a method-level pointcut can use.
+   *   <li>CGLIB proxy/enhancer classes — generated, run the original method many times over, and a
+   *       hook there fires for the proxy and the target both.
+   * </ul>
+   */
+  private static final String[] NEVER_WILDCARD =
+      new String[] {"$$Lambda$", "$$EnhancerByCGLIB$$", "$$FastClassByCGLIB$$",
+        "$$EnhancerBySpringCGLIB$$", "$$FastClassBySpringCGLIB$$"};
+
+  /**
+   * Whether a class is a generated type a wildcard plan must not select.
+   *
+   * <p>A plan that names the class explicitly still matches it: an operator who knows which lambda's
+   * body or which generated proxy they want is making a deliberate choice, and the engine should
+   * not override it.
+   *
+   * @param internalName the class's internal name
+   * @return true when only an explicit plan may weave it
+   */
+  public static boolean isGeneratedType(String internalName) {
+    for (int i = 0; i < NEVER_WILDCARD.length; i++) {
+      if (internalName.contains(NEVER_WILDCARD[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a method is one a wildcard plan must not select.
+   *
+   * <p>{@code static void main(String[])} is the process entry point: a hook there that throws
+   * changes whether the JVM ever runs the application, and jvm-sandbox's matcher skips it for exactly
+   * that reason. An explicit plan may still select it.
+   *
+   * @param methodName the method name
+   * @param descriptor the method's JVM descriptor
+   * @param access the method's access flags
+   * @return true when only an explicit plan may weave it
+   */
+  public static boolean isProtectedJoinPoint(String methodName, String descriptor, int access) {
+    return "main".equals(methodName)
+        && "([Ljava/lang/String;)V".equals(descriptor)
+        && (access & org.objectweb.asm.Opcodes.ACC_PUBLIC) != 0
+        && (access & org.objectweb.asm.Opcodes.ACC_STATIC) != 0;
+  }
+
   /** Gives plans for a class, or null when nothing should be woven into it. */
   /**
    * A shape rewrite applied to a class as it is defined: member additions, field-access routing.
@@ -76,6 +132,61 @@ public final class SelfTransformer implements ClassFileTransformer {
      * @return the interfaces to add, or null
      */
     List<IntroductionWeaver.Plan> plansFor(String internalName, ClassLoader classLoader);
+  }
+
+  /**
+   * Decides which {@code native} methods of a class to turn into Java wrappers.
+   *
+   * <p>Only consulted on the definition path: the JVM forbids a retransform from changing a
+   * method's modifiers, so a native method cannot be wrapped once its class is loaded.
+   */
+  public interface NativePlanner {
+    /**
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null for the bootstrap loader
+     * @return the native methods to wrap, or null/empty for none
+     */
+    List<NativeMethodWeaver.Plan> nativePlansFor(String internalName, ClassLoader classLoader);
+  }
+
+  /**
+   * Decides which methods of a class have their outgoing calls reported.
+   *
+   * <p>Call-site events apply on both paths: inserting a hook around an {@code invoke} does not
+   * change a class's shape, so a retransform can add them to an already-loaded class.
+   */
+  public interface CallSitePlanner {
+    /**
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null
+     * @param loaded the class being retransformed, or null on the definition path
+     * @return the methods whose calls are reported, or null/empty for none
+     */
+    List<CallWeaver.Target> targetsFor(
+        String internalName, ClassLoader classLoader, Class<?> loaded);
+
+    /**
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null
+     * @param loaded the class being retransformed, or null on the definition path
+     * @return the callees to report, or null/empty for none
+     */
+    List<CallWeaver.Plan> plansFor(String internalName, ClassLoader classLoader, Class<?> loaded);
+  }
+
+  /**
+   * Decides which methods of a class have their throw sites reported.
+   *
+   * <p>Throw-site events apply on both paths, for the same reason call-site events do.
+   */
+  public interface ThrowSitePlanner {
+    /**
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null
+     * @param loaded the class being retransformed, or null on the definition path
+     * @return the methods whose throws are reported, or null/empty for none
+     */
+    List<ThrowWeaver.Plan> plansFor(String internalName, ClassLoader classLoader, Class<?> loaded);
   }
 
   public interface Planner {
@@ -127,6 +238,21 @@ public final class SelfTransformer implements ClassFileTransformer {
   /** Shape rewrites applied after the method advice, in registration order. */
   private final java.util.List<ShapeRewriter> shapeRewriters = new java.util.ArrayList<>(2);
 
+  /** Decides which native methods become Java wrappers; definition path only. */
+  private volatile NativePlanner nativePlanner;
+
+  /** Decides which methods have their outgoing calls reported; both paths. */
+  private volatile CallSitePlanner callSitePlanner;
+
+  /** Decides which methods have their throw sites reported; both paths. */
+  private volatile ThrowSitePlanner throwSitePlanner;
+
+  /** Instruction-level rewriting steps applied after the method/plan weavers, in order. */
+  private final java.util.List<ExtraWeaver> extraWeavers = new java.util.ArrayList<>(2);
+
+  /** Set once the native prefix has been registered on this transformer. */
+  private volatile boolean nativePrefixRegistered;
+
   /** Receives the failure a transform could not apply; add one to surface it in diagnostics. */
   private final java.util.List<FailureListener> failureListeners = new java.util.ArrayList<>(1);
 
@@ -137,6 +263,23 @@ public final class SelfTransformer implements ClassFileTransformer {
      * @param failure what went wrong
      */
     void onFailure(String className, Throwable failure);
+  }
+
+  /**
+   * An instruction-level rewriting step (string constants, allocations, invokedynamic sites,
+   * monitors…). Unlike the definition-only shape rewrites, these insert hooks next to an
+   * instruction and change no class shape, so they run on both the definition and retransform
+   * paths. The planner may return the same array it was given for a class it does not want.
+   */
+  public interface ExtraWeaver {
+    /**
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null
+     * @param loaded the class being retransformed, or null on the definition path
+     * @param classFile the bytes after the earlier steps
+     * @return the rewritten bytes, or the same array when nothing applies
+     */
+    byte[] apply(String internalName, ClassLoader classLoader, Class<?> loaded, byte[] classFile);
   }
 
   /**
@@ -161,6 +304,68 @@ public final class SelfTransformer implements ClassFileTransformer {
   public void addShapeRewriter(ShapeRewriter rewriter) {
     if (rewriter != null) {
       shapeRewriters.add(rewriter);
+    }
+  }
+
+  /**
+   * Install the planner that decides which native methods become Java wrappers.
+   *
+   * <p>Registering a planner also registers the proxy prefix with this transformer, once, in
+   * {@link #install()}. A prefix only applies to the transformer it was registered on, so this is
+   * the only place that guarantees the rewrite and its binding stay together.
+   *
+   * @param planner the native planner, or null to stop wrapping native methods
+   */
+  public void setNativePlanner(NativePlanner planner) {
+    this.nativePlanner = planner;
+  }
+
+  /**
+   * Whether this JVM can retry a native resolution with a prefix removed.
+   *
+   * @return true when {@code setNativeMethodPrefix} is supported
+   */
+  public boolean nativePrefixSupported() {
+    return instrumentation.isNativeMethodPrefixSupported();
+  }
+
+  /**
+   * Install the planner that decides which methods have their outgoing calls reported.
+   *
+   * @param planner the call-site planner, or null to stop reporting calls
+   */
+  public void setCallSitePlanner(CallSitePlanner planner) {
+    this.callSitePlanner = planner;
+  }
+
+  /**
+   * Install the planner that decides which methods have their throw sites reported.
+   *
+   * @param planner the throw-site planner, or null to stop reporting throws
+   */
+  public void setThrowSitePlanner(ThrowSitePlanner planner) {
+    this.throwSitePlanner = planner;
+  }
+
+  /**
+   * Register an instruction-level rewriting step.
+   *
+   * @param weaver the step to add
+   */
+  public void addExtraWeaver(ExtraWeaver weaver) {
+    if (weaver != null) {
+      extraWeavers.add(weaver);
+    }
+  }
+
+  /** Report a failure from a rewriting step to the failure listeners. */
+  private void reportFailure(String className, Throwable failure) {
+    for (FailureListener listener : failureListeners) {
+      try {
+        listener.onFailure(className, failure);
+      } catch (Throwable ignored) {
+        // A diagnostics callback must never affect the transform.
+      }
     }
   }
 
@@ -284,6 +489,63 @@ public final class SelfTransformer implements ClassFileTransformer {
     instrumentation.addTransformer(this, true);
     installed = true;
     current = this;
+    registerNativePrefixIfNeeded();
+  }
+
+  /**
+   * Told the loaded class the first time this transformer sees one, before it is woven.
+   *
+   * <p>This is how the native hook layer gets a chance to register a native method whose class has
+   * just loaded: a native method's implementation binds at the first call (or at {@code
+   * System.load}), and the {@code NativeMethodBind} event reaches it only if a rule exists by then.
+   * The transformer is the only place that sees every class at definition time.
+   */
+  public interface ClassLoadListener {
+    /**
+     * @param className the class's internal name
+     * @param classLoader the defining loader, or null for the bootstrap loader
+     * @param loaded the class being retransformed, or null on the definition path
+     */
+    void classLoaded(String className, ClassLoader classLoader, Class<?> loaded);
+  }
+
+  /** Receives every class this transformer sees; set once by the embedder. */
+  private volatile ClassLoadListener classLoadListener;
+
+  /**
+   * Install the listener told about every class the transformer sees.
+   *
+   * @param listener the listener, or null to stop notifying
+   */
+  public void setClassLoadListener(ClassLoadListener listener) {
+    this.classLoadListener = listener;
+  }
+
+  /**
+   * Register the native proxy prefix on this transformer, once, and only when the JVM supports it.
+   *
+   * <p>A prefix registered on this transformer lets the VM retry a failed native resolution with
+   * the prefix stripped. That is what makes the {@code wg$native$} proxy bind to the library's
+   * original implementation; a VM that reports no support gets no prefix, and the wrapped native
+   * method then fails to bind — the planner is expected to consult
+   * {@link #nativePrefixSupported()} before selecting one.
+   */
+  private void registerNativePrefixIfNeeded() {
+    if (nativePrefixRegistered || nativePlanner == null) {
+      return;
+    }
+    if (!instrumentation.isNativeMethodPrefixSupported()) {
+      return;
+    }
+    try {
+      instrumentation.setNativeMethodPrefix(this, NativeMethodWeaver.PROXY_PREFIX);
+      nativePrefixRegistered = true;
+    } catch (Throwable unsupported) {
+      // A VM that reports support but rejects the call leaves the native methods unwrapped rather
+      // than half-wrapped: the planner's own check is the guard, this is the last line.
+      org.slf4j.LoggerFactory.getLogger(SelfTransformer.class)
+          .warn("Native method prefix registration failed: {}", unsupported.toString());
+    }
   }
 
   /** Unregisters this transformer; classes it already wove keep their woven bytes. */
@@ -318,16 +580,20 @@ public final class SelfTransformer implements ClassFileTransformer {
       // Behave exactly like a real planner failure: nothing is rewritten and the class loads with
       // its original bytes. The failure is reported through the same callback a genuine failure
       // uses, so an embedder's diagnostics see it.
-      for (FailureListener listener : failureListeners) {
-        try {
-          listener.onFailure(className, forced);
-        } catch (Throwable ignored) {
-          // A diagnostics callback must never affect the transform.
-        }
-      }
+      reportFailure(className, forced);
       return null;
     }
     try {
+      // Tell the embedder (the native hook layer) about this class before it is woven: a native
+      // method's rule must exist before its bind, and this is the earliest the engine sees it.
+      ClassLoadListener loadListener = classLoadListener;
+      if (loadListener != null) {
+        try {
+          loadListener.classLoaded(className, loader, classBeingRedefined);
+        } catch (Throwable ignored) {
+          // A listener must never affect the transform.
+        }
+      }
       // A class that is being retransformed passes itself here. That is the one moment a matcher
       // can be decided against the real method list; on the definition path `classBeingRedefined`
       // is null and the plan is derived from names alone.
@@ -335,15 +601,72 @@ public final class SelfTransformer implements ClassFileTransformer {
           classBeingRedefined != null
               ? planner.plansForLoaded(classBeingRedefined)
               : planner.plansFor(className, loader);
-      if (plans == null || plans.isEmpty()) {
-        return null;
+      // Native methods are rewritten BEFORE the method advice: the wrapper the rewrite emits is an
+      // ordinary Java method, so the method plans below find it and weave it with the normal
+      // protocol. That is why a native method gets the same hooks as any other method.
+      byte[] woven = classfileBuffer;
+      if (classBeingRedefined == null) {
+        NativePlanner nativeDecider = nativePlanner;
+        if (nativeDecider != null) {
+          List<NativeMethodWeaver.Plan> nativePlans =
+              nativeDecider.nativePlansFor(className, loader);
+          if (nativePlans != null && !nativePlans.isEmpty()) {
+            registerNativePrefixIfNeeded();
+            if (nativePrefixRegistered) {
+              woven = NativeMethodWeaver.weave(woven, nativePlans);
+            }
+          }
+        }
       }
-      if (classBeingRedefined != null) {
+      List<MethodWeaver.Plan> methodPlans = plans;
+      if (methodPlans == null) {
+        methodPlans = java.util.Collections.emptyList();
+      }
+      if (!methodPlans.isEmpty()) {
+        woven = MethodWeaver.weave(woven, methodPlans);
+      }
+      // Instruction-level events run on both paths: a call site or throw site in an already-loaded
+      // class is reachable by retransform (it only inserts code, it does not change the class's
+      // shape), unlike the definition-only rewrites below.
+      CallSitePlanner calls = callSitePlanner;
+      if (calls != null) {
+        List<CallWeaver.Target> targets = calls.targetsFor(className, loader, classBeingRedefined);
+        List<CallWeaver.Plan> callPlans = calls.plansFor(className, loader, classBeingRedefined);
+        if (targets != null
+            && !targets.isEmpty()
+            && callPlans != null
+            && !callPlans.isEmpty()) {
+          woven = CallWeaver.weave(woven, targets, callPlans);
+        }
+      }
+      ThrowSitePlanner throws_ = throwSitePlanner;
+      if (throws_ != null) {
+        List<ThrowWeaver.Plan> throwPlans =
+            throws_.plansFor(className, loader, classBeingRedefined);
+        if (throwPlans != null && !throwPlans.isEmpty()) {
+          woven = ThrowWeaver.weave(woven, throwPlans);
+        }
+      }
+      // Instruction-level data-flow weavers (string constants, allocations, invokedynamic,
+      // monitors) run through one generic extension point: they all insert a hook next to an
+      // instruction and are retransform-safe (they change no shape). A planner decides per class
+      // and per path whether to apply; a rewriter produces the bytes. Keeping them generic avoids
+      // a bespoke planner interface per weaver.
+      for (ExtraWeaver extra : extraWeavers) {
+        try {
+          woven = extra.apply(className, loader, classBeingRedefined, woven);
+        } catch (Throwable failedExtra) {
+          reportFailure(className, failedExtra);
+        }
+      }
+      boolean changedHere = woven != classfileBuffer;
+      if (changedHere && classBeingRedefined != null) {
         // Remember the real class so a catch or field hook can answer a reflective pointcut
-        // matcher later; a name alone cannot be resolved back to this class.
+        // matcher later; a name alone cannot be resolved back to this class. Recorded only when
+        // this class actually got new bytes, which is what {@link #retransform} counts and what
+        // makes the JVM invalidate the old definition.
         WOVEN_CLASSES.put(className, classBeingRedefined);
       }
-      byte[] woven = MethodWeaver.weave(classfileBuffer, plans);
       if (classBeingRedefined == null) {
         // Shape changes (an interface, a member) only apply while the type is being defined.
         IntroductionPlanner introducer = introductionPlanner;
@@ -359,17 +682,14 @@ public final class SelfTransformer implements ClassFileTransformer {
           } catch (Throwable failedRewrite) {
             // A shape rewrite must never keep the class from loading; keep what it produced so
             // far and report the failure like any other transform failure.
-            for (FailureListener listener : failureListeners) {
-              try {
-                listener.onFailure(className, failedRewrite);
-              } catch (Throwable ignored) {
-                // A diagnostics callback must never affect the transform.
-              }
-            }
+            reportFailure(className, failedRewrite);
           }
         }
       }
-      return woven;
+      // "Changed" is decided by identity, not content: every weaver returns the array it was given
+      // when it matched nothing, so an unchanged class is reported as null and costs the JVM no
+      // retransform bookkeeping.
+      return woven == classfileBuffer ? null : woven;
     } catch (Throwable failure) {
       // A transformer must never throw: the JVM treats it as fatal for this class. Returning null
       // leaves the class exactly as it was, which is the only acceptable outcome here.

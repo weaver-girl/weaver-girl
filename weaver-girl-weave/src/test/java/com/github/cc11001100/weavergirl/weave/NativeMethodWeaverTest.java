@@ -8,12 +8,13 @@ import java.util.Collections;
 import org.junit.jupiter.api.Test;
 
 /**
- * Behavioural tests for instrumenting a {@code native} method.
+ * Behavioural tests for the native-method shape change.
  *
- * <p>The rewrite makes the method a Java method that calls a private native proxy. The interesting
- * assertions are about what the rewritten class *looks like* — a JVM that has no implementation
- * registered for the proxied name cannot run the body, so these tests verify the emitted shape
- * rather than executing a native call they cannot supply.
+ * <p>{@link NativeMethodWeaver} only turns a native declaration into a Java wrapper plus a private
+ * native proxy; the wrapper is then woven by {@link MethodWeaver} like any other method. These
+ * tests assert the shape, because a JVM with no JNI implementation registered for the proxy cannot
+ * run the body — the class is loadable and the wrapper is ordinary bytecode, but the native call
+ * itself is the JVM's job (verified separately by the {@code NativeBindingTest} end-to-end fixture).
  */
 class NativeMethodWeaverTest {
 
@@ -37,6 +38,7 @@ class NativeMethodWeaverTest {
     final int access;
     final String name;
     final String descriptor;
+    boolean hasCode;
 
     Shape(int access, String name, String descriptor) {
       this.access = access;
@@ -53,8 +55,14 @@ class NativeMethodWeaverTest {
               @Override
               public org.objectweb.asm.MethodVisitor visitMethod(
                   int access, String name, String descriptor, String sig, String[] ex) {
-                out.add(new Shape(access, name, descriptor));
-                return null;
+                final Shape shape = new Shape(access, name, descriptor);
+                out.add(shape);
+                return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                  @Override
+                  public void visitCode() {
+                    shape.hasCode = true;
+                  }
+                };
               }
             },
             0);
@@ -71,52 +79,56 @@ class NativeMethodWeaverTest {
   }
 
   @Test
-  void aNativeMethodBecomesAJavaMethodWithAPrivateNativeProxy() throws IOException {
+  void aNativeMethodBecomesAJavaWrapperWithAPrivateNativeProxy() throws IOException {
     byte[] original = classBytes(appfixture.NativeHost.class);
     byte[] woven =
         NativeMethodWeaver.weave(
             original,
-            Collections.singletonList(
-                new NativeMethodWeaver.Plan(
-                    "nativeAdd",
-                    "(JJ)J",
-                    appfixture.NativeHooks.class.getName().replace('.', '/'),
-                    "enter",
-                    "exit",
-                    null)));
+            Collections.singletonList(new NativeMethodWeaver.Plan("nativeAdd", "(JJ)J")));
     java.util.List<Shape> shapes = methods(woven);
 
-    Shape body = find(shapes, "nativeAdd", "(JJ)J");
-    assertNotNull(body, "the public method must still exist");
+    Shape wrapper = find(shapes, "nativeAdd", "(JJ)J");
+    assertNotNull(wrapper, "the public method must still exist");
     assertEquals(
         0,
-        body.access & org.objectweb.asm.Opcodes.ACC_NATIVE,
-        "the public method must no longer be native, or the JVM rejects its body");
-    assertNotEquals(0, body.access & org.objectweb.asm.Opcodes.ACC_PUBLIC, "visibility is preserved");
+        wrapper.access & org.objectweb.asm.Opcodes.ACC_NATIVE,
+        "the wrapper must no longer be native, or the JVM rejects its body");
+    assertNotEquals(0, wrapper.access & org.objectweb.asm.Opcodes.ACC_PUBLIC, "access is preserved");
+    assertTrue(wrapper.hasCode, "the wrapper is an ordinary method with a body");
 
-    Shape proxy =
-        find(shapes, NativeMethodWeaver.PROXY_PREFIX + "nativeAdd", "(JJ)J");
+    Shape proxy = find(shapes, NativeMethodWeaver.PROXY_PREFIX + "nativeAdd", "(JJ)J");
     assertNotNull(proxy, "the proxy carrying the original native implementation must exist");
     assertNotEquals(0, proxy.access & org.objectweb.asm.Opcodes.ACC_NATIVE, "the proxy is native");
-    assertNotEquals(0, proxy.access & org.objectweb.asm.Opcodes.ACC_PRIVATE, "the proxy is private");
+    assertNotEquals(
+        0, proxy.access & org.objectweb.asm.Opcodes.ACC_PRIVATE, "the proxy is private");
+    assertFalse(proxy.hasCode, "a native proxy has no body");
   }
 
   @Test
-  void thePublicBodyCallsTheHookAndTheProxy() throws IOException {
+  void theWrapperCallsTheProxyAndLetsMethodWeaverObserveIt() throws IOException {
     byte[] original = classBytes(appfixture.NativeHost.class);
-    byte[] woven =
+    byte[] shaped =
         NativeMethodWeaver.weave(
             original,
+            Collections.singletonList(new NativeMethodWeaver.Plan("nativeAdd", "(JJ)J")));
+    // Weave the wrapper with the ordinary engine: the wrapper became a normal Java method, so the
+    // standard protocol applies to it.
+    byte[] woven =
+        MethodWeaver.weave(
+            shaped,
             Collections.singletonList(
-                new NativeMethodWeaver.Plan(
+                new MethodWeaver.Plan(
                     "nativeAdd",
                     "(JJ)J",
                     appfixture.NativeHooks.class.getName().replace('.', '/'),
-                    "enter",
-                    "exit",
-                    null)));
+                    MethodWeaver.Mode.STANDARD,
+                    new MethodWeaver.HookNames("enter", "exit", "thrown"),
+                    (MethodWeaver.Plan) null)));
+    assertNotEquals(
+        shaped.length, woven.length, "the standard protocol must have been woven into the wrapper");
+
     final java.util.List<String> calls = new java.util.ArrayList<>();
-    new org.objectweb.asm.ClassReader(woven)
+    new org.objectweb.asm.ClassReader(shaped)
         .accept(
             new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
               @Override
@@ -135,11 +147,9 @@ class NativeMethodWeaverTest {
               }
             },
             0);
-    assertTrue(calls.contains("enter"), "the entry hook must be called: " + calls);
-    assertTrue(calls.contains("exit"), "the exit hook must be called: " + calls);
     assertTrue(
         calls.contains(NativeMethodWeaver.PROXY_PREFIX + "nativeAdd"),
-        "the proxy must be called: " + calls);
+        "the wrapper must call the proxy: " + calls);
   }
 
   @Test
@@ -148,15 +158,24 @@ class NativeMethodWeaverTest {
     byte[] woven =
         NativeMethodWeaver.weave(
             original,
-            Collections.singletonList(
-                new NativeMethodWeaver.Plan(
-                    "ordinary",
-                    "(I)I",
-                    appfixture.NativeHooks.class.getName().replace('.', '/'),
-                    "enter",
-                    "exit",
-                    null)));
+            Collections.singletonList(new NativeMethodWeaver.Plan("ordinary", "(I)I")));
     assertArrayEquals(original, woven, "a plan that selects a non-native method changes nothing");
+  }
+
+  @Test
+  void allNativeMethodsSelectsEveryNativeButNotOrdinaryMethods() throws IOException {
+    byte[] original = classBytes(appfixture.NativeHost.class);
+    byte[] woven =
+        NativeMethodWeaver.weave(
+            original, Collections.singletonList(NativeMethodWeaver.Plan.allNativeMethods()));
+    java.util.List<Shape> shapes = methods(woven);
+    Shape ordinary = find(shapes, "ordinary", "(I)I");
+    assertNotNull(ordinary);
+    assertTrue(ordinary.hasCode, "an ordinary method keeps its body");
+    assertEquals(0, ordinary.access & org.objectweb.asm.Opcodes.ACC_NATIVE, "ordinary stays ordinary");
+    Shape proxy =
+        find(shapes, NativeMethodWeaver.PROXY_PREFIX + "nativeAdd", "(JJ)J");
+    assertNotNull(proxy, "the wildcard plan wraps every native method");
   }
 
   @Test

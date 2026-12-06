@@ -1,0 +1,382 @@
+package com.github.cc11001100.weavergirl.weave;
+
+import java.util.List;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+
+/**
+ * Reports the arguments of selected method calls, captured at the <em>call site</em>.
+ *
+ * <p>This is the answer to a real ceiling: a JDK method ({@code Integer.parseInt}, {@code
+ * Runtime.exec}, a {@code String} method…) lives in {@code java.*} and can never be woven, so a
+ * method-entry hook on it is impossible. Yet the arguments are right there on the caller's operand
+ * stack before the {@code invoke}. A pure-ASM pass can park every argument into scratch locals,
+ * rebuild them as an {@code Object[]}, report, reload the originals, and let the call proceed
+ * unchanged. That makes a sink visible without touching the sink's class — the primitive behind
+ * call-site taint at a JDK sink.
+ *
+ * <p>Primitive arguments are boxed according to their declared type; reference arguments pass
+ * through unchanged. A constructor invocation ({@code invokespecial <init>}) is skipped: its
+ * receiver is an uninitialized object, which the verifier does not allow to be used by a hook call.
+ *
+ * <p>The report is emitted with an {@code emitting} guard so the hook call itself is never treated
+ * as a call site to report (a wildcard plan would otherwise recurse).
+ *
+ * @since 1.0.0
+ */
+public final class CallArgsWeaver {
+
+  /**
+   * One callee whose call sites are reported.
+   *
+   * @param calleeOwner the callee's internal name ({@code java/lang/Integer}), or null for any
+   * @param calleeName the callee's method name, or null for any
+   * @param calleeDescriptor the callee's JVM descriptor, or null for any
+   * @param hookOwner the internal name of the hook holder
+   * @param hookName the hook called before the invocation, descriptor {@code
+   *     (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V}: callee owner,
+   *     name, descriptor, and the boxed arguments
+   */
+  public static final class Plan {
+    private final String calleeOwner;
+    private final String calleeName;
+    private final String calleeDescriptor;
+    private final String hookOwner;
+    private final String hookName;
+
+    /**
+     * Creates a plan.
+     *
+     * @param calleeOwner the callee owner, or null for any
+     * @param calleeName the callee name, or null for any
+     * @param calleeDescriptor the callee descriptor, or null for any
+     * @param hookOwner the hook holder's internal name
+     * @param hookName the hook name
+     */
+    public Plan(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String hookOwner,
+        String hookName) {
+      this.calleeOwner = calleeOwner;
+      this.calleeName = calleeName;
+      this.calleeDescriptor = calleeDescriptor;
+      this.hookOwner = hookOwner;
+      this.hookName = hookName;
+    }
+
+    boolean selects(String owner, String name, String descriptor) {
+      if (calleeOwner != null && !calleeOwner.equals(owner)) {
+        return false;
+      }
+      if (calleeName != null && !calleeName.equals(name)) {
+        return false;
+      }
+      return calleeDescriptor == null || calleeDescriptor.equals(descriptor);
+    }
+  }
+
+  /**
+   * One method whose call sites are reported.
+   *
+   * @param methodName the woven method's name, or null for every method
+   * @param methodDescriptor the descriptor, or null for any
+   */
+  public static final class Target {
+    private final String methodName;
+    private final String methodDescriptor;
+
+    /**
+     * Creates a target.
+     *
+     * @param methodName the method name, or null
+     * @param methodDescriptor the descriptor, or null
+     */
+    public Target(String methodName, String methodDescriptor) {
+      this.methodName = methodName;
+      this.methodDescriptor = methodDescriptor;
+    }
+
+    boolean selects(String name, String descriptor) {
+      if (methodName != null && !methodName.equals(name)) {
+        return false;
+      }
+      return methodDescriptor == null || methodDescriptor.equals(descriptor);
+    }
+  }
+
+  private CallArgsWeaver() {}
+
+  /**
+   * Instruments the target methods to report the planned calls' arguments.
+   *
+   * @param classFile the original bytes
+   * @param targets the methods whose call sites are reported
+   * @param plans the callees to report
+   * @return the rewritten bytes; unchanged when nothing matched
+   */
+  public static byte[] weave(byte[] classFile, List<Target> targets, List<Plan> plans) {
+    if (targets == null || targets.isEmpty() || plans == null || plans.isEmpty()) {
+      return classFile;
+    }
+    ClassReader reader = new ClassReader(classFile);
+    ClassWriter writer =
+        new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
+          @Override
+          protected String getCommonSuperClass(String typeA, String typeB) {
+            if (typeA.equals(typeB)) {
+              return typeA;
+            }
+            return "java/lang/Object";
+          }
+        };
+    // Pre-read each method's local count so parked arguments start past every body local.
+    final java.util.Map<String, Integer> maxLocals = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int a, String n, String d, String s2, String[] e) {
+            final String key = n + d;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocalsCount) {
+                maxLocals.put(key, maxLocalsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, targets, plans, maxLocals);
+    reader.accept(adapter, ClassReader.EXPAND_FRAMES);
+    return adapter.wovenAnything ? writer.toByteArray() : classFile;
+  }
+
+  /** Wraps each selected invocation with an argument report. */
+  private static final class Adapter extends ClassVisitor {
+    private final List<Target> targets;
+    private final List<Plan> plans;
+    private final java.util.Map<String, Integer> maxLocals;
+    boolean wovenAnything;
+
+    Adapter(
+        ClassVisitor next,
+        List<Target> targets,
+        List<Plan> plans,
+        java.util.Map<String, Integer> maxLocals) {
+      super(Opcodes.ASM9, next);
+      this.targets = targets;
+      this.plans = plans;
+      this.maxLocals = maxLocals;
+    }
+
+    @Override
+    public MethodVisitor visitMethod(
+        int access, String name, String descriptor, String signature, String[] exceptions) {
+      MethodVisitor next = super.visitMethod(access, name, descriptor, signature, exceptions);
+      if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+        return next;
+      }
+      if ("<init>".equals(name) || "<clinit>".equals(name)) {
+        return next;
+      }
+      boolean selected = false;
+      for (int i = 0; i < targets.size(); i++) {
+        if (targets.get(i).selects(name, descriptor)) {
+          selected = true;
+          break;
+        }
+      }
+      if (!selected) {
+        return next;
+      }
+      wovenAnything = true;
+      final int fallbackBase = parameterSlots(access, descriptor);
+      final String methodKey = name + descriptor;
+      return new MethodVisitor(Opcodes.ASM9, next) {
+        /** True while emitting our own instructions, so the hook call is not itself reported. */
+        private boolean emitting;
+
+        @Override
+        public void visitMethodInsn(
+            int opcode, String owner, String callee, String calleeDesc, boolean isInterface) {
+          if (emitting
+              || (opcode == Opcodes.INVOKESPECIAL && "<init>".equals(callee))) {
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+            return;
+          }
+          Plan plan = null;
+          for (int i = 0; i < plans.size(); i++) {
+            if (plans.get(i).selects(owner, callee, calleeDesc)) {
+              plan = plans.get(i);
+              break;
+            }
+          }
+          if (plan == null) {
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+            return;
+          }
+          emitting = true;
+          try {
+            emitReport(plan, opcode, owner, callee, calleeDesc, isInterface);
+          } finally {
+            emitting = false;
+          }
+        }
+
+        /** Parks the arguments, reports them as an Object[], restores them, then invokes. */
+        private void emitReport(
+            Plan plan, int opcode, String owner, String callee, String calleeDesc,
+            boolean isInterface) {
+          Type[] arguments = Type.getArgumentTypes(calleeDesc);
+          boolean instance = opcode != Opcodes.INVOKESTATIC;
+          int base = maxLocals.containsKey(methodKey) ? maxLocals.get(methodKey) : fallbackBase;
+          int receiverSlot = -1;
+          int cursor = base;
+          if (instance) {
+            receiverSlot = cursor++;
+          }
+          int[] slots = new int[arguments.length];
+          for (int i = 0; i < arguments.length; i++) {
+            slots[i] = cursor;
+            cursor += arguments[i].getSize();
+          }
+          // Park the arguments in reverse (the top of the stack is the last argument).
+          for (int i = arguments.length - 1; i >= 0; i--) {
+            super.visitVarInsn(storeOpcode(arguments[i]), slots[i]);
+          }
+          if (instance) {
+            super.visitVarInsn(Opcodes.ASTORE, receiverSlot);
+          }
+          super.visitLdcInsn(owner);
+          super.visitLdcInsn(callee);
+          super.visitLdcInsn(calleeDesc);
+          pushInt(arguments.length);
+          super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+          for (int i = 0; i < arguments.length; i++) {
+            super.visitInsn(Opcodes.DUP);
+            pushInt(i);
+            super.visitVarInsn(loadOpcode(arguments[i]), slots[i]);
+            box(arguments[i]);
+            super.visitInsn(Opcodes.AASTORE);
+          }
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC,
+              plan.hookOwner,
+              plan.hookName,
+              "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V",
+              false);
+          if (instance) {
+            super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
+          }
+          for (int i = 0; i < arguments.length; i++) {
+            super.visitVarInsn(loadOpcode(arguments[i]), slots[i]);
+          }
+          super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+        }
+
+        /** Pushes an int constant using the smallest legal instruction. */
+        private void pushInt(int value) {
+          if (value >= -1 && value <= 5) {
+            super.visitInsn(Opcodes.ICONST_0 + value);
+          } else if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
+            super.visitIntInsn(Opcodes.BIPUSH, value);
+          } else if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+            super.visitIntInsn(Opcodes.SIPUSH, value);
+          } else {
+            super.visitLdcInsn(value);
+          }
+        }
+
+        /** Boxes a primitive argument; a reference argument is already an Object. */
+        private void box(Type type) {
+          String owner;
+          String descriptor;
+          switch (type.getSort()) {
+            case Type.BOOLEAN:
+              owner = "java/lang/Boolean";
+              descriptor = "(Z)Ljava/lang/Boolean;";
+              break;
+            case Type.CHAR:
+              owner = "java/lang/Character";
+              descriptor = "(C)Ljava/lang/Character;";
+              break;
+            case Type.BYTE:
+              owner = "java/lang/Byte";
+              descriptor = "(B)Ljava/lang/Byte;";
+              break;
+            case Type.SHORT:
+              owner = "java/lang/Short";
+              descriptor = "(S)Ljava/lang/Short;";
+              break;
+            case Type.INT:
+              owner = "java/lang/Integer";
+              descriptor = "(I)Ljava/lang/Integer;";
+              break;
+            case Type.FLOAT:
+              owner = "java/lang/Float";
+              descriptor = "(F)Ljava/lang/Float;";
+              break;
+            case Type.LONG:
+              owner = "java/lang/Long";
+              descriptor = "(J)Ljava/lang/Long;";
+              break;
+            case Type.DOUBLE:
+              owner = "java/lang/Double";
+              descriptor = "(D)Ljava/lang/Double;";
+              break;
+            default:
+              return;
+          }
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, owner, "valueOf", descriptor, false);
+        }
+      };
+    }
+  }
+
+  private static int storeOpcode(Type type) {
+    switch (type.getSort()) {
+      case Type.LONG:
+        return Opcodes.LSTORE;
+      case Type.FLOAT:
+        return Opcodes.FSTORE;
+      case Type.DOUBLE:
+        return Opcodes.DSTORE;
+      case Type.OBJECT:
+      case Type.ARRAY:
+        return Opcodes.ASTORE;
+      default:
+        return Opcodes.ISTORE;
+    }
+  }
+
+  private static int loadOpcode(Type type) {
+    switch (type.getSort()) {
+      case Type.LONG:
+        return Opcodes.LLOAD;
+      case Type.FLOAT:
+        return Opcodes.FLOAD;
+      case Type.DOUBLE:
+        return Opcodes.DLOAD;
+      case Type.OBJECT:
+      case Type.ARRAY:
+        return Opcodes.ALOAD;
+      default:
+        return Opcodes.ILOAD;
+    }
+  }
+
+  /** Slots taken by the enclosing method's parameters, receiver included. */
+  private static int parameterSlots(int access, String descriptor) {
+    int slots = (access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+    for (Type argument : Type.getArgumentTypes(descriptor)) {
+      slots += argument.getSize();
+    }
+    return slots;
+  }
+}

@@ -17,6 +17,7 @@
         <module>weaver-girl-annotation-runtime</module>
         <module>weaver-girl-api</module>
         <module>weaver-girl-weave</module>
+        <module>weaver-girl-weave-native</module>
         <module>weaver-girl-core</module>
         <module>weaver-girl-testkit</module>
         <module>weaver-girl-bridge-micrometer</module>
@@ -194,6 +195,16 @@
             <dependency>
                 <groupId>io.github.cc11001100</groupId>
                 <artifactId>weaver-girl-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.cc11001100</groupId>
+                <artifactId>weaver-girl-weave</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.cc11001100</groupId>
+                <artifactId>weaver-girl-weave-native</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <!-- Test-time harness for product plugins: attaches Byte Buddy's agent, installs a

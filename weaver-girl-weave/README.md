@@ -437,8 +437,9 @@ MemberAddition.add(classFile,
 改名后的 `wg$native$xxx` 只有在**库自己按新名字注册**时才找得到实现。
 
 - ✅ 适用：库自己的 native 方法（JNI 符号/注册跟着名字走）
-- ❌ **不适用：JDK 内建 native 方法**（如 `System.currentTimeMillis`）。它们的实现绑定在 VM 内部，
-  改名后找不到。这一层要靠 **JVMTI native agent**，是另一个架构层，不是本引擎能做的。
+- ❌ 形状改写**不适用：JDK 内建 native 方法**（如 `System.currentTimeMillis`）。它们的实现绑定在 VM
+  内部，改名后找不到。但这类 native 由 `weaver-girl-weave-native` 的 **JVMTI 入口替换**层覆盖
+  （见下文"native 方法的两条路径"）——不是这个形状改写能做的，也不是"本引擎做不到"的。
 
 `NativeHost` 的 `ordinary` 方法验证了选择性：不是 native 的方法不被改写。
 
@@ -463,3 +464,100 @@ LineWeaver.weave(classFile, List.of(new Plan("branch", null, hookOwner, "line"))
 循环体的行会**每次迭代都上报**——这是正确的，因为每次控制真的到达了那一行。
 
 引擎测试 44 → 48 项。
+
+## 调用点事件（`CallWeaver`）
+
+`CallWeaver` 在方法体内**每个被选中的 `invoke*` 指令**两侧插入 before / after 钩子。这是
+jvm-sandbox 的 `CALL_BEFORE` / `CALL_RETURN` / `CALL_THROWS` 事件族（源自 Greys），是 RPC/DB
+链路追踪的基础。
+
+两种钩子协议：
+
+| Style | 钩子签名 |
+|---|---|
+| `THIN` | `before(owner, desc)` / `after()` / `throw(t)` |
+| `FULL` | `before(owner, name, desc)` / `after(owner, name, desc, elapsedNanos)` / `throw(owner, name, desc, t)` |
+
+`FULL` 是追踪需要的：被调方的精确身份、耗时、真正抛出的异常。返回值和捕获的 Throwable
+都先存到方法局部变量之外的空槽，钩子跑完再恢复——否则栈平衡会被破坏。
+
+## 抛点事件（`ThrowWeaver`）
+
+`ThrowWeaver` 在方法体内**每个 `ATHROW`** 之前插入钩子，拿到异常对象和源码行号。这是
+jvm-sandbox 的 `THROWS` 事件。
+
+它和 entry/exit 的异常路径**不是一回事**：后者只在异常**离开方法**时触发，所以被方法自己
+catch 掉的异常对它是不可见的。`ThrowWeaver` 抓的是每一次 throw，包括被同方法 catch 的。
+
+## 指令级黑科技：纯 ASM 才能看到的点
+
+以下能力都建立在 `SelfTransformer.addExtraWeaver`（指令级扩展点，定义期与 retransform 期都生效）
+之上。它们共同的特征是：**没有可 Hook 的方法调用**，信息只存在于一条字节码指令里。
+
+### 常量（`ConstantWeaver`）
+
+`ldc "literal"` → 先调 `hook(owner, method, descriptor, literal) -> String`，再把返回值作为常量继续。
+只改写 `String` 常量；`int`/`Class` 等非字符串 LDC 原样保留。
+
+### 同步块（`MonitorWeaver`）
+
+`monitorenter` 前上报（dup 一份对象给 hook），`monitorexit` 后上报。`ACC_SYNCHRONIZED` 方法没有
+`monitorenter` 字节码，可选地把它"解包"成显式 monitor 序列（只在定义期；retransform 不允许改方法
+修饰符）。解包后的退出钩子在 monitor 释放**之后**执行——否则钩子在自己持有的锁上重入会死锁，有测试钉住。
+
+### 分配（`AllocationWeaver`）
+
+`new` / `newarray` / `anewarray` / `multianewarray` 之后上报对象、类型、长度。`new` 的上报在指令之前，
+因为未初始化的引用不能被传给任何方法——这是验证器的硬约束。
+
+### invokedynamic（`IndifiedCallWeaver`）
+
+lambda（`LambdaMetafactory`）、字符串拼接（`StringConcatFactory`，JDK 9+）、record 的
+`hashCode/equals/toString` 都走 `invokedynamic`，没有 `invokevirtual` 可 Hook。该 weaver 在每个
+调用点链接完成后上报 bootstrap 的 owner/name 与调用点自身的 name/descriptor。有返回值的点先把结果
+存到方法局部变量之外的空槽，再上报并恢复。
+
+### 调用点实参（`CallArgsWeaver`）
+
+JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `java.*` 里，永远无法被织入，
+所以"在方法入口 Hook 它"不可能。但实参就在**调用方的操作数栈**上：该 weaver 把每个实参存进方法
+局部变量之外的空槽，按声明类型装箱重建 `Object[]`，上报 owner/name/descriptor 与实参，再把原值
+逐个装回、执行原 `invoke`。这是"不改 sink 类也能看见 sink 入参"的原语，也是 JDK sink 上做
+调用点污点的基础。`invokespecial <init>` 跳过——构造器接收者此时是未初始化对象，验证器不允许把它
+交给 hook 调用。内部用 `emitting` 标志防止 wildcard plan 把 hook 调用本身再织一遍（否则递归）。
+
+### catch 站点（`CatchWeaver`）
+
+**这是 ByteBuddy 明确做不到的事**：ByteBuddy 的 `OnMethodExit(onThrowable=…)` 只能看见离开方法的
+异常，方法内部自己 catch 掉的异常对它不可见（core 的 `CatchAdvice` 源码里就写着这条限制）。
+`CatchWeaver` 在异常表每个非 null 类型的 handler 入口插桩：handler 入口栈上恰好是刚被捕获的异常，
+`DUP` 一份上报、原引用留给 handler 体。多 catch 共用的 handler 只插一次；`finally`（null 类型）不动，
+因为它的标签也可能从正常路径进入、栈上没有异常。
+
+### 数组访问（`ArrayAccessWeaver`）
+
+`xALOAD` / `xASTORE` / `arraylength` 上报（数组、下标、元素值）。元素按种类装箱成 `Object`，对象数组
+直接传引用。这是污点引擎跟踪"数据经过数组"的基础原语。
+
+### 循环回边（`LoopWeaver`）
+
+字节码里没有"循环"这种结构，循环就是**跳到一个已经走过的 label**。该 weaver 记录访问过的 label，
+在每个回边跳转前上报方法名与站点序号（栈中性，不改变分支）。`for`/`while`/`do-while`/带标签
+`continue` 一视同仁。没有回边的方法不可能循环——这是死循环诊断最便宜的信号。
+
+引擎测试共计 **101 项**（含上述 8 个指令级 weaver 的测试），全部为零失败。
+
+## native 方法的两条路径
+
+native 方法没有字节码，所以分两层处理：
+
+1. **库自己的 native（形状改写）** —— `NativeMethodWeaver` 把 `native` 声明换成"Java wrapper
+   + 私有 native proxy"，再用 `setNativeMethodPrefix` 让 VM 在解析失败时去掉前缀重试。
+2. **任意已绑定的 native（入口替换）** —— `weaver-girl-weave-native` 的 JVMTI 桥。它接收
+   `NativeMethodBind` 事件、拿到该方法将要执行的地址、用 libffi closure 替换该地址，闭包回调
+   Java 侧的 `NativeHookRegistry` 走同一套拦截器协议。**JDK 内建 native 也能拦**——一个纯
+   bytecode 织入器做不到的事。
+
+两条路径的边界都是**JVM 事实**，不是开关：
+- 形状改写只对"实现跟着名字走"的库 native有效；
+- 入口替换只对 bridge 加载**之后**才 bind 的 native 有效（JDK 自己的多数在 VM 启动时已绑定）。

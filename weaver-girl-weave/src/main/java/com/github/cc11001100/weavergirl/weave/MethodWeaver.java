@@ -488,6 +488,9 @@ public final class MethodWeaver {
     private final List<Plan> wildcard;
     /** The internal name of the class being woven, for hooks that need to identify it. */
     private String owner = "";
+
+    /** True when this class is a generated type (lambda body, CGLIB proxy) a wildcard must not hit. */
+    private boolean generatedType;
     /** Local counts of the original methods, so the engine's locals start past them. */
     private final java.util.Map<String, Integer> maxLocalsByMethod;
     boolean wovenAnything;
@@ -523,8 +526,11 @@ public final class MethodWeaver {
         String superName,
         String[] interfaces) {
       // Remember the class name: a method's hooks receive it as the constant that lets them look
-      // the pointcut up, and the method visitor would otherwise have no way to know it.
+      // the pointcut up, and the method visitor would otherwise have no way to know it. A generated
+      // type is one a wildcard plan must not select (see SelfTransformer.isGeneratedType); a plan
+      // that names it explicitly still applies.
       this.owner = name;
+      this.generatedType = SelfTransformer.isGeneratedType(name);
       super.visit(version, access, name, signature, superName, interfaces);
     }
 
@@ -550,9 +556,14 @@ public final class MethodWeaver {
         return next;
       }
       List<Plan> matching = new ArrayList<>(1);
-      for (Plan plan : wildcard) {
-        if (plan.methodDescriptor == null || plan.methodDescriptor.equals(descriptor)) {
-          matching.add(plan);
+      if (!generatedType && !SelfTransformer.isProtectedJoinPoint(name, descriptor, access)) {
+        // A wildcard plan must not select a generated type (its body is dispatched by the VM or is
+        // a proxy over the real method) nor the process entry point (a hook there decides whether
+        // the application runs at all). An explicit plan for those is still honoured below.
+        for (Plan plan : wildcard) {
+          if (plan.methodDescriptor == null || plan.methodDescriptor.equals(descriptor)) {
+            matching.add(plan);
+          }
         }
       }
       if (candidates != null) {

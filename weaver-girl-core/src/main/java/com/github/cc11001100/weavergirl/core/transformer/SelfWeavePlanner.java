@@ -107,11 +107,23 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * the selected set without the class's method list.
    */
   private List<MethodWeaver.Plan> computePlans(String dottedName, Class<?> loaded) {
-    List<InterceptorDefinition> definitions =
-        registry instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry
-            ? ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
-                .matchForClass(dottedName, loaded)
-            : registry.getInterceptorsForClass(dottedName);
+    List<InterceptorDefinition> definitions;
+    if (registry
+        instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) {
+      com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry concrete =
+          (com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry;
+      definitions =
+          loaded != null
+              // The class is loaded: a matcher that needs its type can be decided reflectively.
+              ? concrete.matchForClass(dottedName, loaded)
+              // The JVM is defining the class: only name-decidable matchers may contribute.
+              // Resolving the class by name here starts a second definition ("attempted duplicate
+              // class definition"); the interface/superclass/annotation matchers are picked up by
+              // the install-time retransform pass instead.
+              : concrete.matchForClassBeingDefined(dottedName);
+    } else {
+      definitions = registry.getInterceptorsForClass(dottedName);
+    }
     if (definitions == null || definitions.isEmpty()) {
       return null;
     }
@@ -121,11 +133,14 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       ClassMatcher classMatcher = definition.getPointcut().getClassMatcher();
       // Name-decidable matchers are answered from the name alone, which is all that is available
       // while the class is being defined. A matcher that needs the loaded type (interface,
-      // superclass, annotation) only selects a class that is already loaded, and a loaded class
-      // reaches the engine through retransform, where the reflection below can run safely.
-      if (!classMatcher.matches(dottedName)
-          && !(loaded != null ? classMatcher.matches(loaded) : matchesByReflection(classMatcher, dottedName))) {
-        continue;
+      // superclass, annotation) is never answered by loading that type here: on the definition
+      // path the class is mid-definition and a Class.forName on it fails with "duplicate class
+      // definition". Such a definition is selected when the class is retransformed after it loads;
+      // the loaded branch below covers that path.
+      if (!classMatcher.matches(dottedName)) {
+        if (loaded == null || !classMatcher.matches(loaded)) {
+          continue;
+        }
       }
       MethodMatcher methodMatcher = definition.getPointcut().getMethodMatcher();
       MethodWeaver.Mode mode = modeFor(definition, methodMatcher);
@@ -396,43 +411,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     return "L" + type.getName().replace('.', '/') + ";";
   }
 
-  /** Loads the class being planned without initializing it, or null when it is not loadable here. */
-  private Class<?> loadClass(String dottedName, ClassLoader classLoader) {
-    try {
-      ClassLoader loader =
-          classLoader != null ? classLoader : SelfWeavePlanner.class.getClassLoader();
-      return Class.forName(dottedName, false, loader);
-    } catch (Throwable unavailable) {
-      return null;
-    }
-  }
 
-  /**
-   * Whether a class matcher that needs the loaded class selects {@code dottedName}.
-   *
-   * <p>Interface and superclass matchers are answered by reflection, which needs the class to be
-   * loaded; when it cannot be loaded the definition is skipped rather than guessed at.
-   */
-  private boolean matchesByReflection(ClassMatcher classMatcher, String dottedName) {
-    // Only for classes that are already loaded: a class the VM is defining must not be resolved
-    // by name (doing so can fail or start an initialisation that must not happen yet). The retransform
-    // path passes the real Class and never reaches here.
-    try {
-      ClassLoader loader = Thread.currentThread().getContextClassLoader();
-      if (loader == null) {
-        loader = SelfWeavePlanner.class.getClassLoader();
-      }
-      Class<?> loaded;
-      try {
-        loaded = Class.forName(dottedName, false, loader);
-      } catch (ClassNotFoundException notThere) {
-        loaded = Class.forName(dottedName, false, ClassLoader.getSystemClassLoader());
-      }
-      return classMatcher.matches(loaded);
-    } catch (Throwable unloadable) {
-      return false;
-    }
-  }
+
+
 
   /**
    * The exact method name a matcher selects, or null when the matcher can select several methods.
@@ -602,12 +583,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     if (protectAgentClasses) {
       neverRewrite.add("com/github/cc11001100/weavergirl/");
     }
+    SelfWeavePlanner planner = new SelfWeavePlanner(registry, excludedClassPatterns);
     SelfTransformer transformer =
-        new SelfTransformer(
-            new SelfWeavePlanner(registry, excludedClassPatterns),
-            instrumentation,
-            neverRewrite,
-            forcedFailures);
+        new SelfTransformer(planner, instrumentation, neverRewrite, forcedFailures);
     if (failureReporter != null) {
       transformer.addFailureListener(failureReporter);
     }
@@ -640,4 +618,5 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         registry == null ? 0 : registry.getAllDefinitions().size());
     return transformer;
   }
+
 }

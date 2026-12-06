@@ -1,0 +1,116 @@
+# Hook capability matrix — weaver-girl vs jvm-sandbox
+
+Reviewed 2026-12-05. The question: what does jvm-sandbox (alibaba/jvm-sandbox, the reference
+implementation of a Java agent hook base) do that this engine did not, and where does each gap now
+stand?
+
+Two layers are distinguished, because they are built differently and fail differently:
+
+- **in-JVM layer** — what the `weaver-girl-weave` engine writes into a class file.
+- **native layer** — what `weaver-girl-weave-native` does to a native method's entry point. This is
+  the one layer a bytecode weaver (Byte Buddy included) cannot reach.
+
+## Join-point events
+
+| Event | jvm-sandbox | weaver-girl | Where |
+|---|---|---|---|
+| BEFORE (method entry) | `BEFORE` | `MethodWeaver` `STANDARD` / `CARRY` | in-JVM |
+| RETURN (normal exit) | `RETURN` | same, exit hook on every RETURN | in-JVM |
+| THROWS (escaping exception) | `THROWS` | same, throwable hook on the method handler | in-JVM |
+| LINE (source line reached) | `LINE` | `LineWeaver` | in-JVM |
+| CALL_BEFORE / CALL_RETURN / CALL_THROWS | `CALL_*` | `CallWeaver` (`Style.FULL` adds callee name + elapsed ns) | in-JVM |
+| CALL-SITE ARGUMENTS | (no direct equivalent) | `CallArgsWeaver` — boxes the caller's stack operands and reports them before the invocation, so a JDK sink's arguments are visible without weaving the JDK | weaver-girl only |
+| THROW-SITE (each `athrow`, caught or not) | (no direct equivalent; Greys `throw`) | `ThrowWeaver` — fixes a real gap: a throw caught inside the same method was invisible to the entry/exit protocol | in-JVM |
+| CATCH (try-block handler / method exit) | `MODE: catch` (method exit; Byte Buddy cannot see a caught inside the method) | `MethodWeaver.Mode.CATCH` + `CatchAdvice` **and** `CatchWeaver` (true handler-entry instrumentation) | in-JVM |
+| FIELD read / write | (via `FIELD` watch modes) | `FieldAccessWeaver` (instruction level) + accessor mode | in-JVM |
+| ARRAY element read / write / length | (no direct event) | `ArrayAccessWeaver` | weaver-girl only |
+| CONSTANT (`ldc` String) | (no direct event) | `ConstantWeaver` | weaver-girl only |
+| MONITOR enter / exit | (no direct event) | `MonitorWeaver` (block form; `ACC_SYNCHRONIZED` unwrapping on the definition path) | weaver-girl only |
+| ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver` | weaver-girl only |
+| INVOKEDYNAMIC call site | (no direct event) | `IndifiedCallWeaver` — the only way to see a lambda body / `StringConcatFactory` / record method dispatch | weaver-girl only |
+| LOOP back-edge | (no direct event) | `LoopWeaver` — a backward jump is a loop re-entry; a method with no back-edge cannot loop | weaver-girl only |
+| NATIVE method entry/exit | renamed proxy + `setNativeMethodPrefix` | `NativeMethodWeaver` (library natives) **and** `NativeHookRegistry` + JVMTI bridge (any native bound after the bridge loads) | both |
+
+## Native-layer design difference (important)
+
+jvm-sandbox instruments a native method the way the JDK documents: it renames the declaration to
+`prefix + name`, adds a Java wrapper, and registers `setNativeMethodPrefix` so the VM retries a
+failed resolution with the prefix stripped. That binds **only** through `RegisterNatives` or a JNI
+symbol keyed on the original name, and the project itself gates the feature to JDK ≤ 12 (see
+`JvmSandbox.isNativeSupported`).
+
+That had a hard ceiling: **a JDK-internal native** (`System.currentTimeMillis`,
+`StackTraceElement.initStackTraceElements`, …) is bound by the VM, has no JNI symbol to rename to,
+and could never be observed this way.
+
+`weaver-girl-weave-native` does what a wrapping approach cannot: it takes the JVMTI
+`NativeMethodBind` event, receives the address the method will execute at, and replaces that
+address with a libffi closure. The closure dispatches into Java (`NativeHookRegistry`), runs the
+original implementation through the same JNI convention, then reports the result. Two conditions
+bound the reach, both JVM facts rather than policy:
+
+1. **Only bind events fire.** A native method bound before the bridge loaded — most of the JDK's
+   own, bound during VM startup — never produces another event, so only methods bound afterwards
+   are observed. A `-javaagent` start places the bridge before nearly everything; a dynamic attach
+   sees library natives loaded later.
+2. **Only registered methods are touched.** The C side replaces the entry of a method only when the
+   Java side has registered a rule for it. Wrapping an arbitrary JDK native is not safe in general:
+   some (`StackTraceElement.initStackTraceElements`) are invoked by the VM directly, on call paths
+   that do not tolerate JNI. That containment was found as a crash during development and is now
+   the design: `NativeBridge.register` is consulted at bind time, and unregistered natives are left
+   byte-for-byte as the VM bound them.
+
+The verify-proof for both is `NativeBridgeSmokeTest`: it compiles a small JNI fixture on the host,
+registers its native `add(int,int)` before loading it, and asserts the enter hook saw `(2,3)` and
+the call still returned `5` — i.e. the dispatcher is on a real native method's path.
+
+## Plane of the method-body rewriting
+
+| Concern | jvm-sandbox | weaver-girl | Status |
+|---|---|---|---|
+| Avoid weaving `main` | `UnsupportedMatcher.isJavaMainBehavior` | `SelfTransformer.isProtectedJoinPoint` — a wildcard plan never selects `static void main(String[])`; an explicit plan still may | done |
+| Skip CGLIB/Spring synthetic classes | `UnsupportedMatcher.isNotNecessaryClass` | `SelfTransformer.isGeneratedType` — a wildcard plan never selects a CGLIB proxy/enhancer; an explicit plan may | done |
+| Skip lambda classes (`$$Lambda$`) | `UnsupportedMatcher.isUnsupportedClass` | `SelfTransformer.isGeneratedType` covers `$$Lambda$`; a wildcard plan never selects one | done |
+| Self-protection | `isJvmSandboxClass` + classloader | `extraNeverRewrite` (`com/github/cc11001100/weavergirl/`) | parity |
+| Frame recovery without loading target classes | `getCommonSuperClass` → Object | `MethodWeaver.getCommonSuperClass` returns Object on the unresolvable path | parity |
+| Never throw out of a transformer | catches around the whole transform | `SelfTransformer.transform` catches Throwable, returns null | parity |
+| Definition-only shape changes | via Byte Buddy `define`/`redefine` | `IntroductionWeaver` / `MemberAddition` / `NativeMethodWeaver` on the definition path | parity |
+| `athrow`-site instrumentation | no separate event | `ThrowWeaver` | weaver-girl only |
+| A field/value "code lock" so a trace cannot see its own woven code | `AsmCodeLock` (signature byte-sequence lock) | runtime re-entrancy guard `InterceptorHolder.isInCallback` — a hook that calls an app method woven by the same agent is skipped because the callback window is open. This is the *runtime* equivalent of the bytecode lock (which exists because jvm-sandbox's Spy has no such guard). | equivalence (different mechanism) |
+| Immediate return / throw from a listener (`ProcessController`) | `ProcessControlException` thrown by the listener, caught around the call | `skipMethod`/`setReturnValue`/`suppressException` on the invocation; the CATCH protocol can swallow | parity for method hooks; no equivalent "abort mid-body at an arbitrary event" |
+| Class-isolation per `namespace` | one `SandboxClassLoader` per namespace | one `AgentClassLoader` + per-jar `PluginClassLoader` | parity (stronger: per plugin) |
+
+## What this means for the three goals
+
+1. **Byte Buddy ceiling** — gone. The engine (`weaver-girl-weave`) emits one `invokestatic` per
+   protocol step and no longer inherits Byte Buddy's inlining decisions (measured ~2.4× the Byte
+   Buddy path per call, ~0.5 ns scaffold overhead; `docs/jit-regression.md`). New events this
+   round: call-site (`CallWeaver` FULL style: callee identity + elapsed ns) and throw-site
+   (`ThrowWeaver`). A second round added the instruction-level primitives that no method/advice
+   API can express: `ConstantWeaver` (string `ldc`), `MonitorWeaver`, `AllocationWeaver`,
+   `IndifiedCallWeaver` (`invokedynamic` sites: lambdas, `StringConcatFactory`, records),
+   `CatchWeaver` (true handler-entry reporting — a caught-in-method exception, which Byte Buddy
+   explicitly cannot instrument), `ArrayAccessWeaver`, `LoopWeaver` (back-edges), and
+   `CallArgsWeaver` (a JDK call's arguments captured at the caller's stack). All run
+   through the generic `SelfTransformer.addExtraWeaver` extension point, so they apply on both the
+   definition and retransform paths without a bespoke planner per capability.
+2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C
+   source. The bridge is `weaver-girl-weave-native`; it is wired in by `WeaverTransformer`:
+   `installNativeHookLayer` registers hooks for already-loaded classes and installs a
+   `ClassLoadListener` that registers a native method's rule from the class bytes the JVM is
+   defining — before it can bind. A native method's rule must exist before its first call; that is
+   the only window `NativeMethodBind` offers. Verified end to end on the packed agent 2026-12-05:
+   a plugin definition on a JNI fixture's `sum(int,int)` reported `before args=[4,5]` and
+   `after -> 9`, and the call still returned 9.
+3. **jvm-sandbox borrowing** — the events (BEFORE/RETURN/THROWS/LINE/CALL/THROW/CATCH/FIELD/NATIVE),
+   the `getCommonSuperClass`-to-Object rule, the never-throw transformer, the definition-only shape
+   rewrites, per-loader isolation, the `main`/CGLIB/lambda selection guards, and a re-entrancy guard
+   equivalent to the code lock are all in place. The engine-level CALL (`CallWeaver`, FULL style:
+   callee identity + elapsed ns) and THROW (`ThrowWeaver`: every `athrow` with its source line) weavers
+   are tested and available as `SelfTransformer` embed points (`setCallSitePlanner` /
+   `setThrowSitePlanner`). Their own tests (`CallWeaverTest`, `ThrowWeaverTest`) cover them; the one
+   thing not wired is a plugin-facing pointcut — `callSiteTracking` on `AbstractPlugin` keeps its
+   existing meaning (capture the *caller* of an intercepted method), and a call/throw-event opt-in
+   would be a separate API addition. Verified end to end on JDK 8/11/17/21 with the packed agent:
+   both an ordinary method hook and a JNI-fixture native hook fire, and the call returns its real
+   result.

@@ -506,11 +506,42 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
    * the loaded object.
    *
    * <p>{@code candidate} matters only for INTERFACE / SUPER_CLASS / ANNOTATION matchers, which the
-   * registry decides at runtime. A caller inside the JVM's class-definition path (the transform
-   * listener) must pass it, because resolving the name there would define the class a second time.
-   * A caller with only a name passes {@code null} and the registry reflects the class up.
+   * registry decides at runtime. The {@link #getInterceptorsForClass(String)} entry passes
+   * {@code null} and is meant for a class that is already loaded: it reflects the class up. A caller
+   * inside the JVM's class-definition path (the transform listener) must use {@link
+   * #matchForClassBeingDefined} instead — resolving the name there would define the class a second
+   * time.
    */
   public List<InterceptorDefinition> matchForClass(String className, Class<?> candidate) {
+    return matchForClass(className, candidate, true);
+  }
+
+  /**
+   * The definitions matching a class the JVM is in the middle of defining.
+   *
+   * <p>Only name-decidable matchers contribute. An INTERFACE / SUPER_CLASS / ANNOTATION matcher is
+   * deliberately left out: answering it would mean {@code Class.forName} on the class being
+   * defined, which fails with "attempted duplicate class definition". Such a definition is selected
+   * when the class is retransformed after it loads (the engine does that in its install pass), so it
+   * fires on every later call, only not on the class's own first load.
+   *
+   * @param internalName the class's internal name
+   * @return the definitions whose matcher can be decided from the name alone
+   */
+  public List<InterceptorDefinition> matchForClassBeingDefined(String internalName) {
+    return matchForClass(internalName.replace('/', '.'), null, false);
+  }
+
+  /**
+   * The shared body of the two class lookups.
+   *
+   * @param className the class name
+   * @param candidate the loaded class, or null
+   * @param reflectWhenUnloaded whether a name-only lookup may reflect the class up (true for an
+   *     already-loaded class, false while the JVM is defining it)
+   */
+  private List<InterceptorDefinition> matchForClass(
+      String className, Class<?> candidate, boolean reflectWhenUnloaded) {
     ValidationUtils.requireNonEmpty(className, "className");
     if (indexDirty || precedenceDirty) {
       rebuildIndex();
@@ -522,25 +553,22 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
     // definition was already resolved through classIndex above and is absent from this list.
     for (InterceptorDefinition def : looseDefinitions) {
       ClassMatcher classMatcher = def.getPointcut().getClassMatcher();
-      {
-        if (classMatcher.matches(className)) {
-          if (!result.contains(def)) {
-            result.add(def);
-          }
-        } else if (candidate != null
-            ? matchesLoadedClass(classMatcher, candidate)
-            : matchesByReflection(classMatcher, className)) {
-          // INTERFACE/SUPER_CLASS/ANNOTATION matchers can't be decided by
-          // ClassMatcher.matches(String) (it returns false for those types).
-          // Fall back to a reflective runtime check so that dynamic-attach
-          // retransformation can select already-loaded implementors
-          // (e.g. ThreadPoolExecutor implementing ExecutorService). At
-          // premain time classes are matched by ByteBuddy's type matcher
-          // during load, so this path only matters for retransform.
-          if (!result.contains(def)) {
-            result.add(def);
-          }
+      if (classMatcher.matches(className)) {
+        if (!result.contains(def)) {
+          result.add(def);
         }
+        continue;
+      }
+      // INTERFACE/SUPER_CLASS/ANNOTATION matchers cannot be decided by
+      // ClassMatcher.matches(String). With the loaded Class in hand they are answered reflectively;
+      // with only a name, only a caller that knows the class is loaded (reflectWhenUnloaded) may
+      // reflect it up. While the JVM is defining the class it must not be resolved by name.
+      boolean matched =
+          candidate != null
+              ? matchesLoadedClass(classMatcher, candidate)
+              : (reflectWhenUnloaded && matchesByReflection(classMatcher, className));
+      if (matched && !result.contains(def)) {
+        result.add(def);
       }
     }
 

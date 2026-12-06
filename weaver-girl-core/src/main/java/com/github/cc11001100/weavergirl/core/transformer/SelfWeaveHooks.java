@@ -7,7 +7,6 @@ import com.github.cc11001100.weavergirl.core.FieldAdvice;
 import com.github.cc11001100.weavergirl.api.interceptor.FieldInvocation;
 import com.github.cc11001100.weavergirl.core.InterceptAdvice;
 import com.github.cc11001100.weavergirl.core.InterceptorHolder;
-import com.github.cc11001100.weavergirl.core.InterceptAdvice;
 import com.github.cc11001100.weavergirl.core.StaticInitAdvice;
 import java.lang.reflect.Field;
 

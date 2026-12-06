@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>weaver-girl-weave-native</artifactId>
+    <packaging>jar</packaging>
+
+    <name>Weaver Girl - Native Hook Layer</name>
+    <description>The JNI/JVMTI half of the hook base: it replaces a bound native method's entry
+        with a libffi dispatcher, so a native method (a JDK-internal one included) can be observed
+        with the same interceptor protocol as a woven Java method. Byte Buddy and the bytecode
+        engine cannot do this at all; this is the layer jvm-sandbox reaches only for its own
+        renamed proxies.</description>
+
+    <properties>
+        <moduleinfo.skip>true</moduleinfo.skip>
+        <!-- The bridge is native code: the Java shims are natively-implemented and have no
+             in-JVM branch to cover. The C side is exercised by NativeBridgeSmokeTest, which builds
+             and loads the library for the host and drives a real native method through it. -->
+        <jacoco.skip>true</jacoco.skip>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-weave</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- The smoke test loads the bridge in a child JVM it starts itself, so it can prove the
+             native dispatcher is on a real native method's path from a clean VM. -->
+        <dependency>
+            <groupId>net.bytebuddy</groupId>
+            <artifactId>byte-buddy-agent</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Build the platform shared library and stage it as a resource, so it is on the
+                 classpath NativeBridge loads from. A host without a compiler (or without libffi)
+                 skips the build; the Java layer reports itself unsupported and every test that
+                 needs the native side is skipped. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>build-native</id>
+                        <phase>process-classes</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>bash</executable>
+                            <arguments>
+                                <argument>${project.basedir}/src/main/c/build.sh</argument>
+                                <argument>${project.build.directory}/classes</argument>
+                            </arguments>
+                            <workingDirectory>${project.basedir}</workingDirectory>
+                            <successCodes>
+                                <successCode>0</successCode>
+                                <!-- build.sh exits 3 when the host cannot build the library; the
+                                     tests then skip instead of failing the module. -->
+                                <successCode>3</successCode>
+                            </successCodes>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

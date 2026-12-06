@@ -1,0 +1,181 @@
+package com.github.cc11001100.weavergirl.weave;
+
+import java.util.List;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+
+/**
+ * Observes {@code invokedynamic} call sites — the invisible method calls of modern Java.
+ *
+ * <p>Since Java 7 the JVM dispatches a lambda body, a string concatenation (Java 9's {@code
+ * StringConcatFactory}), a record's {@code hashCode}/{@code equals}/{@code toString}, and a
+ * pattern-matching switch through an {@code invokedynamic} instruction. There is no {@code
+ * invokevirtual}/{@code invokestatic} to hook: the call is a bootstrap-method lookup plus a
+ * call-site. A bytecode-level {@code invokedynamic} hook is the only way to see it.
+ *
+ * <p>The hook fires <em>after</em> the call site linked and the result is on the stack. It reports
+ * the call site's identity: the bootstrap owner and name (a lambda's {@code LambdaMetafactory}, a
+ * string concat's {@code StringConcatFactory}…), and the site's own name and descriptor.
+ *
+ * <p>The result of a value-returning site is parked past the method's parameters while the report
+ * runs, then restored, so the site's result reaches the caller unchanged.
+ *
+ * @since 1.0.0
+ */
+public final class IndifiedCallWeaver {
+
+  /**
+   * One method whose {@code invokedynamic} sites are reported.
+   *
+   * @param methodName the method name, or null for every method
+   * @param methodDescriptor the descriptor, or null for any
+   * @param hookOwner the internal name of the hook holder
+   * @param bootstrapHook the hook called after the call site linked, descriptor {@code
+   *     (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V}: bootstrap
+   *     owner, bootstrap name, call-site name, call-site descriptor
+   */
+  public static final class Plan {
+    private final String methodName;
+    private final String methodDescriptor;
+    private final String hookOwner;
+    private final String bootstrapHook;
+
+    /**
+     * Creates a plan.
+     *
+     * @param methodName the method name, or null for any
+     * @param methodDescriptor the descriptor, or null for any
+     * @param hookOwner the hook holder's internal name
+     * @param bootstrapHook the hook name
+     */
+    public Plan(
+        String methodName, String methodDescriptor, String hookOwner, String bootstrapHook) {
+      this.methodName = methodName;
+      this.methodDescriptor = methodDescriptor;
+      this.hookOwner = hookOwner;
+      this.bootstrapHook = bootstrapHook;
+    }
+
+    boolean selects(String name, String descriptor) {
+      if (methodName != null && !methodName.equals(name)) {
+        return false;
+      }
+      return methodDescriptor == null || methodDescriptor.equals(descriptor);
+    }
+  }
+
+  private IndifiedCallWeaver() {}
+
+  /**
+   * Instruments the planned methods.
+   *
+   * @param classFile the original bytes
+   * @param plans the methods whose {@code invokedynamic} sites are reported
+   * @return the rewritten bytes; unchanged when nothing matched
+   */
+  public static byte[] weave(byte[] classFile, List<Plan> plans) {
+    if (plans == null || plans.isEmpty()) {
+      return classFile;
+    }
+    ClassReader reader = new ClassReader(classFile);
+    ClassWriter writer =
+        new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
+          @Override
+          protected String getCommonSuperClass(String typeA, String typeB) {
+            if (typeA.equals(typeB)) {
+              return typeA;
+            }
+            return "java/lang/Object";
+          }
+        };
+    // Pre-read each method's local count, so parked values start past every body local.
+    final java.util.Map<String, Integer> maxLocals = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int a, String n, String d, String s2, String[] e) {
+            final String key = n + d;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocalsCount) {
+                maxLocals.put(key, maxLocalsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, plans, maxLocals);
+    reader.accept(adapter, ClassReader.EXPAND_FRAMES);
+    return adapter.wovenAnything ? writer.toByteArray() : classFile;
+  }
+
+  /** Reports each {@code invokedynamic} site of a selected method. */
+  private static final class Adapter extends ClassVisitor {
+    private final List<Plan> plans;
+    private final java.util.Map<String, Integer> maxLocals;
+    boolean wovenAnything;
+
+    Adapter(ClassVisitor next, List<Plan> plans, java.util.Map<String, Integer> maxLocals) {
+      super(Opcodes.ASM9, next);
+      this.plans = plans;
+      this.maxLocals = maxLocals;
+    }
+
+    @Override
+    public MethodVisitor visitMethod(
+        int access, String name, String descriptor, String signature, String[] exceptions) {
+      MethodVisitor next = super.visitMethod(access, name, descriptor, signature, exceptions);
+      if ((access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+        return next;
+      }
+      Plan selected = null;
+      for (int i = 0; i < plans.size(); i++) {
+        if (plans.get(i).selects(name, descriptor)) {
+          selected = plans.get(i);
+          break;
+        }
+      }
+      if (selected == null) {
+        return next;
+      }
+      final Plan plan = selected;
+      final int base = maxLocals.containsKey(name + descriptor) ? maxLocals.get(name + descriptor) : -1;
+      return new MethodVisitor(Opcodes.ASM9, next) {
+        /** First free slot past every body local; each site reuses it (reports do not nest). */
+        private final int slot = base;
+
+        @Override
+        public void visitInvokeDynamicInsn(
+            String name, String descriptor, Handle bootstrap, Object... arguments) {
+          super.visitInvokeDynamicInsn(name, descriptor, bootstrap, arguments);
+          wovenAnything = true;
+          Type returnType = Type.getReturnType(descriptor);
+          int parked = -1;
+          if (returnType.getSort() != Type.VOID && slot >= 0) {
+            parked = slot;
+            super.visitVarInsn(returnType.getOpcode(Opcodes.ISTORE), parked);
+          }
+          super.visitLdcInsn(bootstrap.getOwner());
+          super.visitLdcInsn(bootstrap.getName());
+          super.visitLdcInsn(name);
+          super.visitLdcInsn(descriptor);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC,
+              plan.hookOwner,
+              plan.bootstrapHook,
+              "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+              false);
+          if (parked >= 0) {
+            super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), parked);
+          }
+        }
+      };
+    }
+  }
+}

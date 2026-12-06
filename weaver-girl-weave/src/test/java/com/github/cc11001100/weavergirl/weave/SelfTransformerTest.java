@@ -177,6 +177,45 @@ class SelfTransformerTest {
   }
 
   @Test
+  void anExtraWeaverRunsAfterTheMethodWeaveAndItsChangeIsReported() throws Exception {
+    // The generic instruction-level extension point: a weaver that matched no method plan still
+    // rewrites the class, and the transform reports the new bytes (not null) so a retransform would
+    // take effect.
+    Instrumentation instrumentation = ByteBuddyAgent.install();
+    java.util.concurrent.atomic.AtomicInteger applications = new java.util.concurrent.atomic.AtomicInteger();
+    SelfTransformer transformer = new SelfTransformer((n, l) -> null, instrumentation);
+    transformer.addExtraWeaver(
+        (internalName, loader, loaded, classFile) -> {
+          if (!"appfixture/ArrayHost".equals(internalName)) {
+            return classFile;
+          }
+          applications.incrementAndGet();
+          return ArrayAccessWeaver.weave(
+              classFile,
+              Collections.singletonList(
+                  new ArrayAccessWeaver.Plan(
+                      "read",
+                      null,
+                      appfixture.ArrayHooks.class.getName().replace('.', '/'),
+                      "load",
+                      "store",
+                      "length")));
+        });
+    transformer.install();
+    try {
+      byte[] original = classBytes(appfixture.ArrayHost.class);
+      byte[] result =
+          transformer.transform(
+              null, "appfixture/ArrayHost", null, null, original);
+      assertEquals(1, applications.get(), "the extra weaver must run on the transform path");
+      assertNotNull(result, "a rewrite by an extra weaver must be reported as a change");
+      assertNotSame(original, result);
+    } finally {
+      transformer.uninstall();
+    }
+  }
+
+  @Test
   void filterModifiableKeepsOnlyClassesTheJvmCanRewriye() throws Exception {
     Instrumentation instrumentation = ByteBuddyAgent.install();
     SelfTransformer transformer = new SelfTransformer((n, l) -> null, instrumentation);

@@ -662,4 +662,59 @@ class MethodWeaverTest {
     Object instance = wovenType.getDeclaredConstructor().newInstance();
     assertEquals("real:x", wovenType.getMethod("work", String.class).invoke(instance, "x"));
   }
+
+  @Test
+  void aWildcardPlanDoesNotWeaveTheProcessEntryPoint() throws Exception {
+    byte[] bytes = classBytes(appfixture.MainHost.class);
+    String hookOwner = Hooks.class.getName().replace('.', '/');
+    // A wildcard plan (no method name) would otherwise select main(String[]). The constructor is
+    // still woven by it (a constructor hook is legitimate), so the assertion is on main's code,
+    // not on the whole file.
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            java.util.Collections.singletonList(MethodWeaver.Plan.forMethod(null, hookOwner)));
+    java.util.List<String> callsInMain = new java.util.ArrayList<>();
+    new org.objectweb.asm.ClassReader(woven)
+        .accept(
+            new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+              @Override
+              public org.objectweb.asm.MethodVisitor visitMethod(
+                  int access, String name, String descriptor, String sig, String[] ex) {
+                if (!"main".equals(name)) {
+                  return null;
+                }
+                return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                  @Override
+                  public void visitMethodInsn(
+                      int op, String owner, String n, String d, boolean itf) {
+                    callsInMain.add(owner + "#" + n);
+                  }
+                };
+              }
+            },
+            0);
+    assertFalse(
+        callsInMain.contains(hookOwner + "#hookEnter"),
+        "a wildcard plan must not weave static void main(String[]): " + callsInMain);
+  }
+
+  @Test
+  void anExplicitPlanStillWeavesTheProcessEntryPoint() throws Exception {
+    byte[] bytes = classBytes(appfixture.MainHost.class);
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            java.util.Collections.singletonList(
+                MethodWeaver.Plan.forMethod("main", Hooks.class.getName().replace('.', '/'))));
+    assertNotEquals(
+        bytes.length, woven.length, "a plan naming main explicitly is honoured");
+  }
+
+  @Test
+  void aWildcardPlanDoesNotSelectAGeneratedType() throws Exception {
+    assertTrue(SelfTransformer.isGeneratedType("com/example/Foo$$Lambda$1"));
+    assertTrue(SelfTransformer.isGeneratedType("com/example/Foo$$EnhancerByCGLIB$$1"));
+    assertFalse(SelfTransformer.isGeneratedType("com/example/OrderService"));
+  }
 }

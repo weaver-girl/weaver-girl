@@ -1,0 +1,20 @@
+package appfixture;
+
+/** A target that calls JDK methods which can never be woven, so call-site capture is the only way. */
+public class CallArgsHost {
+  public int parse(String value) {
+    return Integer.parseInt(value);
+  }
+
+  public int length(String value) {
+    return value.length();
+  }
+
+  public long max(long a, long b) {
+    return Math.max(a, b);
+  }
+
+  public long untouched(String value) {
+    return value.length();
+  }
+}
