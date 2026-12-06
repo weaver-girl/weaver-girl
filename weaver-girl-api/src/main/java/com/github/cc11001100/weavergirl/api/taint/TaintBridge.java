@@ -7,6 +7,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -66,21 +67,53 @@ public final class TaintBridge {
    * One tainted slice. Public because the bridge is appended to the bootstrap loader while {@link
    * Taint} stays with the application: a package-private type would make {@link
    * Taint#ranges(Object)} fail with {@code IllegalAccessError} across those two loaders.
+   *
+   * <p>{@code via} names an intermediary that owns the slice when it is not the recorded value
+   * itself — the block of a gzip stream whose bytes were later written to an output buffer. A
+   * consumer resolving {@code via} reads the intermediary's marks; when the intermediary is gone,
+   * the slice falls back to the recorded value, so a stale reference can never lose the flow.
    */
   public static final class Range {
     public final int start;
     public final int end;
     public final String source;
+    /** An object whose marks this slice re-exports, or null for a slice of the value itself. */
+    public final Object via;
 
     Range(int start, int end, String source) {
+      this(start, end, source, null);
+    }
+
+    Range(int start, int end, String source, Object via) {
       this.start = start;
       this.end = end;
       this.source = source;
+      this.via = via;
     }
   }
 
   static final class Scope {
     final IdentityHashMap<Object, ArrayList<Range>> marks =
+        new IdentityHashMap<Object, ArrayList<Range>>();
+    /**
+     * Interned strings read in this scope: the canonical instance is shared process-wide and must
+     * never be marked (a mark there would leak into every later request), so the origin is kept
+     * beside the identity instead of on it. See {@link #propagateIntern}.
+     */
+    final IdentityHashMap<Object, ArrayList<Range>> interned =
+        new IdentityHashMap<Object, ArrayList<Range>>();
+    /**
+     * Integral and character primitives seen in this scope, keyed by their value. A primitive is a
+     * value, not an identity, so a parsed {@code int} or a {@code char} read out of an array cannot
+     * carry a mark itself; the registry says "in this request, the number 10086 came from
+     * {@code http.parameter:q}". Two equal numbers in one request are conflated — the documented
+     * price of following a primitive at all.
+     */
+    final HashMap<Long, ArrayList<Range>> numbers = new HashMap<Long, ArrayList<Range>>();
+    /** Floating point primitives: their bit patterns share a space of their own. */
+    final HashMap<Long, ArrayList<Range>> decimals = new HashMap<Long, ArrayList<Range>>();
+    /** Derived objects that re-export an intermediary's marks (a buffer's bytes, a filter stream). */
+    final IdentityHashMap<Object, ArrayList<Range>> vias =
         new IdentityHashMap<Object, ArrayList<Range>>();
     /**
      * Process-unique id, assigned when the scope opens. An exporter de-duplicating per request
@@ -215,6 +248,16 @@ public final class TaintBridge {
     }
   }
 
+  /**
+   * Mark {@code value} with the source {@code source}. The value itself is marked with
+   * {@code [0, length)}; a non-empty boxed number additionally registers its value in the number
+   * registry so a later {@code parseInt} of equal text still sees the origin after the box has been
+   * re-rendered (a {@code String[]} of digits handed to a parser loses the string identity).
+   *
+   * @param value the value to mark
+   * @param source the origin label
+   * @since 1.0.0
+   */
   public static void tag(Object value, String source) {
     if (value == null || source == null) {
       return;
@@ -230,6 +273,150 @@ public final class TaintBridge {
       top.marks.put(value, ranges);
     }
     ranges.add(new Range(0, len, source));
+    registerBoxedNumber(value, source);
+    if (value instanceof CharSequence) {
+      registerParsedValues((CharSequence) value, source);
+    }
+  }
+
+  /**
+   * A tainted string is very often read as a primitive: {@code Integer.parseInt(s)},
+   * {@code s.charAt(0)}. Those results are primitives with no
+   * identity, so the value's possible readings are registered now, keyed by value. Registering on
+   * tag (rather than only when a parser advice sees the text) means a value read through a helper
+   * the parser advice cannot attribute still finds its origin.
+   */
+  private static void registerParsedValues(CharSequence text, String source) {
+    Scope top = top();
+    if (top == null) {
+      return;
+    }
+    String value = text.toString().trim();
+    if (value.isEmpty() || value.length() > 19) {
+      return;
+    }
+    try {
+      Long integral = Long.valueOf(Long.parseLong(value));
+      registerNumberValue(top, integral.longValue(), source);
+    } catch (NumberFormatException notAnInteger) {
+      // Not an integer: the character reading below still applies to single characters.
+    }
+    if ("true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)) {
+      registerNumberValue(top, "true".equalsIgnoreCase(value) ? 1L : 0L, source);
+    }
+    if (value.length() == 1) {
+      registerNumberValue(top, value.charAt(0), source);
+    } else if (value.length() <= 2) {
+      // A code point beyond the BMP fits in two chars; register it when it decodes to one point.
+      int codePoint = Character.codePointAt(value, 0);
+      if (Character.charCount(codePoint) == value.length()) {
+        registerNumberValue(top, codePoint, source);
+      }
+    }
+  }
+
+  private static void registerNumberValue(Scope scope, long value, String source) {
+    Long key = Long.valueOf(value);
+    ArrayList<Range> ranges = scope.numbers.get(key);
+    if (ranges == null) {
+      ranges = new ArrayList<Range>();
+      scope.numbers.put(key, ranges);
+    }
+    if (!hasLabel(ranges, source)) {
+      ranges.add(new Range(0, 0, source));
+    }
+  }
+
+  /**
+   * A tainted <em>string</em> that parses to a number puts the number's value into the registry:
+   * application code routinely takes a parameter, parses it to {@code int}/{@code long}, and then
+   * re-renders the number, at which point the string identity is gone. Registering the parsed value
+   * is what lets the type-completeness flow survive.
+   *
+   * @param text the tainted text
+   * @param source the origin label
+   * @since 1.0.0
+   */
+  public static void tagNumberText(CharSequence text, String source) {
+    if (text == null || source == null) {
+      return;
+    }
+    Long integral = parseIntegral(text);
+    if (integral != null) {
+      Scope top = top();
+      if (top != null) {
+        ArrayList<Range> ranges = top.numbers.get(integral);
+        if (ranges == null) {
+          ranges = new ArrayList<Range>();
+          top.numbers.put(integral, ranges);
+        }
+        if (!hasLabel(ranges, source)) {
+          ranges.add(new Range(0, 0, source));
+        }
+      }
+    }
+  }
+
+  /**
+   * If {@code value} is an integral wrapper ({@link Integer}/{@link Long}/{@link Short}/
+   * {@link Byte}/{@link Character}), record its value in the number registry so a later
+   * {@code String.valueOf} or comparison still finds the origin. Kept private: callers use
+   * {@link #tag} or {@link #tagNumberText}.
+   */
+  private static void registerBoxedNumber(Object value, String source) {
+    Scope top = top();
+    if (top == null) {
+      return;
+    }
+    Long key = null;
+    HashMap<Long, ArrayList<Range>> table = null;
+    if (value instanceof Integer || value instanceof Long || value instanceof Short
+        || value instanceof Byte) {
+      key = Long.valueOf(((Number) value).longValue());
+      table = top.numbers;
+    } else if (value instanceof Character) {
+      key = Long.valueOf(((Character) value).charValue());
+      table = top.numbers;
+    } else if (value instanceof Boolean) {
+      key = Long.valueOf(((Boolean) value).booleanValue() ? 1L : 0L);
+      table = top.numbers;
+    }
+    if (key == null || table == null) {
+      return;
+    }
+    ArrayList<Range> ranges = table.get(key);
+    if (ranges == null) {
+      ranges = new ArrayList<Range>();
+      table.put(key, ranges);
+    }
+    if (!hasLabel(ranges, source)) {
+      ranges.add(new Range(0, 0, source));
+    }
+  }
+
+  private static Long parseIntegral(CharSequence text) {
+    int n = text.length();
+    if (n == 0 || n > 20) {
+      return null;
+    }
+    int i = 0;
+    boolean negative = false;
+    if (text.charAt(0) == '-' || text.charAt(0) == '+') {
+      negative = text.charAt(0) == '-';
+      i = 1;
+      if (n == 1) {
+        return null;
+      }
+    }
+    long value = 0;
+    for (; i < n; i++) {
+      char c = text.charAt(i);
+      if (c < '0' || c > '9') {
+        return null;
+      }
+      value = value * 10 + (c - '0');
+    }
+    return Long.valueOf(negative ? -value : value);
   }
 
   /** Whether this thread currently has a request scope. A cheap gate before doing any work. */
@@ -283,6 +470,44 @@ public final class TaintBridge {
       }
     }
     return new ArrayList<String>(labels);
+  }
+
+  /**
+   * Adds every source label marked on this thread's open scopes to {@code into}.
+   *
+   * <p>Lives on the bridge because the scope table does: the labels describe what this thread's
+   * request carried, regardless of which value first recorded them. The input is a
+   * {@code LinkedHashSet}, so the caller gets first-seen order for a stable digest.
+   *
+   * @param into the set to fill
+   */
+  public static void collectCurrentScopeLabels(Set<String> into) {
+    if (into == null) {
+      return;
+    }
+    ArrayDeque<Scope> scopes = STACK.get();
+    if (scopes == null || scopes.isEmpty()) {
+      return;
+    }
+    for (Scope scope : scopes) {
+      collectScopeLabels(scope.marks, into);
+      collectScopeLabels(scope.interned, into);
+    }
+  }
+
+  private static void collectScopeLabels(
+      IdentityHashMap<Object, ArrayList<Range>> table, Set<String> into) {
+    for (ArrayList<Range> ranges : table.values()) {
+      if (ranges == null) {
+        continue;
+      }
+      for (int i = 0; i < ranges.size(); i++) {
+        Range range = ranges.get(i);
+        if (range != null && range.source != null) {
+          into.add(range.source);
+        }
+      }
+    }
   }
 
   /**
@@ -361,8 +586,80 @@ public final class TaintBridge {
         }
         merged.addAll(found);
       }
+      // An interned string carries its origin beside its identity, not on it; read it here so a
+      // sink sees the pool entry as tainted for the request that interned it.
+      ArrayList<Range> inherited = scope.interned.get(value);
+      if (inherited != null && !inherited.isEmpty()) {
+        if (merged == null) {
+          merged = new ArrayList<Range>();
+        }
+        merged.addAll(inherited);
+      }
+      ArrayList<Range> linked = scope.vias.get(value);
+      if (linked != null && !linked.isEmpty()) {
+        if (merged == null) {
+          merged = new ArrayList<Range>();
+        }
+        merged.addAll(linked);
+      }
     }
-    return merged;
+    return resolveVia(merged);
+  }
+
+  /**
+   * A slice recorded {@code via} an intermediary is answered from the intermediary's current
+   * marks, projected onto the slice's own interval. When the intermediary can no longer be read
+   * (the stream block was discarded), the original slice is kept rather than dropped: the flow
+   * outlives the carrier, which is what a stored/streamed value needs.
+   */
+  private static ArrayList<Range> resolveVia(ArrayList<Range> merged) {
+    if (merged == null) {
+      return null;
+    }
+    boolean any = false;
+    for (int i = 0; i < merged.size(); i++) {
+      if (merged.get(i).via != null) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) {
+      return merged;
+    }
+    ArrayList<Range> out = new ArrayList<Range>(merged.size());
+    for (int i = 0; i < merged.size(); i++) {
+      Range range = merged.get(i);
+      if (range.via == null) {
+        out.add(range);
+        continue;
+      }
+      ArrayList<Range> inner = lookup(range.via);
+      if (inner == null || inner.isEmpty()) {
+        out.add(new Range(range.start, range.end, range.source));
+        continue;
+      }
+      int offset = range.start;
+      int span = range.end - range.start;
+      for (int j = 0; j < inner.size(); j++) {
+        Range child = inner.get(j);
+        if (child.end > child.start) {
+          // A sliced intermediary: project its window onto the link's own interval.
+          int start = offset + Math.max(0, child.start);
+          int end = offset + Math.max(child.start, Math.min(child.end, span));
+          if (start < end) {
+            out.add(new Range(start, end, child.source));
+          }
+        } else if (span > 0) {
+          // A whole-object mark on the intermediary covers the whole linked window.
+          out.add(new Range(offset, offset + span, child.source));
+        } else {
+          // Both sides are whole-object (a byte[] buffer linked to a byte[] result): the derived
+          // value is tainted as a whole object, which is what a zero-length range means.
+          out.add(new Range(offset, offset, child.source));
+        }
+      }
+    }
+    return out;
   }
 
   static void setRanges(Object value, ArrayList<Range> ranges) {
@@ -607,6 +904,210 @@ public final class TaintBridge {
 
   public static Object emptySnapshot() {
     return EMPTY_SNAPSHOT;
+  }
+
+  /**
+   * {@code String.intern()} holds the original string's sources.
+   *
+   * <p>The JVM interns the pool entry, not the new string: {@code new String(raw).intern()}
+   * returns the canonical instance, which was created (and possibly stored in the pool) before the
+   * request. Writing slices onto that instance would leak one request's taint into every other
+   * request that touches the same literal, so the canonical instance is never marked. Instead a
+   * derived object-level mark says "whoever received this text through {@code intern} inherits the
+   * argument's origin", and the string constant pool resolves the identity of the canonical
+   * instance. The mark is looked up by the result's text, so a pool entry interned once grows a
+   * second reader correctly without being mutated itself.
+   *
+   * @param result the value {@code intern} returned (the canonical instance)
+   * @param source the string whose sources it carries
+   * @since 1.0.0
+   */
+  public static void propagateIntern(String result, String source) {
+    if (result == null || source == null) {
+      return;
+    }
+    List<String> labels = sources(source);
+    if (labels.isEmpty()) {
+      return;
+    }
+    Scope top = top();
+    if (top == null) {
+      return;
+    }
+    ArrayList<Range> inherited = top.interned.get(result);
+    if (inherited == null) {
+      inherited = new ArrayList<Range>();
+      top.interned.put(result, inherited);
+    }
+    int length = result.length();
+    for (int i = 0; i < labels.size(); i++) {
+      String label = labels.get(i);
+      boolean seen = false;
+      for (int j = 0; j < inherited.size(); j++) {
+        if (label.equals(inherited.get(j).source)) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) {
+        inherited.add(new Range(0, length, label));
+      }
+    }
+  }
+
+  /**
+   * Register that a primitive {@code value} is request data, for the rest of this request.
+   *
+   * <p>A primitive is a value and the JVM copies it on every assignment, so it has no identity to
+   * carry a mark. The registry keys on the value itself: after a parser turns a tainted string into
+   * an {@code int}, re-rendering that same number or comparing it back to a Text node keeps the
+   * origin. Equal numbers from two parameters share one bucket within a request (see {@link
+   * #tagNumber}); the registry is per-scope, so nothing leaks across requests.
+   *
+   * @param value the primitive's numeric value
+   * @param source the origin labels it carries
+   * @since 1.0.0
+   */
+  public static void tagNumber(long value, List<String> source) {
+    if (source == null || source.isEmpty()) {
+      return;
+    }
+    Scope top = top();
+    if (top == null) {
+      return;
+    }
+    ArrayList<Range> existing = top.numbers.get(Long.valueOf(value));
+    if (existing == null) {
+      existing = new ArrayList<Range>();
+      top.numbers.put(Long.valueOf(value), existing);
+    }
+    for (int i = 0; i < source.size(); i++) {
+      String label = source.get(i);
+      if (label != null && !hasLabel(existing, label)) {
+        existing.add(new Range(0, 0, label));
+      }
+    }
+  }
+
+  /**
+   * {@link #tagNumber} for floating point values; {@code doubleToLongBits} separates the value's
+   * bit pattern from the integral registry's key space.
+   *
+   * @param bits {@code Double.doubleToLongBits(value)} or {@code Float.floatToIntBits(value)}
+   * @param source the origin labels it carries
+   * @since 1.0.0
+   */
+  public static void tagDecimal(long bits, List<String> source) {
+    if (source == null || source.isEmpty()) {
+      return;
+    }
+    Scope top = top();
+    if (top == null) {
+      return;
+    }
+    ArrayList<Range> existing = top.decimals.get(Long.valueOf(bits));
+    if (existing == null) {
+      existing = new ArrayList<Range>();
+      top.decimals.put(Long.valueOf(bits), existing);
+    }
+    for (int i = 0; i < source.size(); i++) {
+      String label = source.get(i);
+      if (label != null && !hasLabel(existing, label)) {
+        existing.add(new Range(0, 0, label));
+      }
+    }
+  }
+
+  /**
+   * The sources registered for an integral value on this thread, or null.
+   *
+   * @param value the primitive's value
+   * @return the labels as ranges ({@code [0,0)}), or null when the value was never tainted
+   * @since 1.0.0
+   */
+  public static ArrayList<Range> lookupNumber(long value) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack == null || stack.isEmpty()) {
+      return null;
+    }
+    ArrayList<Range> merged = null;
+    Long key = Long.valueOf(value);
+    for (Scope scope : stack) {
+      ArrayList<Range> found = scope.numbers.get(key);
+      if (found != null && !found.isEmpty()) {
+        if (merged == null) {
+          merged = new ArrayList<Range>();
+        }
+        merged.addAll(found);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * The sources registered for a floating point bit pattern on this thread, or null.
+   *
+   * @param bits the value's bit pattern
+   * @return the labels as ranges ({@code [0,0)}), or null
+   * @since 1.0.0
+   */
+  public static ArrayList<Range> lookupDecimal(long bits) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack == null || stack.isEmpty()) {
+      return null;
+    }
+    ArrayList<Range> merged = null;
+    Long key = Long.valueOf(bits);
+    for (Scope scope : stack) {
+      ArrayList<Range> found = scope.decimals.get(key);
+      if (found != null && !found.isEmpty()) {
+        if (merged == null) {
+          merged = new ArrayList<Range>();
+        }
+        merged.addAll(found);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Make {@code value} re-export the marks {@code carrier} holds <em>now</em>: an object-level
+   * slice recording the carrier as its intermediary. Used where copying intervals would need a
+   * length the hook cannot know (a buffer's byte array) or a read the hook cannot see (a filter
+   * stream's next read). The caller decides whether the carrier had marks when the link was made;
+   * the link is resolved by {@link #lookup} whenever the value is asked about taint, so data that
+   * arrives later is still followed.
+   *
+   * @param value the derived object
+   * @param carrier the object whose marks it re-exports
+   * @since 1.0.0
+   */
+  public static void setVia(Object value, Object carrier) {
+    Scope top = top();
+    if (top == null || value == null || carrier == null || value == carrier) {
+      return;
+    }
+    ArrayList<Range> existing = top.vias.get(value);
+    if (existing == null) {
+      existing = new ArrayList<Range>(1);
+      top.vias.put(value, existing);
+    }
+    existing.add(new Range(0, 0, "", carrier));
+    // Drop an earlier link to a different carrier: the last writer owns the value.
+    for (int i = existing.size() - 2; i >= 0; i--) {
+      if (existing.get(i).via != carrier) {
+        existing.remove(i);
+      }
+    }
+  }
+
+  private static boolean hasLabel(ArrayList<Range> ranges, String label) {
+    for (int i = 0; i < ranges.size(); i++) {
+      if (label.equals(ranges.get(i).source)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

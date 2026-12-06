@@ -112,6 +112,16 @@ idempotency and skip rules).
 10. **JDK-version assumptions.** The concat rewrite targets `StringConcatFactory` (Java 9+); older
     runtimes fall back to the `StringBuilder` advice, which already covered `+`. `strip`,
     `stripLeading` and `stripTrailing` simply match nothing on Java 8.
+11. **No cross-process taint carrier.** A taint scope is per process. A value forwarded over HTTP or
+    a message queue arrives clean, and no base API turned "the sources this request carried" into
+    something a producer could put on the wire. Every product that needed it wrote its own summary
+    header (open-iast's `x-open-iast-taint`).
+
+    Closed 2026-12-07: `TaintSummaries` compiles a request scope's labels into a `;`-separated,
+    percent-encoded digest and restores it onto an inbound value (`captureCurrentScope` /
+    `captureOf` / `restore` / `decode`). It is a summary, not a value map: the receiver applies
+    every label to the values it marks, which is the deliberate over-approximation a cross-process
+    flow needs (over-report, never lose). A malformed digest marks nothing.
 
 ## Fixed in this pass
 
