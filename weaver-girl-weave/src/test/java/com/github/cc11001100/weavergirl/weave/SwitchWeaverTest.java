@@ -103,6 +103,50 @@ class SwitchWeaverTest {
   }
 
   @Test
+  void theArmThatRanIsReportedAfterTheDispatch() throws Exception {
+    appfixture.SwitchHooks.events.setLength(0);
+    Class<?> hostType = weaveWithArms("table");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    assertEquals(20, (int) hostType.getMethod("table", int.class).invoke(instance, 2));
+    assertTrue(
+        appfixture.SwitchHooks.events.toString().contains("table#0->1,"),
+        "the second case's arm index must be reported: " + appfixture.SwitchHooks.events);
+
+    appfixture.SwitchHooks.events.setLength(0);
+    assertEquals(0, (int) hostType.getMethod("table", int.class).invoke(instance, 9));
+    assertTrue(
+        appfixture.SwitchHooks.events.toString().contains("table#0->-1,"),
+        "the default arm is -1: " + appfixture.SwitchHooks.events);
+  }
+
+  @Test
+  void aLookupSwitchReportsTheArmPosition() throws Exception {
+    appfixture.SwitchHooks.events.setLength(0);
+    Class<?> hostType = weaveWithArms("lookup");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    assertEquals(2, (int) hostType.getMethod("lookup", int.class).invoke(instance, 200));
+    assertTrue(
+        appfixture.SwitchHooks.events.toString().contains("lookup#0->1,"),
+        "the matched arm's table position must be reported: " + appfixture.SwitchHooks.events);
+  }
+
+  private static Class<?> weaveWithArms(String method) throws Exception {
+    return load(
+        "appfixture.SwitchHost",
+        SwitchWeaver.weave(
+            classBytes(appfixture.SwitchHost.class),
+            Collections.singletonList(
+                new SwitchWeaver.Plan(
+                    method,
+                    null,
+                    appfixture.SwitchHooks.class.getName().replace('.', '/'),
+                    "chosen",
+                    "arm"))));
+  }
+
+  @Test
   void aMethodWithNoSwitchReportsNothing() throws Exception {
     appfixture.SwitchHooks.events.setLength(0);
     Class<?> hostType = weave("noSwitch");

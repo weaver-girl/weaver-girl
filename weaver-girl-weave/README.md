@@ -590,6 +590,11 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 做决定，方法钩子和调用点钩子都看不见。该 weaver 在指令前存下 key、上报（方法名、站点序号、key）、
 再装回 key 让原 switch 照常执行。一个方法里多个 switch 用站点序号区分。
 
+可选的第二个 hook 上报**实际命中的分支**：把每个 case 和 default 改写成跳到本地 trampoline，
+trampoline 上报分支在跳转表中的下标（default 为 -1）后再 `GOTO` 回原目标。trampoline 栈中性、
+switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两路结果的 n 路版本——
+分支覆盖、状态机迁移、字符串 switch 到底命中了哪个哈希桶，都从这里看。
+
 ### 条件分支结果（`BranchWeaver`）
 
 方法钩子只知道方法进了又出了，不知道某个 `if` 到底走了哪一边。该 weaver 把每个条件跳转改写成
@@ -612,7 +617,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **148 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **150 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

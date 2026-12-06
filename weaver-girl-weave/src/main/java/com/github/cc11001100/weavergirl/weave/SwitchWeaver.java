@@ -21,6 +21,13 @@ import org.objectweb.asm.Type;
  * <p>The site index distinguishes multiple switches in one method, so a consumer can tell a nested
  * dispatch apart from a retried one.
  *
+ * <p>An optional second hook reports which arm actually ran. After the key report the switch is
+ * rewritten so each case (and the default) jumps to a local trampoline that reports the arm's index
+ * and then {@code GOTO}s the original target. The trampoline is stack-neutral and the switch has no
+ * fall-through, so control flow is unchanged. The arm index is the position in the switch's jump
+ * table (0-based; the key is already known from the first hook), and {@code -1} means the default
+ * arm. This is the multi-way counterpart of {@code BranchWeaver}'s taken/not-taken report.
+ *
  * @since 1.0.0
  */
 public final class SwitchWeaver {
@@ -39,6 +46,7 @@ public final class SwitchWeaver {
     private final String methodDescriptor;
     private final String hookOwner;
     private final String switchHook;
+    private final String caseHook;
 
     /**
      * Creates a plan.
@@ -49,10 +57,31 @@ public final class SwitchWeaver {
      * @param switchHook the hook name
      */
     public Plan(String methodName, String methodDescriptor, String hookOwner, String switchHook) {
+      this(methodName, methodDescriptor, hookOwner, switchHook, null);
+    }
+
+    /**
+     * Creates a plan, optionally reporting which switch arm ran.
+     *
+     * @param methodName the method name, or null for any
+     * @param methodDescriptor the descriptor, or null for any
+     * @param hookOwner the hook holder's internal name
+     * @param switchHook the hook name
+     * @param caseHook the hook called after the dispatch, or null. Descriptor {@code
+     *     (Ljava/lang/String;II)V}: the method name, the per-method switch site index, and the arm
+     *     index (0-based position in the switch's jump table; {@code -1} for the default arm)
+     */
+    public Plan(
+        String methodName,
+        String methodDescriptor,
+        String hookOwner,
+        String switchHook,
+        String caseHook) {
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.hookOwner = hookOwner;
       this.switchHook = switchHook;
+      this.caseHook = caseHook;
     }
 
     boolean selects(String name, String descriptor) {
@@ -158,22 +187,49 @@ public final class SwitchWeaver {
 
         @Override
         public void visitTableSwitchInsn(int min, int max, Label dflt, Label... labels) {
-          emitReport();
-          super.visitTableSwitchInsn(min, max, dflt, labels);
+          int site = emitReport();
+          if (plan.caseHook == null || dflt == null || hasNullLabel(labels)) {
+            super.visitTableSwitchInsn(min, max, dflt, labels);
+            return;
+          }
+          Label caseDefault = new Label();
+          Label[] cases = new Label[labels.length];
+          for (int i = 0; i < cases.length; i++) {
+            cases[i] = new Label();
+          }
+          super.visitTableSwitchInsn(min, max, caseDefault, cases);
+          emitTrampoline(caseDefault, site, -1, dflt);
+          for (int i = 0; i < cases.length; i++) {
+            emitTrampoline(cases[i], site, i, labels[i]);
+          }
         }
 
         @Override
         public void visitLookupSwitchInsn(Label dflt, int[] keys, Label[] labels) {
-          emitReport();
-          super.visitLookupSwitchInsn(dflt, keys, labels);
+          int site = emitReport();
+          if (plan.caseHook == null || dflt == null || hasNullLabel(labels)) {
+            super.visitLookupSwitchInsn(dflt, keys, labels);
+            return;
+          }
+          Label caseDefault = new Label();
+          Label[] cases = new Label[labels.length];
+          for (int i = 0; i < cases.length; i++) {
+            cases[i] = new Label();
+          }
+          super.visitLookupSwitchInsn(caseDefault, keys, cases);
+          emitTrampoline(caseDefault, site, -1, dflt);
+          for (int i = 0; i < cases.length; i++) {
+            emitTrampoline(cases[i], site, i, labels[i]);
+          }
         }
 
-        /** [key] -> park -> [method, site, key] report -> [key]. */
-        private void emitReport() {
+        /** [key] -> park -> [method, site, key] report -> [key]. Returns the site index. */
+        private int emitReport() {
           wovenAnything = true;
+          int site = sites++;
           super.visitVarInsn(Opcodes.ISTORE, temp);
           super.visitLdcInsn(methodName);
-          super.visitLdcInsn(sites++);
+          super.visitLdcInsn(site);
           super.visitVarInsn(Opcodes.ILOAD, temp);
           super.visitMethodInsn(
               Opcodes.INVOKESTATIC,
@@ -182,6 +238,31 @@ public final class SwitchWeaver {
               "(Ljava/lang/String;II)V",
               false);
           super.visitVarInsn(Opcodes.ILOAD, temp);
+          return site;
+        }
+
+        /** [arm index, then jump to the original target] — stack-neutral, reached from the switch. */
+        private void emitTrampoline(Label arm, int site, int index, Label target) {
+          super.visitLabel(arm);
+          super.visitLdcInsn(methodName);
+          super.visitLdcInsn(site);
+          super.visitLdcInsn(index);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC,
+              plan.hookOwner,
+              plan.caseHook,
+              "(Ljava/lang/String;II)V",
+              false);
+          super.visitJumpInsn(Opcodes.GOTO, target);
+        }
+
+        private boolean hasNullLabel(Label[] labels) {
+          for (Label label : labels) {
+            if (label == null) {
+              return true;
+            }
+          }
+          return false;
         }
       };
     }
