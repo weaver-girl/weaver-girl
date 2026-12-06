@@ -68,6 +68,14 @@ public final class TaintInstrumentation {
             .transform(new TaintTransformers.ProcessBuilderTransformer())
             .type(named("java.lang.Runtime"))
             .transform(new TaintTransformers.RuntimeTransformer())
+            // Decoding re-exposes attacker data: the decoded text inherits the input's source as a
+            // whole value (the alphabet mapping has no character window to rebuild).
+            .type(named("java.util.Base64$Encoder"))
+            .transform(new TaintTransformers.Base64Transformer())
+            .type(named("java.util.Base64$Decoder"))
+            .transform(new TaintTransformers.Base64Transformer())
+            .type(named("java.net.URLDecoder"))
+            .transform(new TaintTransformers.UrlDecoderTransformer())
             // Executor submissions carry the submitting thread's scopes into the worker, which is
             // where request-scoped taint normally stops without a plugin.
             .type(named("java.util.concurrent.ThreadPoolExecutor"))

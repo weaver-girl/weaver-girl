@@ -82,7 +82,13 @@ idempotency and skip rules).
    multipart, JSON/XML binding, RPC, messaging, or second-order (database-to-response) taint.
    `HttpSourceCapture` uses reflection on `getParameterMap`, `getHeaderNames`, `getCookies`,
    `getRequestURI`, `getPathInfo`, `getQueryString`.
-3. **Sink coverage is SQL + process execution only.** No XSS (response writer), path traversal,
+3. **Decoding used to break the flow.** A {@code Base64} decode or a
+   {@code URLDecoder.decode} rebuilt attacker data from an alphabet mapping with no character
+   window, so the slice model could not place it and nothing marked the result. Closed 2026-12-07:
+   {@code java.util.Base64$Encoder}/{@code $Decoder} and {@code java.net.URLDecoder.decode} are
+   woven, and the result inherits the input's sources as a whole value. {@code URLEncoder} is
+   deliberately not hooked (encoding is a sanitiser).
+3b. **Sink coverage is SQL + process execution only.** No XSS (response writer), path traversal,
    SSRF, LDAP/JNDI, deserialization, expression/template injection, redirect, or XXE. The generic
    `Taint.sink` entry makes adding them a small plugin, but none ship in the base.
 4. **Whole-result propagation is coarse.** Transforms and `Taint.propagate` mark the entire result,

@@ -238,6 +238,42 @@ public final class TaintTransformers {
   }
 
   /** {@code Arrays.copyOf(char[],int)}: the new array carries the source window's taint. */
+  /**
+   * {@code java.util.Base64}'s encoder and decoder: every encode/decode result is re-marked from
+   * its input, because decoding attacker data re-exposes it and an offset rebuild is impossible.
+   */
+  public static class Base64Transformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> typeBuilder,
+        net.bytebuddy.description.type.TypeDescription typeDescription,
+        ClassLoader classLoader,
+        net.bytebuddy.utility.JavaModule module,
+        java.security.ProtectionDomain protectionDomain) {
+      return typeBuilder.visit(
+          Advice.to(TaintAdvice.Base64TransformAdvice.class)
+              .on(named("encode").or(named("encodeToString")).or(named("decode"))));
+    }
+  }
+
+  /**
+   * {@code java.net.URLDecoder.decode}: percent-decoding re-exposes attacker data and the result
+   * inherits the input's source. {@code URLEncoder} is intentionally not hooked (encoding is a
+   * sanitiser).
+   */
+  public static class UrlDecoderTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> typeBuilder,
+        net.bytebuddy.description.type.TypeDescription typeDescription,
+        ClassLoader classLoader,
+        net.bytebuddy.utility.JavaModule module,
+        java.security.ProtectionDomain protectionDomain) {
+      return typeBuilder.visit(
+          Advice.to(TaintAdvice.UrlDecodeAdvice.class).on(named("decode")));
+    }
+  }
+
   public static class ArraysTransformer implements AgentBuilder.Transformer {
     @Override
     public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(

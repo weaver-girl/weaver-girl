@@ -1458,6 +1458,94 @@ public final class TaintAdvice {
   }
 
   /**
+   * {@code Base64.Encoder.encode*} / {@code Base64.Decoder.decode*}: the result is the input
+   * rebuilt in another alphabet, and it is attacker data again the moment it is decoded. Both
+   * directions therefore inherit every source of the value they were handed, as a whole value.
+   *
+   * <p>Why whole-value: the mapping from one alphabet to the other is not a character window, so a
+   * slice rebuilt by offset would point at the wrong bytes. Over-marking is the only safe answer:
+   * the decoded payload is exactly what reaches the sink.
+   *
+   * <p>Entry takes every Object argument and exit stamps the result with it, which covers
+   * {@code encodeToString}, {@code encode(byte[])}, {@code decode(String)}, {@code decode(byte[])}
+   * and the MIME/URL variants in one advice.
+   */
+  public static class Base64TransformAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter(@Advice.AllArguments Object[] args) {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return Object result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null) {
+          return;
+        }
+        if (result instanceof CharSequence) {
+          TaintPropagation.propagateTransform((CharSequence) result, args);
+        } else {
+          // A decoded byte[] is not a CharSequence; it is the payload itself, so the object-level
+          // mark is what carries the flow into the String built from it later.
+          if (args != null) {
+            for (Object arg : args) {
+              TaintPropagation.propagate(arg, result);
+            }
+          }
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code URLDecoder.decode(String, String)}: percent- and plus-decoding re-exposes attacker data,
+   * so the decoded text inherits the source's marks as a whole value.
+   *
+   * <p>{@code URLEncoder.encode} is deliberately NOT hooked: encoding is a sanitiser, and marking
+   * its output would report every safely-encoded value. A product that wants encoded output treated
+   * as tainted should use {@code TaintSanitizerInterceptor}'s tag path instead.
+   */
+  public static class UrlDecodeAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter(@Advice.AllArguments Object[] args) {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active || result == null) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateTransform(result, args);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
    * {@code Integer.parseInt(String)} / {@code Long.parseLong(String)} / the radix overloads: the
    * boxed result's value is registered as request data for this request, so the flow survives the
    * primitive conversion, the re-rendering and the later string concatenation. The primitive
