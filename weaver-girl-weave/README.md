@@ -526,6 +526,12 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 调用点污点的基础。`invokespecial <init>` 跳过——构造器接收者此时是未初始化对象，验证器不允许把它
 交给 hook 调用。内部用 `emitting` 标志防止 wildcard plan 把 hook 调用本身再织一遍（否则递归）。
 
+### 调用点返回值（`CallReturnWeaver`）
+
+`CallArgsWeaver` 的镜像：JDK 调用返回的值同样只能从调用方的栈上看到。该 weaver 在 `invoke` 之后把
+返回值存进方法局部变量之外的空槽，按声明类型装箱上报，再装回原值。`void` 调用上报 `null`。
+与 `CallArgsWeaver` 合用，就是"不改 sink 类，也能看见 sink 的入参与返回"的数据流原语。
+
 ### catch 站点（`CatchWeaver`）
 
 **这是 ByteBuddy 明确做不到的事**：ByteBuddy 的 `OnMethodExit(onThrowable=…)` 只能看见离开方法的
@@ -551,7 +557,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 在每个回边跳转前上报方法名与站点序号（栈中性，不改变分支）。`for`/`while`/`do-while`/带标签
 `continue` 一视同仁。没有回边的方法不可能循环——这是死循环诊断最便宜的信号。
 
-引擎测试共计 **107 项**（含上述 9 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **113 项**（含上述 10 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

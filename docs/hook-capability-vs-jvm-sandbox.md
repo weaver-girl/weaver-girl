@@ -20,6 +20,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | LINE (source line reached) | `LINE` | `LineWeaver` | in-JVM |
 | CALL_BEFORE / CALL_RETURN / CALL_THROWS | `CALL_*` | `CallWeaver` (`Style.FULL` adds callee name + elapsed ns) | in-JVM |
 | CALL-SITE ARGUMENTS | (no direct equivalent) | `CallArgsWeaver` — boxes the caller's stack operands and reports them before the invocation, so a JDK sink's arguments are visible without weaving the JDK | weaver-girl only |
+| CALL-SITE RETURN VALUE | (no direct equivalent) | `CallReturnWeaver` — boxes and reports what the callee returned, at the caller; with the arguments this is a full data-flow edge through a JDK call | weaver-girl only |
 | THROW-SITE (each `athrow`, caught or not) | (no direct equivalent; Greys `throw`) | `ThrowWeaver` — fixes a real gap: a throw caught inside the same method was invisible to the entry/exit protocol | in-JVM |
 | CATCH (try-block handler / method exit) | `MODE: catch` (method exit; Byte Buddy cannot see a caught inside the method) | `MethodWeaver.Mode.CATCH` + `CatchAdvice` **and** `CatchWeaver` (true handler-entry instrumentation) | in-JVM |
 | FIELD read / write | (via `FIELD` watch modes) | `FieldAccessWeaver` (instruction level) + accessor mode | in-JVM |
