@@ -117,6 +117,20 @@ public final class TaintBridge {
     /** Derived objects that re-export an intermediary's marks (a buffer's bytes, a filter stream). */
     final IdentityHashMap<Object, ArrayList<Range>> vias =
         new IdentityHashMap<Object, ArrayList<Range>>();
+
+    /**
+     * {@code (value, source)} pairs this request declared safe for one sink family: an encoder that
+     * makes the value harmless for XSS but not for SQL marks the pair authoritative for
+     * {@code "xss"} only, and the sink check skips that source there while still reporting it
+     * elsewhere. Keyed by a small composite id, not by the value alone, because the exemption is
+     * per source and a value can carry several.
+     */
+    final java.util.HashSet<String> exempted = new java.util.HashSet<String>();
+
+    /** A style-stable id for a {@code (value, source)} pair in this scope. */
+    String exemptKey(Object value, String source) {
+      return System.identityHashCode(value) + ":" + source;
+    }
     /**
      * Process-unique id, assigned when the scope opens. An exporter de-duplicating per request
      * needs an identity even when the thread has no trace span (a pool worker has a scope but no
@@ -861,6 +875,7 @@ public final class TaintBridge {
     if (ranges == null || ranges.isEmpty() || OBSERVERS.isEmpty()) {
       return;
     }
+    Scope scope = top();
     String argument = String.valueOf(value);
     int length = argument.length();
     boolean textual = value instanceof CharSequence;
@@ -872,6 +887,11 @@ public final class TaintBridge {
       start = Math.max(0, Math.min(start, length));
       end = Math.max(0, Math.min(end, length));
       if (range.source == null || start >= end) {
+        continue;
+      }
+      if (scope != null
+          && scope.exempted.contains(sinkKind + "|" + scope.exemptKey(value, range.source))) {
+        // The request declared this value safe for this sink family from this source.
         continue;
       }
       Range slice = new Range(start, end, range.source);
@@ -902,6 +922,33 @@ public final class TaintBridge {
       }
     }
     return false;
+  }
+
+  /**
+   * Declares {@code value}'s flow from {@code source} harmless for {@code sinkKind} only.
+   *
+   * <p>An encoder makes a value safe for one context and not another: HTML-escaping prevents XSS
+   * but leaves SQL injection intact. A sink check consults this and skips the pair for that one
+   * sink kind; every other sink still sees the flow. The exemption dies with the request scope,
+   * like every other mark.
+   *
+   * @param value the value the encoder produced
+   * @param source the source label the exemption applies to
+   * @param sinkKind the sink family the value is safe for
+   * @return true when the pair was recorded
+   */
+  public static boolean exemptFromSink(Object value, String source, String sinkKind) {
+    if (value == null || source == null || sinkKind == null) {
+      return false;
+    }
+    Scope top = top();
+    if (top == null) {
+      return false;
+    }
+    // The key carries the sink kind as well: the pair is safe for THIS family, and another sink
+    // must still report. Store kind + pair so the check in emitValue is one lookup.
+    top.exempted.add(sinkKind + "|" + top.exemptKey(value, source));
+    return true;
   }
 
   public static Object emptySnapshot() {

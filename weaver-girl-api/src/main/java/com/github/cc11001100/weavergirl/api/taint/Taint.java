@@ -185,6 +185,24 @@ public final class Taint {
     return TaintPropagation.observeSink(sinkKind, values);
   }
 
+  /**
+   * Declares {@code value}'s flow from {@code source} harmless for {@code sinkKind} only.
+   *
+   * <p>An encoder that prevents one class of injection and not another (HTML-escaping stops XSS,
+   * not SQL) records this for the sink it made safe; the base's sink check then skips that pair for
+   * that family, and every other sink still reports. The exemption lives and dies with the request
+   * scope.
+   *
+   * @param value the value the encoder produced
+   * @param source the source label
+   * @param sinkKind the sink family the value is safe for
+   * @return true when the pair was recorded
+   * @since 1.0.0
+   */
+  public static boolean exemptFromSink(Object value, String source, String sinkKind) {
+    return TaintBridge.exemptFromSink(value, source, sinkKind);
+  }
+
   public static boolean isTainted(Object value) {
     return TaintBridge.isTainted(value);
   }

@@ -98,6 +98,13 @@ idempotency and skip rules).
 3b. **Sink coverage is SQL + process execution only.** No XSS (response writer), path traversal,
    SSRF, LDAP/JNDI, deserialization, expression/template injection, redirect, or XXE. The generic
    `Taint.sink` entry makes adding them a small plugin, but none ship in the base.
+3c. **A value safe for one sink and dangerous for another had no base expression.** HTML-escaping
+   stops XSS but leaves SQL injection intact; the product modelled this with its own tag store and
+   a `TaggingSanitizerInterceptor`. Since 2026-12-07 the base can express the per-sink half:
+   `Taint.exemptFromSink(value, source, sinkKind)` records that a value's flow from that source is
+   safe for that sink family; the sink check skips the pair there and still reports it everywhere
+   else. The exemption lives and dies with the request scope.
+
 4. **Whole-result propagation is coarse.** Transforms and `Taint.propagate` mark the entire result,
    so a finding through them can report a slice larger than the actual payload.
 5. **Findings carry no rule id, severity, or confidence.** Location, source, sink, argument and
