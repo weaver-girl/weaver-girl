@@ -9,4 +9,11 @@ public class AllocationHost {
   public int[] newArray(int n) {
     return new int[n];
   }
+
+  /** A live local at the first slot past the parameters, then an array allocation. */
+  public int[] markerSurvivesAllocation(int n) {
+    int marker = 7;
+    int[] array = new int[n];
+    return new int[] {marker, array.length};
+  }
 }

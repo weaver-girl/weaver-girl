@@ -87,6 +87,20 @@ class AllocationWeaverTest {
   }
 
   @Test
+  void anAllocationDoesNotClobberALiveLocal() throws Exception {
+    appfixture.AllocationHooks.events.setLength(0);
+    Class<?> hostType = weave("markerSurvivesAllocation");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    int[] result =
+        (int[]) hostType.getMethod("markerSurvivesAllocation", int.class).invoke(instance, 5);
+    assertArrayEquals(new int[] {7, 5}, result, "the live local must keep its value");
+    assertTrue(
+        appfixture.AllocationHooks.events.toString().contains("[I"),
+        "the allocation must still be reported: " + appfixture.AllocationHooks.events);
+  }
+
+  @Test
   void aMethodNoPlanSelectsIsLeftAlone() throws Exception {
     byte[] original = classBytes(appfixture.AllocationHost.class);
     byte[] woven =

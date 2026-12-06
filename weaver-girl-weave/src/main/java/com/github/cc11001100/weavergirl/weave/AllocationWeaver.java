@@ -1,6 +1,8 @@
 package com.github.cc11001100.weavergirl.weave;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -100,7 +102,26 @@ public final class AllocationWeaver {
             return "java/lang/Object";
           }
         };
-    Adapter adapter = new Adapter(writer, plans);
+    // Pre-read each method's local count, so a parked array length starts past every body local.
+    // The first slot after the parameters is *not* safe: it is exactly where javac puts the first
+    // body local, and parking there would clobber a live variable.
+    final Map<String, Integer> maxLocals = new HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int access, String name, String descriptor, String signature, String[] exceptions) {
+            final String key = name + descriptor;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int maxLocalsCount) {
+                maxLocals.put(key, maxLocalsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, plans, maxLocals);
     // EXPAND_FRAMES so the writer rebuilds a consistent StackMapTable after the inserted calls.
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
@@ -109,11 +130,13 @@ public final class AllocationWeaver {
   /** Reports each allocation of a selected method. */
   private static final class Adapter extends ClassVisitor {
     private final List<Plan> plans;
+    private final Map<String, Integer> maxLocals;
     boolean wovenAnything;
 
-    Adapter(ClassVisitor next, List<Plan> plans) {
+    Adapter(ClassVisitor next, List<Plan> plans, Map<String, Integer> maxLocals) {
       super(Opcodes.ASM9, next);
       this.plans = plans;
+      this.maxLocals = maxLocals;
     }
 
     @Override
@@ -205,10 +228,13 @@ public final class AllocationWeaver {
               false);
         }
 
-        private int scratch = -1;
+        /** First free slot past every body local; each site takes one int slot. */
+        private int scratch =
+            maxLocals.containsKey(name + descriptor) ? maxLocals.get(name + descriptor) : -1;
 
         private int nextScratch() {
           if (scratch < 0) {
+            // Defensive fallback only: without the pre-read, start after the parameters.
             scratch = (methodAccess & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
             for (Type argument : Type.getArgumentTypes(methodDescriptor)) {
               scratch += argument.getSize();
