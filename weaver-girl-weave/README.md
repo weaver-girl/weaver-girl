@@ -506,6 +506,15 @@ catch 掉的异常对它是不可见的。`ThrowWeaver` 抓的是每一次 throw
 常量照常入栈，调用方拿到的仍是同一个 `Class` 对象。这是"这个方法引用了哪些类"的信号，
 反射、注解值、bootstrap 参数都从这里过。
 
+### 方法句柄与动态常量（`DynamicConstantWeaver`）
+
+`ldc` 家族的另外两员：`MethodHandle` 常量和 `ConstantDynamic`（condy，JDK 11+ 的懒常量）。
+两者都没有方法调用可 Hook，也不是字符串或 `Class` 常量。该 weaver 在原 `ldc` 之前只读上报：
+方法句柄报告目标 owner/name/descriptor 与 reference-kind tag；condy 报告常量自身的
+name/descriptor 以及 bootstrap 的 owner/name/参数个数。常量照常解析并入栈。
+测试用 ASM 现场生成带 `ldc Handle` 与 `ldc condy` 的类，验证值仍能解析；condy 用例在
+JDK 11 以下自动跳过（class-file version 55 是 JVM 约束，不是 weaver 的）。
+
 ### 同步块（`MonitorWeaver`）
 
 `monitorenter` 前上报（dup 一份对象给 hook），`monitorexit` 后上报。`ACC_SYNCHRONIZED` 方法没有
@@ -588,7 +597,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 可靠地区分这个窗口需要额外的未初始化类型分析；引用数据流已由字段、数组、调用点、返回点几个
 weaver 覆盖。`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **139 项**（含上述 14 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **143 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

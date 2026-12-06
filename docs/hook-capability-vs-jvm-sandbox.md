@@ -28,6 +28,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | TYPE CHECK (`instanceof` / `checkcast`) | (no direct event) | `TypeCheckWeaver` | weaver-girl only |
 | CONSTANT (`ldc` String) | (no direct event) | `ConstantWeaver` (may replace the literal) | weaver-girl only |
 | CLASS CONSTANT (`ldc` Class/`MethodType`) | (no direct event) | `ClassConstantWeaver` — reports the descriptor of every `Type` constant, read-only | weaver-girl only |
+| METHOD HANDLE / CONDY (`ldc` `Handle`/`ConstantDynamic`) | (no direct event) | `DynamicConstantWeaver` — the handle's target and kind tag; the condy's name/descriptor and bootstrap, read-only | weaver-girl only |
 | MONITOR enter / exit | (no direct event) | `MonitorWeaver` (block form; `ACC_SYNCHRONIZED` unwrapping on the definition path) | weaver-girl only |
 | ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver` | weaver-girl only |
 | INVOKEDYNAMIC call site | (no direct event) | `IndifiedCallWeaver` — the only way to see a lambda body / `StringConcatFactory` / record method dispatch | weaver-girl only |
@@ -101,9 +102,10 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    `BranchWeaver` (the taken/not-taken outcome of every `if*`), `LocalWeaver` (numeric local
    reads/writes and `IINC`), `TypeCheckWeaver` (`instanceof`/`checkcast`), `CallReturnWeaver` (a
    JDK call's return value at the caller), `CallArgsWeaver` (its arguments), and
-   `ClassConstantWeaver` (the `Class`/`MethodType` constants `ConstantWeaver` leaves alone). All
-   run through the generic `SelfTransformer.addExtraWeaver` extension point, so they apply on both
-   the definition and retransform paths without a bespoke planner per capability.
+   `ClassConstantWeaver` (the `Class`/`MethodType` constants `ConstantWeaver` leaves alone), and
+   `DynamicConstantWeaver` (`ldc` `Handle` / `ConstantDynamic`). All run through the generic
+   `SelfTransformer.addExtraWeaver` extension point, so they apply on both the definition and
+   retransform paths without a bespoke planner per capability.
 2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C
    source. The bridge is `weaver-girl-weave-native`; it is wired in by `WeaverTransformer`:
    `installNativeHookLayer` registers hooks for already-loaded classes and installs a
