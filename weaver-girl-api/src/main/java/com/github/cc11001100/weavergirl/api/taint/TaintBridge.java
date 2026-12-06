@@ -30,6 +30,8 @@ public final class TaintBridge {
   public static final String URI_LABEL = "http.uri";
   public static final String PATH_LABEL = "http.path";
   public static final String QUERY_LABEL = "http.query";
+  /** Prefix of a request-body source: the body text of a form, JSON or XML request. */
+  public static final String BODY_PREFIX = "http.body:";
 
   /**
    * Test hook: when true, the {@code ProcessBuilder.start} / {@code Runtime.exec} sink advice

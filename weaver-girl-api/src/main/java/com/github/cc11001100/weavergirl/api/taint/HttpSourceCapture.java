@@ -42,6 +42,29 @@ public final class HttpSourceCapture {
     }
   }
 
+  /**
+   * Marks a request body as a source.
+   *
+   * <p>The servlet envelope does not include the body: {@code getParameterMap} only sees form
+   * parameters after the container parsed them, and a JSON or XML body is never parsed by the
+   * container at all. A product that reads the body itself (to route on it, to bind it) hands the
+   * text to this method, so every downstream use of that body — a field, a query, a rendered
+   * response — is already a flow from attacker input.
+   *
+   * <p>{@code kind} names the body for the finding ({@code "json"}, {@code "xml"},
+   * {@code "form"}, {@code "text"}); the full label is {@code http.body:<kind>}.
+   *
+   * @param kind the body's content type, or null for plain text
+   * @param body the body text
+   * @since 1.0.0
+   */
+  public static void captureBody(String kind, String body) {
+    if (body == null) {
+      return;
+    }
+    Taint.tag(body, Taint.BODY_PREFIX + (kind == null || kind.isEmpty() ? "text" : kind));
+  }
+
   /** Reflective capture so the plugin does not compile against the servlet API. */
   public static void captureRequest(Object request) {
     if (request == null) {

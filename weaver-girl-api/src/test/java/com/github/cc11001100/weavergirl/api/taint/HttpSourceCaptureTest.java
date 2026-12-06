@@ -143,4 +143,25 @@ class HttpSourceCaptureTest {
       return value;
     }
   }
+
+  @Test
+  void aBodyIsASourceNamedByItsContentType() {
+    String body = new String("{\"name\":\"x\"}");
+    HttpSourceCapture.captureBody("json", body);
+    assertTrue(Taint.isTainted(body));
+    assertTrue(Taint.hasSource(body, "http.body:json"), Taint.sources(body).toString());
+  }
+
+  @Test
+  void aBodyWithoutAContentTypeIsPlainText() {
+    String body = new String("raw");
+    HttpSourceCapture.captureBody(null, body);
+    assertTrue(Taint.hasSource(body, "http.body:text"));
+  }
+
+  @Test
+  void aNullBodyIsIgnored() {
+    HttpSourceCapture.captureBody("json", null);
+  }
+
 }

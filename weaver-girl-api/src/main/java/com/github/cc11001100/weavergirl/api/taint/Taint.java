@@ -21,6 +21,7 @@ public final class Taint {
   public static final String URI_LABEL = TaintBridge.URI_LABEL;
   public static final String PATH_LABEL = TaintBridge.PATH_LABEL;
   public static final String QUERY_LABEL = TaintBridge.QUERY_LABEL;
+  public static final String BODY_PREFIX = TaintBridge.BODY_PREFIX;
 
   private Taint() {}
 

@@ -82,6 +82,13 @@ idempotency and skip rules).
    multipart, JSON/XML binding, RPC, messaging, or second-order (database-to-response) taint.
    `HttpSourceCapture` uses reflection on `getParameterMap`, `getHeaderNames`, `getCookies`,
    `getRequestURI`, `getPathInfo`, `getQueryString`.
+
+   The request body is the one envelope part the container does not hand over: `getParameterMap`
+   only sees form fields after the container parsed them, and a JSON or XML body is never parsed at
+   all. `HttpSourceCapture.captureBody(kind, text)` (added 2026-12-07) marks the text a product read
+   itself as `http.body:<kind>`, so a field bound from it, a query built from it and a rendered
+   response all carry a flow from attacker input. The base cannot read the body (that would consume
+   the application's stream); it provides the label, the product supplies the read.
 3. **Decoding used to break the flow.** A {@code Base64} decode or a
    {@code URLDecoder.decode} rebuilt attacker data from an alphabet mapping with no character
    window, so the slice model could not place it and nothing marked the result. Closed 2026-12-07:
