@@ -88,6 +88,55 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     return plans;
   }
 
+  /**
+   * Plans for a class being defined, using its class file header for matchers that need a type.
+   *
+   * <p>{@link #plansFor} answers only name-decidable matchers because the class is mid-definition.
+   * The header names the superclass and interfaces, so a {@code bySuperClass}/{@code byInterface}
+   * pointcut can be answered without loading anything — which is what makes a servlet loaded after
+   * install (the normal case: the container defines its servlets after the agent starts) get woven
+   * on its first load instead of waiting for a later retransform that may never come.
+   */
+  @Override
+  public List<MethodWeaver.Plan> plansForBeingDefined(
+      String internalName, ClassLoader classLoader, String superName, String[] interfaces) {
+    String dottedName = internalName.replace('/', '.');
+    if (isExcluded(dottedName)) {
+      return null;
+    }
+    long generation = generation();
+    CachedPlans cached = planCache.get(internalName);
+    if (cached != null && cached.generation == generation) {
+      return cached.plans;
+    }
+    List<MethodWeaver.Plan> plans =
+        computePlansFromHeader(dottedName, superName, interfaces, classLoader);
+    planCache.put(internalName, new CachedPlans(generation, plans));
+    return plans;
+  }
+
+  /**
+   * Derives plans from a class file header, then the plan emission shared with the name-only path.
+   *
+   * <p>The registry is asked for the header-matchable definitions; the rest of the selection
+   * (method matcher, mode, hooks) is identical to {@link #computePlans}'s tail, so the two paths
+   * cannot drift.
+   */
+  private List<MethodWeaver.Plan> computePlansFromHeader(
+      String dottedName, String superName, String[] interfaces, ClassLoader loader) {
+    List<InterceptorDefinition> definitions;
+    if (registry
+        instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) {
+      definitions =
+          ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
+              .matchForClassBeingDefined(
+                  dottedName.replace('.', '/'), superName, interfaces, loader);
+    } else {
+      definitions = registry.getInterceptorsForClass(dottedName);
+    }
+    return emitPlans(dottedName, null, definitions, true);
+  }
+
   /** Whether a class name is excluded by the operator's configuration. */
   private boolean isExcluded(String dottedName) {
     for (int i = 0; i < excludedClassPatterns.size(); i++) {
@@ -124,6 +173,24 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     } else {
       definitions = registry.getInterceptorsForClass(dottedName);
     }
+    return emitPlans(dottedName, loaded, definitions);
+  }
+
+  /**
+   * The plan-emission tail shared by every selection path ({@link #computePlans},
+   * {@link #computePlansFromHeader}): it decides the method matcher, the mode and the hooks, and
+   * keeps both paths from drifting apart.
+   */
+  private List<MethodWeaver.Plan> emitPlans(
+      String dottedName, Class<?> loaded, List<InterceptorDefinition> definitions) {
+    return emitPlans(dottedName, loaded, definitions, false);
+  }
+
+  private List<MethodWeaver.Plan> emitPlans(
+      String dottedName,
+      Class<?> loaded,
+      List<InterceptorDefinition> definitions,
+      boolean fromHeader) {
     if (definitions == null || definitions.isEmpty()) {
       return null;
     }
@@ -139,7 +206,11 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       // the loaded branch below covers that path.
       if (!classMatcher.matches(dottedName)) {
         if (loaded == null || !classMatcher.matches(loaded)) {
-          continue;
+          // The header path already let the registry decide a SUPER_CLASS/INTERFACE matcher from
+          // the class file; that decision is authoritative, so it is not re-litigated here.
+          if (!(loaded == null && fromHeader)) {
+            continue;
+          }
         }
       }
       MethodMatcher methodMatcher = definition.getPointcut().getMethodMatcher();

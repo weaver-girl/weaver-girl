@@ -533,6 +533,154 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
   }
 
   /**
+   * The definitions matching a class the JVM is in the middle of defining, decided from its class
+   * file header instead of a loaded type.
+   *
+   * <p>{@link #matchForClassBeingDefined(String)} can only answer name-decidable matchers, because
+   * resolving the class would start a second definition. But the class file itself already names
+   * its superclass and interfaces, so an {@code INTERFACE} / {@code SUPER_CLASS} matcher can be
+   * answered by walking that hierarchy over the class path — reading class files, never defining
+   * them. This closes the gap where a class loaded after install (a servlet, a framework handler)
+   * silently escaped a {@code bySuperClass}/{@code byInterface} pointcut until some later reload.
+   *
+   * <p>{@code ANNOTATION} still needs the loaded type (an annotation's presence is not in the
+   * header) and stays on the retransform path.
+   *
+   * @param internalName the class's internal name
+   * @param superName the internal name of its superclass, or null
+   * @param interfaces the internal names of its direct interfaces, or null
+   * @param loader the defining loader, or null for the bootstrap loader
+   * @return the matching definitions, ordered like {@link #matchForClass}
+   */
+  public List<InterceptorDefinition> matchForClassBeingDefined(
+      String internalName, String superName, String[] interfaces, ClassLoader loader) {
+    if ((superName == null || superName.isEmpty())
+        && (interfaces == null || interfaces.length == 0)) {
+      return matchForClassBeingDefined(internalName);
+    }
+    java.util.List<InterceptorDefinition> result =
+        new ArrayList<>(matchForClassBeingDefined(internalName));
+    for (InterceptorDefinition def : looseDefinitions) {
+      if (result.contains(def)) {
+        continue;
+      }
+      ClassMatcher classMatcher = def.getPointcut().getClassMatcher();
+      if (classMatcher.matches(internalName.replace('/', '.'))) {
+        continue;
+      }
+      if (matchesHierarchy(classMatcher, internalName, superName, interfaces, loader)) {
+        result.add(def);
+      }
+    }
+    result.sort(DefaultInterceptorRegistry::compareForDispatch);
+    return result;
+  }
+
+  /**
+   * Whether a matcher's pattern appears in the hierarchy named by a class file header.
+   *
+   * <p>Walks superclass and interface names by reading {@code .class} resources from the defining
+   * loader (and its parents). No class is defined, so this is safe while the JVM is defining the
+   * class itself. A name that cannot be read stops that branch; the matcher then answers false.
+   */
+  private static boolean matchesHierarchy(
+      ClassMatcher matcher, String internalName, String superName, String[] interfaces,
+      ClassLoader loader) {
+    String target = matcher.getPattern().replace('.', '/');
+    boolean wantInterface = matcher.getMatchType() == ClassMatcher.MatchType.INTERFACE;
+    boolean wantSuperclass = matcher.getMatchType() == ClassMatcher.MatchType.SUPER_CLASS;
+    if (!wantInterface && !wantSuperclass) {
+      return false;
+    }
+    java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>();
+    if (superName != null && !superName.isEmpty()) {
+      pending.add(superName);
+    }
+    if (interfaces != null) {
+      for (String itf : interfaces) {
+        if (itf != null && !itf.isEmpty()) {
+          pending.add(itf);
+        }
+      }
+    }
+    java.util.Set<String> visited = new java.util.HashSet<>();
+    while (!pending.isEmpty()) {
+      String current = pending.poll();
+      if (!visited.add(current)) {
+        continue;
+      }
+      if (current.equals(target)) {
+        // A superclass name is the class itself only through inheritance; the direct superclass
+        // counts, so no "not equal to self" check is needed here — the candidate is a different
+        // name than any pending entry on the definition path.
+        return true;
+      }
+      String[] header = readHeader(current, loader);
+      if (header == null) {
+        continue;
+      }
+      String parent = header[0];
+      if (parent != null && !parent.isEmpty()) {
+        pending.add(parent);
+      }
+      for (int i = 1; i < header.length; i++) {
+        if (header[i] != null && !header[i].isEmpty()) {
+          pending.add(header[i]);
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Reads {@code superName, interfaces...} from a class file resource, or returns null.
+   *
+   * <p>Only the class header is read; the class is never defined. This is what lets the definition
+   * path answer a superclass/interface matcher without touching the class being defined.
+   */
+  private static String[] readHeader(String internalName, ClassLoader loader) {
+    String resource = internalName + ".class";
+    java.io.InputStream in = null;
+    try {
+      ClassLoader[] candidates = {loader, Thread.currentThread().getContextClassLoader()};
+      for (ClassLoader candidate : candidates) {
+        if (candidate == null) {
+          continue;
+        }
+        in = candidate.getResourceAsStream(resource);
+        if (in != null) {
+          break;
+        }
+      }
+      if (in == null) {
+        in = ClassLoader.getSystemResourceAsStream(resource);
+      }
+      if (in == null) {
+        return null;
+      }
+      org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(in);
+      String superName = reader.getSuperName();
+      String[] interfaces = reader.getInterfaces();
+      String[] header = new String[1 + (interfaces == null ? 0 : interfaces.length)];
+      header[0] = superName;
+      if (interfaces != null) {
+        System.arraycopy(interfaces, 0, header, 1, interfaces.length);
+      }
+      return header;
+    } catch (Throwable unreadable) {
+      return null;
+    } finally {
+      if (in != null) {
+        try {
+          in.close();
+        } catch (java.io.IOException ignored) {
+          // best effort
+        }
+      }
+    }
+  }
+
+  /**
    * The shared body of the two class lookups.
    *
    * @param className the class name

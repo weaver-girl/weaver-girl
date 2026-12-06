@@ -207,6 +207,27 @@ public final class SelfTransformer implements ClassFileTransformer {
     default List<MethodWeaver.Plan> plansForLoaded(Class<?> loaded) {
       return plansFor(loaded.getName().replace('.', '/'), loaded.getClassLoader());
     }
+
+    /**
+     * Plans for a class the JVM is defining, decided from its class file header where the type
+     * itself is not yet available.
+     *
+     * <p>A class matcher that can only be decided against the loaded type (an interface, a
+     * superclass) can still be answered from the superclass and interface names the class file
+     * carries. A planner that can do so overrides this; the default ignores the header and falls
+     * back to the name-only {@link #plansFor}.
+     *
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null
+     * @param superName the internal name of its superclass, or null when unknown
+     * @param interfaces the internal names of its direct interfaces, or null when unknown
+     * @return the methods to weave, or null/empty for none
+     * @since 1.0.0
+     */
+    default List<MethodWeaver.Plan> plansForBeingDefined(
+        String internalName, ClassLoader classLoader, String superName, String[] interfaces) {
+      return plansFor(internalName, classLoader);
+    }
   }
 
   /**
@@ -597,10 +618,24 @@ public final class SelfTransformer implements ClassFileTransformer {
       // A class that is being retransformed passes itself here. That is the one moment a matcher
       // can be decided against the real method list; on the definition path `classBeingRedefined`
       // is null and the plan is derived from names alone.
-      List<MethodWeaver.Plan> plans =
-          classBeingRedefined != null
-              ? planner.plansForLoaded(classBeingRedefined)
-              : planner.plansFor(className, loader);
+      List<MethodWeaver.Plan> plans;
+      if (classBeingRedefined != null) {
+        plans = planner.plansForLoaded(classBeingRedefined);
+      } else {
+        // Read the header once: the definition path may need the superclass and interface names,
+        // and a planner that can decide a non-name matcher from them must not re-read the bytes.
+        String headerSuper;
+        String[] headerInterfaces;
+        try {
+          org.objectweb.asm.ClassReader header = new org.objectweb.asm.ClassReader(classfileBuffer);
+          headerSuper = header.getSuperName();
+          headerInterfaces = header.getInterfaces();
+        } catch (Throwable unreadable) {
+          headerSuper = null;
+          headerInterfaces = null;
+        }
+        plans = planner.plansForBeingDefined(className, loader, headerSuper, headerInterfaces);
+      }
       // Native methods are rewritten BEFORE the method advice: the wrapper the rewrite emits is an
       // ordinary Java method, so the method plans below find it and weave it with the normal
       // protocol. That is why a native method gets the same hooks as any other method.

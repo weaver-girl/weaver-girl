@@ -107,6 +107,7 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
 | `athrow`-site instrumentation | no separate event | `ThrowWeaver` | weaver-girl only |
 | A field/value "code lock" so a trace cannot see its own woven code | `AsmCodeLock` (signature byte-sequence lock) | runtime re-entrancy guard `InterceptorHolder.isInCallback` — a hook that calls an app method woven by the same agent is skipped because the callback window is open. This is the *runtime* equivalent of the bytecode lock (which exists because jvm-sandbox's Spy has no such guard). | equivalence (different mechanism) |
 | Immediate return / throw from a listener (`ProcessController`) | `ProcessControlException` thrown by the listener, caught around the call | `skipMethod`/`setReturnValue`/`suppressException` on the invocation; the CATCH protocol can swallow | parity for method hooks; no equivalent "abort mid-body at an arbitrary event" |
+| A class loaded *after* install matches `bySuperClass`/`byInterface` | n/a (its matcher runs on the loaded type) | `SelfTransformer` reads the class file header on the definition path and its registry walks the superclass/interface names by reading `.class` resources (never defining a class), so a servlet/handler loaded by the container after the agent starts is woven on first load. See `docs/late-loaded-class-matchers.md`. | done |
 | Class-isolation per `namespace` | one `SandboxClassLoader` per namespace | one `AgentClassLoader` + per-jar `PluginClassLoader` | parity (stronger: per plugin) |
 
 ## What this means for the three goals
