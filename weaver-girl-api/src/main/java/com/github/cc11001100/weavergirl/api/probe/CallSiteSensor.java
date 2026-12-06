@@ -1,0 +1,107 @@
+package com.github.cc11001100.weavergirl.api.probe;
+
+/**
+ * A sink check at a <em>call site</em>: the arguments the application passes to a method it does
+ * not own.
+ *
+ * <p>{@link SinkSensor} checks a method the base can weave. But the method a product cares about
+ * may live in {@code java.*} ({@code Runtime.exec}, {@code Statement.execute}, {@code URL.open})
+ * and can never be woven, or in a library the product does not edit. The arguments are still on the
+ * caller's operand stack before the {@code invoke}, and the base's instruction pass can hand them
+ * to {@code Taint.sink} without touching the callee's class.
+ *
+ * <p>Register with {@code PluginContext#registerCallSiteSensor(CallSiteSensor)}. Each declaration is
+ * one callee plus a subset of its argument positions; the base weaves the check at every matching
+ * call site.
+ *
+ * @since 1.0.0
+ */
+public interface CallSiteSensor {
+
+  /**
+   * The callee declarations this sensor contributes.
+   *
+   * @return the declarations, never null
+   */
+  java.util.List<CallSite> sites();
+
+  /**
+   * One callee's call-site check.
+   *
+   * @since 1.0.0
+   */
+  final class CallSite {
+    private final String calleeOwner;
+    private final String calleeName;
+    private final String calleeDescriptor;
+    private final String sinkKind;
+    private final int[] argumentIndexes;
+
+    /**
+     * Creates one call-site check.
+     *
+     * @param calleeOwner the callee's dotted owner, for example {@code "java.lang.Runtime"}
+     * @param calleeName the callee's method name, for example {@code "exec"}
+     * @param calleeDescriptor the callee's JVM descriptor, or null to match any overload
+     * @param sinkKind the sink label recorded in the finding
+     * @param argumentIndexes the zero-based formal-parameter positions to check, or null for all
+     */
+    public CallSite(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String sinkKind,
+        int[] argumentIndexes) {
+      this.calleeOwner = calleeOwner;
+      this.calleeName = calleeName;
+      this.calleeDescriptor = calleeDescriptor;
+      this.sinkKind = sinkKind;
+      this.argumentIndexes = argumentIndexes == null ? null : argumentIndexes.clone();
+    }
+
+    /**
+     * The callee owner, dotted.
+     *
+     * @return the owner
+     */
+    public String calleeOwner() {
+      return calleeOwner;
+    }
+
+    /**
+     * The callee name.
+     *
+     * @return the name
+     */
+    public String calleeName() {
+      return calleeName;
+    }
+
+    /**
+     * The callee descriptor, or null for any overload.
+     *
+     * @return the descriptor
+     */
+    public String calleeDescriptor() {
+      return calleeDescriptor;
+    }
+
+    /**
+     * The sink label.
+     *
+     * @return the label
+     */
+    public String sinkKind() {
+      return sinkKind;
+    }
+
+    /**
+     * The argument positions to check, or null for all of them.
+     *
+     * @return the positions
+     */
+    public int[] argumentIndexes() {
+      return argumentIndexes == null ? null : argumentIndexes.clone();
+    }
+  }
+}

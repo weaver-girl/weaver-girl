@@ -28,6 +28,7 @@ import com.github.cc11001100.weavergirl.api.tracing.SpanProcessor;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
 import java.util.Map;
 import com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener;
+import com.github.cc11001100.weavergirl.api.probe.CallSiteSensor;
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
 import com.github.cc11001100.weavergirl.api.probe.SinkSensor;
 
@@ -462,6 +463,24 @@ public interface PluginContext {
    * @since 1.0.0
    */
   default void registerSinkSensor(SinkSensor sensor) {
+    // No-op by default: only the agent's context can weave.
+  }
+
+  /**
+   * Register a sink check at a call site: the arguments the application passes to a callee it does
+   * not own.
+   *
+   * <p>{@link #registerSinkSensor(SinkSensor)} checks a method the base can weave;
+   * {@link CallSiteSensor} checks the <em>caller</em>, which is what makes a JDK or library
+   * callee's arguments visible without touching its class.
+   *
+   * <p>The agent withdraws the sensor when the plugin is unloaded or destroyed.
+   *
+   * @param sensor the call-site sink to weave
+   * @see CallSiteSensor
+   * @since 1.0.0
+   */
+  default void registerCallSiteSensor(CallSiteSensor sensor) {
     // No-op by default: only the agent's context can weave.
   }
 

@@ -30,6 +30,7 @@ import com.github.cc11001100.weavergirl.api.plugin.PluginLogger;
 import com.github.cc11001100.weavergirl.api.plugin.PluginServices;
 import com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener;
 import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
+import com.github.cc11001100.weavergirl.api.probe.CallSiteSensor;
 import com.github.cc11001100.weavergirl.api.probe.SinkSensor;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategy;
@@ -233,6 +234,7 @@ public class DefaultPluginContext implements PluginContext {
   }
 
   private final List<SinkSensor> sinkSensors = new CopyOnWriteArrayList<>();
+  private final List<CallSiteSensor> callSiteSensors = new CopyOnWriteArrayList<>();
 
   @Override
   public void registerSinkSensor(SinkSensor sensor) {
@@ -245,6 +247,19 @@ public class DefaultPluginContext implements PluginContext {
 
   private void publishSinkSensors() {
     SinkSensorHooks.setSensors(sinkSensors.toArray(new SinkSensor[0]));
+  }
+
+  @Override
+  public void registerCallSiteSensor(CallSiteSensor sensor) {
+    if (sensor == null || !isExtensionEnabled(sensor) || containsInstance(callSiteSensors, sensor)) {
+      return;
+    }
+    callSiteSensors.add(sensor);
+    publishCallSiteSensors();
+  }
+
+  private void publishCallSiteSensors() {
+    SinkSensorHooks.setCallSiteSensors(callSiteSensors.toArray(new CallSiteSensor[0]));
   }
 
   private final List<ClassDependencyListener> classDependencyListeners =
@@ -364,6 +379,10 @@ public class DefaultPluginContext implements PluginContext {
     if (!sinkSensors.isEmpty()) {
       sinkSensors.clear();
       publishSinkSensors();
+    }
+    if (!callSiteSensors.isEmpty()) {
+      callSiteSensors.clear();
+      publishCallSiteSensors();
     }
     for (SpanSink sink : spanSinks) {
       SpanSinks.unregister(sink);

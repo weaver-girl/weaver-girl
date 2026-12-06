@@ -71,4 +71,8 @@ public class ProbeTarget {
   public String passThrough(String value) {
     return value;
   }
+
+  public String callJdk(String value) {
+    return String.valueOf(value);
+  }
 }

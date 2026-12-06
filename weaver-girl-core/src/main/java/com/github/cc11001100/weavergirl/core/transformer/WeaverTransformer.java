@@ -354,7 +354,9 @@ public class WeaverTransformer {
     final com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe =
         probes.length == 0 ? null : probes[probes.length - 1];
     final boolean listenersPresent =
-        ClassDependencyHooks.listeners().length > 0 || SinkSensorHooks.sensors().length > 0;
+        ClassDependencyHooks.listeners().length > 0
+            || SinkSensorHooks.sensors().length > 0
+            || SinkSensorHooks.callSiteSensors().length > 0;
     if (engine != null && probe == wiredProbe && !listenersPresent) {
       return;
     }
@@ -541,6 +543,25 @@ public class WeaverTransformer {
             return com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.weave(classFile, plans);
           });
     }
+    // Call-site sink checks (CallSiteSensor): the arguments of a callee the product does not own.
+    final com.github.cc11001100.weavergirl.api.probe.CallSiteSensor[] callSiteSensors =
+        SinkSensorHooks.callSiteSensors();
+    if (callSiteSensors.length > 0) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) -> {
+            java.util.List<com.github.cc11001100.weavergirl.weave.CallSiteSinkWeaver.Plan> plans =
+                callSitePlansFor(callSiteSensors);
+            if (plans.isEmpty()) {
+              return classFile;
+            }
+            return com.github.cc11001100.weavergirl.weave.CallSiteSinkWeaver.weave(
+                classFile,
+                java.util.Collections.singletonList(
+                    new com.github.cc11001100.weavergirl.weave.CallSiteSinkWeaver.Target(
+                        null, null)),
+                plans);
+          });
+    }
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.INVOKEDYNAMIC)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
@@ -552,6 +573,39 @@ public class WeaverTransformer {
                               null, null, hookOwner, "indy")))
                   : classFile);
     }
+  }
+
+  /** Builds the call-site plans from every registered sensor. */
+  private static java.util.List<com.github.cc11001100.weavergirl.weave.CallSiteSinkWeaver.Plan>
+      callSitePlansFor(
+          com.github.cc11001100.weavergirl.api.probe.CallSiteSensor[] sensors) {
+    java.util.List<com.github.cc11001100.weavergirl.weave.CallSiteSinkWeaver.Plan> plans =
+        new java.util.ArrayList<>(sensors.length);
+    for (int i = 0; i < sensors.length; i++) {
+      java.util.List<com.github.cc11001100.weavergirl.api.probe.CallSiteSensor.CallSite> sites;
+      try {
+        sites = sensors[i].sites();
+      } catch (Throwable unavailable) {
+        continue;
+      }
+      if (sites == null) {
+        continue;
+      }
+      for (int s = 0; s < sites.size(); s++) {
+        com.github.cc11001100.weavergirl.api.probe.CallSiteSensor.CallSite site = sites.get(s);
+        if (site == null || site.calleeOwner() == null || site.calleeName() == null) {
+          continue;
+        }
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.CallSiteSinkWeaver.Plan(
+                site.calleeOwner().replace('.', '/'),
+                site.calleeName(),
+                site.calleeDescriptor(),
+                site.sinkKind(),
+                site.argumentIndexes()));
+      }
+    }
+    return plans;
   }
 
   /** Builds one weaver plan per declared sink site in a class. */

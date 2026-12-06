@@ -441,6 +441,16 @@ context.registerSinkSensor(new SinkSensor() {
 });
 ```
 
+### 调用点 sink 探测（`CallSiteSinkWeaver`）
+
+`SinkSensorWeaver` 只能检查**底座能织的**方法；产品关心的方法可能在 `java.*`（`Runtime.exec`、
+`Statement.execute`）或产品不改的库里，永远织不上。但实参仍在调用方的操作数栈上——该 weaver 在
+选中调用点前把实参存槽、按声明位置装箱重建 `Object[]`、调 `Taint.sink(kind, values...)`、再装回
+并执行原 `invoke`；callee 的类一行字节码都不碰。
+
+插件入口 `PluginContext#registerCallSiteSensor(CallSiteSensor)`：声明 callee（owner/name/descriptor）
+与要检查的实参位置。`invokespecial <init>` 跳过（接收者未初始化）。
+
 ## 插件层入口：`InstructionProbe`
 
 以上能力原本只存在于引擎内部。`weaver-girl-api` 新增
@@ -735,7 +745,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **192 项**（含上述 20 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
+引擎测试共计 **198 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
 
 ## native 方法的两条路径
 

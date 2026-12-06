@@ -339,6 +339,53 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void aRegisteredCallSiteSensorChecksAnArgumentAtARealCallSite() {
+    final java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver observer =
+        (source, sinkKind, argument, start, end) -> seen.add(sinkKind + ":" + source);
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.addObserver(observer);
+    com.github.cc11001100.weavergirl.api.probe.CallSiteSensor sensor =
+        new com.github.cc11001100.weavergirl.api.probe.CallSiteSensor() {
+          @Override
+          public java.util.List<CallSite> sites() {
+            return java.util.Collections.singletonList(
+                new CallSite(
+                    "java.lang.String",
+                    "valueOf",
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                    "probe-call",
+                    new int[] {0}));
+          }
+        };
+    com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setCallSiteSensors(
+        new com.github.cc11001100.weavergirl.api.probe.CallSiteSensor[] {sensor});
+    try {
+      registry.register(
+          new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+              "callsite-selector",
+              new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                      ProbeTarget.class.getName()),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+              new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+      installedTransformer = new WeaverTransformer(registry);
+      installedTransformer.install(instrumentation, true);
+
+      com.github.cc11001100.weavergirl.api.taint.Taint.openScope();
+      String value = "payload";
+      com.github.cc11001100.weavergirl.api.taint.Taint.tag(value, "http.parameter:q");
+      new ProbeTarget().callJdk(value);
+      assertTrue(
+          seen.stream().anyMatch(e -> e.equals("probe-call:http.parameter:q")),
+          "a registered CallSiteSensor must weave a sink at the caller: " + seen);
+    } finally {
+      com.github.cc11001100.weavergirl.api.taint.Taint.closeScope();
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(observer);
+      com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setCallSiteSensors(null);
+    }
+  }
+
+  @Test
   void aClassDependencyReportReachesAListener() {
     final java.util.Map<String, List<String>> reports =
         new java.util.concurrent.ConcurrentHashMap<>();

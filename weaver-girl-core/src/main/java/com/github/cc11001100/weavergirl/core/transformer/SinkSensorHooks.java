@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.core.transformer;
 
+import com.github.cc11001100.weavergirl.api.probe.CallSiteSensor;
 import com.github.cc11001100.weavergirl.api.probe.SinkSensor;
 
 /**
@@ -17,6 +18,8 @@ public final class SinkSensorHooks {
 
   private static volatile SinkSensor[] sensors = new SinkSensor[0];
 
+  private static volatile CallSiteSensor[] callSiteSensors = new CallSiteSensor[0];
+
   /**
    * Replaces the registered sensors.
    *
@@ -33,5 +36,23 @@ public final class SinkSensorHooks {
    */
   public static SinkSensor[] sensors() {
     return sensors;
+  }
+
+  /**
+   * Replaces the registered call-site sensors.
+   *
+   * @param next the sensors, or null for none
+   */
+  public static void setCallSiteSensors(CallSiteSensor[] next) {
+    callSiteSensors = next == null ? new CallSiteSensor[0] : next.clone();
+  }
+
+  /**
+   * The call-site sensors currently registered.
+   *
+   * @return a snapshot, never null
+   */
+  public static CallSiteSensor[] callSiteSensors() {
+    return callSiteSensors;
   }
 }
