@@ -261,12 +261,10 @@ public final class FieldAccessWeaver {
           super.visitMethodInsn(
               Opcodes.INVOKESTATIC, plan.hookOwner, plan.writeHook, WRITE_DESCRIPTOR, false);
           unbox(this, fieldType);
-          // The hook answered the value to store; the store still needs a receiver under it, so
-          // re-push it (or null for a static field).
-          if (isStatic) {
-            super.visitInsn(Opcodes.ACONST_NULL);
-            super.visitInsn(Opcodes.SWAP);
-          } else {
+          // The hook answered the value to store. An instance store still needs a receiver under
+          // it, so re-push it; a static store takes the value alone (pushing a null here would
+          // leave the operand stack one slot deep and fail verification).
+          if (!isStatic) {
             super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
             super.visitInsn(Opcodes.SWAP);
           }

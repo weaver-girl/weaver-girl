@@ -422,6 +422,10 @@ MemberAddition.add(classFile,
 `WeaverTransformer.installFieldAccessRewriter`，**必须在 `retransformNewlyMatching()` 之前注册**——
 后者对已加载类只扫一次，之后再加的 extra weaver 会整轮扫不到（这一条踩过）。
 
+静态字段（`getstatic`/`putstatic`）与实例字段走同一对 hook：静态读的 target 传 `null`，静态写
+不带接收者——这正是最容易写坏的一条（曾多压一个 `null`，验证器直接报错，实例字段的测试却全绿），
+现在有静态字段的用例钉住。
+
 开关是 `-Dweavergirl.weave.fieldAccess=true`（默认关）：它改写选中字段的每一次直接读写，只用
 accessor 的部署不该为此付钱。协议与 `FieldAccessHooks` 对齐，hook 收到字段身份
 `(target, owner, name, descriptor)`；`byName` 与 `byType` 的字段匹配器能转成计划，`ANNOTATION`
@@ -645,7 +649,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **161 项**（含上述 16 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **163 项**（含上述 16 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

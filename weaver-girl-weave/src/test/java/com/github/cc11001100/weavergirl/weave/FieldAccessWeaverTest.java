@@ -102,6 +102,57 @@ class FieldAccessWeaverTest {
   }
 
   @Test
+  void aStaticFieldReadIsRoutedAndTheHookCanReplaceTheValue() throws Exception {
+    appfixture.FieldHooks.events.setLength(0);
+    appfixture.FieldHooks.doubleOnWrite = false;
+    byte[] woven =
+        FieldAccessWeaver.weave(
+            classBytes(appfixture.StaticFieldHost.class),
+            Collections.singletonList(
+                new FieldAccessWeaver.Plan(
+                    appfixture.StaticFieldHost.class,
+                    "counter",
+                    appfixture.FieldHooks.class.getName().replace('.', '/'),
+                    "readHook",
+                    "writeHook")));
+    Class<?> hostType = load("appfixture.StaticFieldHost", woven);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+    // The woven class is its own definition: its static field is not the one on the parent loader.
+    java.lang.reflect.Field counter = hostType.getDeclaredField("counter");
+    counter.setInt(null, 5);
+
+    // readHook answers 1 regardless of what is stored; the field itself is untouched.
+    assertEquals(1, hostType.getMethod("readStatic").invoke(instance));
+    assertEquals(2, hostType.getMethod("bumpStatic").invoke(instance), "hook value + 1");
+    assertEquals(5, counter.getInt(null), "a read hook must not write the field");
+  }
+
+  @Test
+  void aStaticFieldWriteIsRoutedAndTheHookCanReplaceTheValue() throws Exception {
+    appfixture.FieldHooks.events.setLength(0);
+    appfixture.FieldHooks.doubleOnWrite = true;
+    byte[] woven =
+        FieldAccessWeaver.weave(
+            classBytes(appfixture.StaticFieldHost.class),
+            Collections.singletonList(
+                new FieldAccessWeaver.Plan(
+                    appfixture.StaticFieldHost.class,
+                    "counter",
+                    appfixture.FieldHooks.class.getName().replace('.', '/'),
+                    "readHook",
+                    "writeHook")));
+    Class<?> hostType = load("appfixture.StaticFieldHost", woven);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    hostType.getMethod("writeStatic", int.class).invoke(instance, 21);
+    assertEquals(
+        42,
+        hostType.getDeclaredField("counter").getInt(null),
+        "the hook's value must be stored");
+    appfixture.FieldHooks.doubleOnWrite = false;
+  }
+
+  @Test
   void anUnrelatedFieldIsLeftAlone() throws Exception {
     byte[] original = classBytes(appfixture.FieldHost.class);
     byte[] woven =
