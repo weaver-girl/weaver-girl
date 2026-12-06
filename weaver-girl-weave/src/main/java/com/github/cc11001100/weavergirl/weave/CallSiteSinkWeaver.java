@@ -52,6 +52,7 @@ public final class CallSiteSinkWeaver {
     private final String calleeDescriptor;
     private final String sinkKind;
     private final int[] argumentIndexes;
+    private final boolean returnValue;
 
     /**
      * Creates a plan.
@@ -68,11 +69,32 @@ public final class CallSiteSinkWeaver {
         String calleeDescriptor,
         String sinkKind,
         int[] argumentIndexes) {
+      this(calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, false);
+    }
+
+    /**
+     * Creates a plan, optionally checking the call's return value.
+     *
+     * @param calleeOwner the callee owner's internal name, or null for any
+     * @param calleeName the callee name, or null for any
+     * @param calleeDescriptor the callee descriptor, or null for any
+     * @param sinkKind the sink label
+     * @param argumentIndexes the positions to check, or null for all
+     * @param returnValue true to check the value the call returned
+     */
+    public Plan(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String sinkKind,
+        int[] argumentIndexes,
+        boolean returnValue) {
       this.calleeOwner = calleeOwner;
       this.calleeName = calleeName;
       this.calleeDescriptor = calleeDescriptor;
       this.sinkKind = sinkKind;
       this.argumentIndexes = argumentIndexes == null ? null : argumentIndexes.clone();
+      this.returnValue = returnValue;
     }
 
     boolean selects(String owner, String name, String descriptor) {
@@ -293,6 +315,36 @@ public final class CallSiteSinkWeaver {
             super.visitVarInsn(loadOpcode(arguments[i]), slots[i]);
           }
           super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+          if (plan.returnValue) {
+            checkReturnValue(plan.sinkKind, calleeDesc, cursor);
+          }
+        }
+
+        /**
+         * Checks the value the call returned.
+         *
+         * <p>{@code cursor} is the first free slot after every parked argument, so a category-2
+         * return (a {@code long} key, a {@code double} score) has room without touching a body
+         * local. A {@code void} call has nothing to check and is skipped.
+         */
+        private void checkReturnValue(String sinkKind, String calleeDesc, int firstFree) {
+          Type returnType = Type.getReturnType(calleeDesc);
+          if (returnType.getSort() == Type.VOID) {
+            return;
+          }
+          // [return] -> park -> [sinkKind, boxedReturn] -> check -> reload.
+          super.visitVarInsn(returnType.getOpcode(Opcodes.ISTORE), firstFree);
+          super.visitLdcInsn(sinkKind);
+          super.visitInsn(Opcodes.ICONST_1);
+          super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+          super.visitInsn(Opcodes.DUP);
+          super.visitInsn(Opcodes.ICONST_0);
+          super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), firstFree);
+          box(returnType);
+          super.visitInsn(Opcodes.AASTORE);
+          super.visitMethodInsn(Opcodes.INVOKESTATIC, TAINT_OWNER, "sink", SINK_DESCRIPTOR, false);
+          super.visitInsn(Opcodes.POP);
+          super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), firstFree);
         }
 
         private boolean contains(int[] indexes, int value) {

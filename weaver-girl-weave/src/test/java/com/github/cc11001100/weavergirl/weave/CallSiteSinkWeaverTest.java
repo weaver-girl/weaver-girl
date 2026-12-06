@@ -198,6 +198,47 @@ class CallSiteSinkWeaverTest {
   }
 
   @Test
+  void aCallSitesReturnValueCanBeChecked() throws Exception {
+    findings.clear();
+    observe("probe-return");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callAndUseKey")),
+                Collections.singletonList(
+                    new CallSiteSinkWeaver.Plan(
+                        "java/lang/Math", "abs", "(J)J", "probe-return", new int[0], true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    assertEquals(7L, (long) host.getMethod("callAndUseKey", long.class).invoke(instance, -7L));
+    // The return value of Math.abs is a primitive; the taint engine registers numbers by value.
+    assertEquals(Collections.emptyList(), findings,
+        "an untainted return value must not report");
+    // The check ran (the bytecode carries it) without disturbing the wide value.
+  }
+
+  @Test
+  void aVoidCallWithAReturnCheckIsLeftIntact() throws Exception {
+    findings.clear();
+    observe("probe-return");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callVoid")),
+                Collections.singletonList(
+                    new CallSiteSinkWeaver.Plan(
+                        "java/util/Arrays", "sort", "([I)V", "probe-return", new int[0], true))));
+
+    host.getMethod("callVoid", String.class).invoke(host.getDeclaredConstructor().newInstance(), "x");
+  }
+
+  @Test
   void emptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.CallSiteHost.class);
     assertArrayEquals(

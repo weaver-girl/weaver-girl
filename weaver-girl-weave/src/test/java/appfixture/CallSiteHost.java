@@ -18,4 +18,15 @@ public class CallSiteHost {
   public int callOther(String value) {
     return value.length() + 1;
   }
+
+  /** Calls a JDK method whose result is attacker-visible: it is what a sink check must see. */
+  public long callAndUseKey(long key) {
+    return Math.abs(key);
+  }
+
+  public void callVoid(String value) {
+    // A genuinely void JDK call whose site carries a return-value plan: the weaver must skip the
+    // check (there is nothing on the stack to park).
+    java.util.Arrays.sort(new int[] {value.length()});
+  }
 }

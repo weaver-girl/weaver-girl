@@ -36,6 +36,7 @@ public interface CallSiteSensor {
     private final String calleeDescriptor;
     private final String sinkKind;
     private final int[] argumentIndexes;
+    private final boolean returnValue;
 
     /**
      * Creates one call-site check.
@@ -52,11 +53,41 @@ public interface CallSiteSensor {
         String calleeDescriptor,
         String sinkKind,
         int[] argumentIndexes) {
+      this(calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, false);
+    }
+
+    /**
+     * Creates one call-site check, optionally checking the call's return value.
+     *
+     * @param calleeOwner the callee's dotted owner
+     * @param calleeName the callee's method name
+     * @param calleeDescriptor the callee's JVM descriptor, or null to match any overload
+     * @param sinkKind the sink label recorded in the finding
+     * @param argumentIndexes the parameter positions to check, or null for none
+     * @param returnValue true to check the value the call returned
+     */
+    public CallSite(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String sinkKind,
+        int[] argumentIndexes,
+        boolean returnValue) {
       this.calleeOwner = calleeOwner;
       this.calleeName = calleeName;
       this.calleeDescriptor = calleeDescriptor;
       this.sinkKind = sinkKind;
       this.argumentIndexes = argumentIndexes == null ? null : argumentIndexes.clone();
+      this.returnValue = returnValue;
+    }
+
+    /**
+     * Whether the call's return value is checked.
+     *
+     * @return true for a return-value check
+     */
+    public boolean checksReturnValue() {
+      return returnValue;
     }
 
     /**
