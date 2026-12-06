@@ -27,6 +27,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | ARRAY element read / write / length | (no direct event) | `ArrayAccessWeaver` | weaver-girl only |
 | TYPE CHECK (`instanceof` / `checkcast`) | (no direct event) | `TypeCheckWeaver` | weaver-girl only |
 | CONSTANT (`ldc` String) | (no direct event) | `ConstantWeaver` (may replace the literal) | weaver-girl only |
+| NUMERIC CONSTANT (`iconst`/`bipush`/`ldc` int, long, float, double) | (no direct event) | `NumericConstantWeaver` — each literal with the opcode that encoded it, read-only | weaver-girl only |
 | CLASS CONSTANT (`ldc` Class/`MethodType`) | (no direct event) | `ClassConstantWeaver` — reports the descriptor of every `Type` constant, read-only | weaver-girl only |
 | METHOD HANDLE / CONDY (`ldc` `Handle`/`ConstantDynamic`) | (no direct event) | `DynamicConstantWeaver` — the handle's target and kind tag; the condy's name/descriptor and bootstrap, read-only | weaver-girl only |
 | MONITOR enter / exit | (no direct event) | `MonitorWeaver` (block form; `ACC_SYNCHRONIZED` unwrapping on the definition path) | weaver-girl only |
@@ -109,9 +110,10 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    A fourth round filled the remaining gaps: `AllocationWeaver`'s constructed hook (a `new`
    object's identity after `<init>`, observable without weaving the allocated class),
    `LocalWeaver`'s reference loads/stores, `SwitchWeaver`'s arm hook (which jump-table entry a
-   switch took, the multi-way counterpart of `BranchWeaver`), and `CallArgsWeaver`'s constructor
-   call sites — the primitive behind seeing `new File(userInput)` without weaving the JDK. All run
-   through the generic
+   switch took, the multi-way counterpart of `BranchWeaver`), `CallArgsWeaver`'s constructor call
+   sites — the primitive behind seeing `new File(userInput)` without weaving the JDK — and
+   `NumericConstantWeaver` (every numeric literal with its encoding opcode), which completes the
+   instruction families. All run through the generic
    `SelfTransformer.addExtraWeaver` extension point, so they apply on both the definition and
    retransform paths without a bespoke planner per capability.
 2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C

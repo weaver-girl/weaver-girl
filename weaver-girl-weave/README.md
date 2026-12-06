@@ -515,6 +515,14 @@ name/descriptor 以及 bootstrap 的 owner/name/参数个数。常量照常解�
 测试用 ASM 现场生成带 `ldc Handle` 与 `ldc condy` 的类，验证值仍能解析；condy 用例在
 JDK 11 以下自动跳过（class-file version 55 是 JVM 约束，不是 weaver 的）。
 
+### 数值常量（`NumericConstantWeaver`）
+
+`iconst_*`/`lconst_*`/`fconst_*`/`dconst_*`/`bipush`/`sipush`/`ldc` 是一条条把字面量压栈的指令，
+没有任何调用可 Hook。该 weaver 在原指令之前压一份同样的值、装箱、上报（方法名、JVM opcode、
+值），原指令照常执行——只读，不替换。opcode 保留下来是因为同一个值可能有很多编码
+（0 是 `iconst_0`，100000 是 `ldc`），只报值会丢掉这个信息。这是"硬编码端口、超时、加密常量"
+一类审计的原始信号。
+
 ### 同步块（`MonitorWeaver`）
 
 `monitorenter` 前上报（dup 一份对象给 hook），`monitorexit` 后上报。`ACC_SYNCHRONIZED` 方法没有
@@ -622,7 +630,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **152 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **160 项**（含上述 16 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
