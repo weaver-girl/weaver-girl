@@ -22,6 +22,12 @@ import org.objectweb.asm.Type;
  * the call site's identity: the bootstrap owner and name (a lambda's {@code LambdaMetafactory}, a
  * string concat's {@code StringConcatFactory}…), and the site's own name and descriptor.
  *
+ * <p>An optional second hook reports each bootstrap argument. For a lambda that is the missing
+ * piece: the bootstrap is always {@code LambdaMetafactory}, and the <em>implementation method</em>
+ * the lambda body dispatches to is one of the arguments (a {@code Handle}), so this is the only
+ * place its identity is visible. Arguments are reported as a kind ({@code H} handle, {@code T}
+ * type, {@code S} string, {@code N} number), an owner, a name and a descriptor.
+ *
  * <p>The result of a value-returning site is parked past the method's parameters while the report
  * runs, then restored, so the site's result reaches the caller unchanged.
  *
@@ -44,9 +50,10 @@ public final class IndifiedCallWeaver {
     private final String methodDescriptor;
     private final String hookOwner;
     private final String bootstrapHook;
+    private final String argumentHook;
 
     /**
-     * Creates a plan.
+     * Creates a plan without bootstrap-argument reporting.
      *
      * @param methodName the method name, or null for any
      * @param methodDescriptor the descriptor, or null for any
@@ -55,10 +62,32 @@ public final class IndifiedCallWeaver {
      */
     public Plan(
         String methodName, String methodDescriptor, String hookOwner, String bootstrapHook) {
+      this(methodName, methodDescriptor, hookOwner, bootstrapHook, null);
+    }
+
+    /**
+     * Creates a plan, optionally reporting each bootstrap argument.
+     *
+     * @param methodName the method name, or null for any
+     * @param methodDescriptor the descriptor, or null for any
+     * @param hookOwner the hook holder's internal name
+     * @param bootstrapHook the hook name
+     * @param argumentHook the hook for each bootstrap argument, or null. Descriptor {@code
+     *     (Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;
+     *     Ljava/lang/String;)V}: call-site name, argument index, kind ({@code H} handle, {@code T}
+     *     type, {@code S} string, {@code N} number), owner, name, descriptor
+     */
+    public Plan(
+        String methodName,
+        String methodDescriptor,
+        String hookOwner,
+        String bootstrapHook,
+        String argumentHook) {
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.hookOwner = hookOwner;
       this.bootstrapHook = bootstrapHook;
+      this.argumentHook = argumentHook;
     }
 
     boolean selects(String name, String descriptor) {
@@ -171,9 +200,63 @@ public final class IndifiedCallWeaver {
               plan.bootstrapHook,
               "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
               false);
+          if (plan.argumentHook != null) {
+            for (int i = 0; i < arguments.length; i++) {
+              reportArgument(name, i, arguments[i]);
+            }
+          }
           if (parked >= 0) {
             super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), parked);
           }
+        }
+
+        /** [call-site name, index, kind, owner, name, descriptor] before the actual call. */
+        private void reportArgument(String siteName, int index, Object argument) {
+          final String kind;
+          final String owner;
+          final String argumentName;
+          final String argumentDescriptor;
+          if (argument instanceof Handle) {
+            Handle handle = (Handle) argument;
+            kind = "H";
+            owner = handle.getOwner();
+            argumentName = handle.getName();
+            argumentDescriptor = handle.getDesc();
+          } else if (argument instanceof Type) {
+            kind = "T";
+            owner = "";
+            argumentName = "";
+            argumentDescriptor = ((Type) argument).getDescriptor();
+          } else if (argument instanceof String) {
+            kind = "S";
+            owner = "";
+            argumentName = "";
+            argumentDescriptor = (String) argument;
+          } else if (argument instanceof Integer
+              || argument instanceof Long
+              || argument instanceof Float
+              || argument instanceof Double) {
+            kind = "N";
+            owner = "";
+            argumentName = "";
+            argumentDescriptor = String.valueOf(argument);
+          } else {
+            return;
+          }
+          wovenAnything = true;
+          super.visitLdcInsn(siteName);
+          super.visitLdcInsn(index);
+          super.visitLdcInsn(kind);
+          super.visitLdcInsn(owner);
+          super.visitLdcInsn(argumentName);
+          super.visitLdcInsn(argumentDescriptor);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC,
+              plan.hookOwner,
+              plan.argumentHook,
+              "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+                  + "Ljava/lang/String;)V",
+              false);
         }
       };
     }

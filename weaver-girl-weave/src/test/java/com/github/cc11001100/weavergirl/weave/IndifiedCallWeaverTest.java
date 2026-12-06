@@ -89,6 +89,42 @@ class IndifiedCallWeaverTest {
   }
 
   @Test
+  void aLambdasImplementationMethodIsVisibleInTheBootstrapArguments() throws Exception {
+    appfixture.IndyHooks.events.setLength(0);
+    Class<?> hostType =
+        load(
+            "appfixture.IndyHost",
+            IndifiedCallWeaver.weave(
+                classBytes(appfixture.IndyHost.class),
+                Collections.singletonList(
+                    new IndifiedCallWeaver.Plan(
+                        "lambda",
+                        null,
+                        appfixture.IndyHooks.class.getName().replace('.', '/'),
+                        "site",
+                        "argument"))));
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    java.util.function.Supplier<?> supplier =
+        (java.util.function.Supplier<?>) hostType.getMethod("lambda", String.class)
+            .invoke(instance, "v");
+    assertEquals("lambda:v", supplier.get());
+    String report = appfixture.IndyHooks.events.toString();
+    // LambdaMetafactory.metafactory's three arguments, in order: the SAM method type, the
+    // implementation method handle, and the instantiated method type.
+    assertTrue(
+        report.contains("get[0]=T:()Ljava/lang/Object;"),
+        "the SAM method type is a bootstrap argument: " + report);
+    assertTrue(
+        report.contains(
+            "get[1]=H:appfixture/IndyHost.lambda$lambda$0(Ljava/lang/String;)Ljava/lang/String;"),
+        "the lambda's implementation method is a bootstrap argument: " + report);
+    assertTrue(
+        report.contains("get[2]=T:()Ljava/lang/String;"),
+        "the instantiated method type is a bootstrap argument: " + report);
+  }
+
+  @Test
   void aMethodNoPlanSelectsIsLeftAlone() throws Exception {
     byte[] original = classBytes(appfixture.IndyHost.class);
     byte[] woven =

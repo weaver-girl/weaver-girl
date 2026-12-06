@@ -533,6 +533,11 @@ lambda（`LambdaMetafactory`）、字符串拼接（`StringConcatFactory`，JDK 
 调用点链接完成后上报 bootstrap 的 owner/name 与调用点自身的 name/descriptor。有返回值的点先把结果
 存到方法局部变量之外的空槽，再上报并恢复。
 
+可选的第二个 hook 逐个上报 bootstrap 参数（`Plan` 的五参构造器）：lambda 的实现方法就在参数里，
+而且是一个 `Handle`——调用点钩子只能看到 `LambdaMetafactory`，只有看参数才能知道 lambda 体到底
+分派到哪个方法。参数按 kind 分类：`H` 方法句柄（owner/name/descriptor）、`T` 类型
+（`Type`/`MethodType` 的描述符）、`S` 字符串、`N` 数值，写进类的常量表上报，运行期零分配。
+
 ### 调用点实参（`CallArgsWeaver`）
 
 JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `java.*` 里，永远无法被织入，
@@ -597,7 +602,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 可靠地区分这个窗口需要额外的未初始化类型分析；引用数据流已由字段、数组、调用点、返回点几个
 weaver 覆盖。`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **143 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **144 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
