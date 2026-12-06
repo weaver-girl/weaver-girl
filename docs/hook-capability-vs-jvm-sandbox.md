@@ -35,7 +35,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | LOOP back-edge | (no direct event) | `LoopWeaver` — a backward jump is a loop re-entry; a method with no back-edge cannot loop | weaver-girl only |
 | SWITCH dispatch key | (no direct event) | `SwitchWeaver` — the key a `tableswitch`/`lookupswitch` dispatches on | weaver-girl only |
 | CONDITIONAL BRANCH outcome | (no direct event) | `BranchWeaver` — each `if*` reports `taken` 0/1 for its site, so branch coverage and a decision trace are observable | weaver-girl only |
-| NUMERIC LOCAL read / write | (no direct event) | `LocalWeaver` — `ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`, their stores and `IINC`, with slot and value; references excluded (uninitialized-reference window) | weaver-girl only |
+| LOCAL read / write | (no direct event) | `LocalWeaver` — `ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`, their stores and `IINC`, plus `ALOAD`/`ASTORE` in methods without a `NEW` (where no slot can hold an uninitialized reference), with slot and value | weaver-girl only |
 | NATIVE method entry/exit | renamed proxy + `setNativeMethodPrefix` | `NativeMethodWeaver` (library natives) **and** `NativeHookRegistry` + JVMTI bridge (any native bound after the bridge loads) | both |
 
 ## Native-layer design difference (important)
@@ -100,7 +100,8 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    explicitly cannot instrument), `ArrayAccessWeaver`, and `LoopWeaver` (back-edges). A third
    round closed the remaining instruction families: `SwitchWeaver` (dispatch key),
    `BranchWeaver` (the taken/not-taken outcome of every `if*`), `LocalWeaver` (numeric local
-   reads/writes and `IINC`), `TypeCheckWeaver` (`instanceof`/`checkcast`), `CallReturnWeaver` (a
+   reads/writes and `IINC`, plus reference loads/stores wherever the verifier guarantees the value
+   is initialized), `TypeCheckWeaver` (`instanceof`/`checkcast`), `CallReturnWeaver` (a
    JDK call's return value at the caller), `CallArgsWeaver` (its arguments), and
    `ClassConstantWeaver` (the `Class`/`MethodType` constants `ConstantWeaver` leaves alone),
    `DynamicConstantWeaver` (`ldc` `Handle` / `ConstantDynamic`), and `IndifiedCallWeaver`'s

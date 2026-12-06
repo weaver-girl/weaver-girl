@@ -598,11 +598,15 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 `ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`、对应的 store，以及 `IINC`（方法名、槽号、opcode、值，按 opcode
 装箱）。读是"先压上报参数、再 load、装箱、调 hook、最后再 load 一次"，原指令序列不变；写是"先
 存进方法体局部变量之外的槽、上报、再装回并执行原 store"，变量在 hook 跑完之后才被赋值。
-`ALOAD`/`ASTORE` 故意不碰：`NEW` 与 `<init>` 之间是未初始化引用，传给 hook 会被验证器拒绝，
-可靠地区分这个窗口需要额外的未初始化类型分析；引用数据流已由字段、数组、调用点、返回点几个
-weaver 覆盖。`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **144 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
+`ALOAD`/`ASTORE` 也上报（引用本身作为 `Object` 传参，不装箱），但有一个验证器硬约束：
+`NEW` 与 `<init>` 之间是未初始化引用，传给 hook 会被拒绝。该 weaver 不加载类、也不做完整的类型
+分析，而是用一条可证明的规则保持 sound：未初始化值只可能来自**本方法内的 `NEW`** 或构造器里的
+`uninitializedThis`，所以"方法里没有 `NEW` 且不是 `<init>`"时，引用槽必定已初始化，可以安全上报；
+含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
+`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
+
+引擎测试共计 **146 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

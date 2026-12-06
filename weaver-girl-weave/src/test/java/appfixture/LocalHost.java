@@ -1,6 +1,6 @@
 package appfixture;
 
-/** Local-variable shapes: int/long/float/double copies, iinc, and a reference-only method. */
+/** Local-variable shapes: primitive copies, iinc, reference copies, and an allocation. */
 public class LocalHost {
   public int copyAndAdd(int value) {
     int copy = value;
@@ -29,5 +29,17 @@ public class LocalHost {
 
   public String identity(String value) {
     return value;
+  }
+
+  public String storeAndReturn(String value) {
+    String copy = value;
+    return copy;
+  }
+
+  /** Numeric locals plus an allocation: its reference locals must be left alone. */
+  public int createsAnObject(int value) {
+    int doubled = value * 2;
+    Object created = new Object();
+    return created != null ? doubled : -1;
   }
 }

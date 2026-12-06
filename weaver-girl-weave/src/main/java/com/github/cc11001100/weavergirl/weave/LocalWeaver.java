@@ -1,8 +1,10 @@
 package com.github.cc11001100.weavergirl.weave;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -10,14 +12,15 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 /**
- * Observes reads and writes of a method's numeric local-variable slots.
+ * Observes reads and writes of a method's local-variable slots.
  *
  * <p>A method-level hook sees parameters and the result; it cannot see the intermediate variables a
- * method keeps its working state in. This weaver reports every {@code ILOAD}/{@code LLOAD}/{@code
- * FLOAD}/{@code DLOAD} and the matching stores, plus every {@code IINC}, with the method name, the
- * slot index, the opcode, and the value read or written. It is the primitive behind a "where did
- * this counter go" trace and the last uncovered instruction family next to fields, arrays, calls and
- * branches.
+ * method keeps its working state in. This weaver reports every numeric load ({@code ILOAD}/{@code
+ * LLOAD}/{@code FLOAD}/{@code DLOAD}) and the matching stores, every {@code IINC}, and — where the
+ * verifier allows it — every reference load/store ({@code ALOAD}/{@code ASTORE}), with the method
+ * name, the slot index, the opcode, and the value read or written. It is the primitive behind a
+ * "where did this value go" trace and the last uncovered instruction family next to fields, arrays,
+ * calls and branches.
  *
  * <p>A load is reported by pushing the report arguments first, loading the slot, boxing, calling the
  * hook, then loading the slot again — the value was never consumed, so the method's own instruction
@@ -25,11 +28,13 @@ import org.objectweb.asm.Opcodes;
  * replayed: the variable is assigned only after the hook ran, so the hook observes the new value
  * before it is visible.
  *
- * <p>Reference loads and stores ({@code ALOAD}/{@code ASTORE}) are deliberately not touched. The
- * window between a {@code NEW} and its {@code <init>} holds an uninitialized reference; passing it
- * to a hook is a verification error, and distinguishing that window reliably needs an uninitialized
- * type analysis this weaver does not carry. Reference data flow is already observable at the field,
- * array, call-site and return-site weavers.
+ * <p>References carry a verifier constraint: between a {@code NEW} and its {@code <init>} the
+ * reference is uninitialized, and passing it to a hook is a verification error. This weaver stays
+ * sound without loading any class or carrying a full type analysis: an uninitialized value can only
+ * come from a {@code NEW} in the same method or from {@code uninitializedThis} in a constructor, so
+ * reference loads/stores are reported in methods that contain no {@code NEW} and are not {@code
+ * <init>}. A method that constructs an object still gets its numeric locals reported. For javac
+ * output this loses little: javac emits no reference store before the constructor returns.
  *
  * <p>{@code <clinit>} is skipped: a static initializer runs during class linkage, where a hook could
  * turn a linkage error into an {@code ExceptionInInitializerError}.
@@ -39,14 +44,14 @@ import org.objectweb.asm.Opcodes;
 public final class LocalWeaver {
 
   /**
-   * One method whose numeric local slots are reported.
+   * One method whose local slots are reported.
    *
    * @param methodName the method name, or null for every method
    * @param methodDescriptor the descriptor, or null for any
    * @param hookOwner the internal name of the hook holder
    * @param localHook the hook called for each read and write, descriptor {@code
    *     (Ljava/lang/String;IILjava/lang/Object;)V}: the method name, the slot index, the JVM opcode,
-   *     and the boxed value (an {@code Integer} for byte/short/char/boolean/int)
+   *     and the value (boxed for a primitive, the reference itself otherwise)
    */
   public static final class Plan {
     private final String methodName;
@@ -101,8 +106,10 @@ public final class LocalWeaver {
             return "java/lang/Object";
           }
         };
-    // Pre-read each method's local count, so a stored value can be parked past every body local.
+    // Pre-read each method's local count (so a stored value can be parked past every body local) and
+    // whether it allocates (an uninitialized reference is only possible where something is NEW-ed).
     final Map<String, Integer> maxLocals = new HashMap<>();
+    final Set<String> createsObjects = new HashSet<>();
     reader.accept(
         new ClassVisitor(Opcodes.ASM9) {
           @Override
@@ -110,30 +117,48 @@ public final class LocalWeaver {
               int access, String name, String descriptor, String signature, String[] exceptions) {
             final String key = name + descriptor;
             return new MethodVisitor(Opcodes.ASM9) {
+              private boolean sawNew;
+
+              @Override
+              public void visitTypeInsn(int opcode, String type) {
+                if (opcode == Opcodes.NEW) {
+                  sawNew = true;
+                }
+              }
+
               @Override
               public void visitMaxs(int maxStack, int maxLocalsCount) {
                 maxLocals.put(key, maxLocalsCount);
+                if (sawNew) {
+                  createsObjects.add(key);
+                }
               }
             };
           }
         },
         ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
-    Adapter adapter = new Adapter(writer, plans, maxLocals);
+    Adapter adapter = new Adapter(writer, plans, maxLocals, createsObjects);
     // EXPAND_FRAMES so the writer rebuilds a consistent StackMapTable after the inserted calls.
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
     return adapter.wovenAnything ? writer.toByteArray() : classFile;
   }
 
-  /** Reports each numeric local read, write and increment of a selected method. */
+  /** Reports each local read, write and increment of a selected method. */
   private static final class Adapter extends ClassVisitor {
     private final List<Plan> plans;
     private final Map<String, Integer> maxLocals;
+    private final Set<String> createsObjects;
     boolean wovenAnything;
 
-    Adapter(ClassVisitor next, List<Plan> plans, Map<String, Integer> maxLocals) {
+    Adapter(
+        ClassVisitor next,
+        List<Plan> plans,
+        Map<String, Integer> maxLocals,
+        Set<String> createsObjects) {
       super(Opcodes.ASM9, next);
       this.plans = plans;
       this.maxLocals = maxLocals;
+      this.createsObjects = createsObjects;
     }
 
     @Override
@@ -157,12 +182,38 @@ public final class LocalWeaver {
       final Plan plan = selected;
       final String methodName = name;
       final int firstFree = maxLocals.containsKey(name + descriptor) ? maxLocals.get(name + descriptor) : -1;
+      // An uninitialized reference is only possible where a NEW runs (or uninitializedThis, in a
+      // constructor); elsewhere the verifier guarantees the slot's value is a real object.
+      final boolean referencesSafe =
+          !createsObjects.contains(name + descriptor) && !"<init>".equals(name);
       return new MethodVisitor(Opcodes.ASM9, next) {
         @Override
         public void visitVarInsn(int opcode, int var) {
           int sort = primitiveSort(opcode);
           if (sort == 0) {
-            // ALOAD/ASTORE/RET: see the class javadoc for why references are left alone.
+            if ((opcode != Opcodes.ALOAD && opcode != Opcodes.ASTORE) || !referencesSafe) {
+              // RET, or a reference in a method that may hold an uninitialized one: leave it.
+              super.visitVarInsn(opcode, var);
+              return;
+            }
+            if (opcode == Opcodes.ALOAD) {
+              wovenAnything = true;
+              pushReport(opcode, var);
+              super.visitVarInsn(opcode, var);
+              invokeHook();
+              super.visitVarInsn(opcode, var);
+              return;
+            }
+            if (firstFree < 0) {
+              super.visitVarInsn(opcode, var);
+              return;
+            }
+            wovenAnything = true;
+            super.visitVarInsn(opcode, firstFree);
+            pushReport(opcode, var);
+            super.visitVarInsn(Opcodes.ALOAD, firstFree);
+            invokeHook();
+            super.visitVarInsn(Opcodes.ALOAD, firstFree);
             super.visitVarInsn(opcode, var);
             return;
           }

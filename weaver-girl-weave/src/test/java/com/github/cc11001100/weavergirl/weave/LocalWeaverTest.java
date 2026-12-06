@@ -8,7 +8,7 @@ import java.util.Collections;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Opcodes;
 
-/** Behavioural tests for numeric local-slot reporting. */
+/** Behavioural tests for local-slot reporting. */
 class LocalWeaverTest {
 
   private static byte[] classBytes(Class<?> type) throws IOException {
@@ -131,14 +131,45 @@ class LocalWeaverTest {
   }
 
   @Test
-  void aReferenceOnlyMethodReportsNothing() throws Exception {
+  void aReferenceLoadIsReportedWhenTheMethodCannotHoldAnUninitializedOne() throws Exception {
     appfixture.LocalHooks.events.setLength(0);
     Class<?> hostType = weave("identity");
     Object instance = hostType.getDeclaredConstructor().newInstance();
 
-    // aload_1; areturn — ALOAD is intentionally left alone.
+    // aload_1; areturn — no NEW, so the reference is provably initialized.
     assertEquals("x", hostType.getMethod("identity", String.class).invoke(instance, "x"));
-    assertEquals("", events());
+    assertEquals("identity#1:" + Opcodes.ALOAD + "=x,", events());
+  }
+
+  @Test
+  void aReferenceStoreIsParkedAndReportedThenReplayed() throws Exception {
+    appfixture.LocalHooks.events.setLength(0);
+    Class<?> hostType = weave("storeAndReturn");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    // aload_1; astore_2; aload_2; areturn
+    assertEquals("v", hostType.getMethod("storeAndReturn", String.class).invoke(instance, "v"));
+    assertEquals(
+        "storeAndReturn#1:" + Opcodes.ALOAD + "=v,"
+            + "storeAndReturn#2:" + Opcodes.ASTORE + "=v,"
+            + "storeAndReturn#2:" + Opcodes.ALOAD + "=v,",
+        events());
+  }
+
+  @Test
+  void aMethodThatAllocatesReportsNumericLocalsButNotReferences() throws Exception {
+    appfixture.LocalHooks.events.setLength(0);
+    Class<?> hostType = weave("createsAnObject");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    // A NEW in the body means a slot could hold an uninitialized reference: aload_3/astore_3 stay
+    // untouched, while the numeric locals are still reported.
+    assertEquals(14, (int) hostType.getMethod("createsAnObject", int.class).invoke(instance, 7));
+    assertEquals(
+        "createsAnObject#1:" + Opcodes.ILOAD + "=7,"
+            + "createsAnObject#2:" + Opcodes.ISTORE + "=14,"
+            + "createsAnObject#2:" + Opcodes.ILOAD + "=14,",
+        events());
   }
 
   @Test
