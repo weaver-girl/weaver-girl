@@ -557,7 +557,13 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 在每个回边跳转前上报方法名与站点序号（栈中性，不改变分支）。`for`/`while`/`do-while`/带标签
 `continue` 一视同仁。没有回边的方法不可能循环——这是死循环诊断最便宜的信号。
 
-引擎测试共计 **113 项**（含上述 10 个指令级 weaver 的测试），全部为零失败。
+### switch 分派（`SwitchWeaver`）
+
+`tableswitch` / `lookupswitch` 是一条指令、多个后继：枚举分派、字符串哈希 switch、状态机都在这里
+做决定，方法钩子和调用点钩子都看不见。该 weaver 在指令前存下 key、上报（方法名、站点序号、key）、
+再装回 key 让原 switch 照常执行。一个方法里多个 switch 用站点序号区分。
+
+引擎测试共计 **118 项**（含上述 11 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

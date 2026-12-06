@@ -31,6 +31,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver` | weaver-girl only |
 | INVOKEDYNAMIC call site | (no direct event) | `IndifiedCallWeaver` — the only way to see a lambda body / `StringConcatFactory` / record method dispatch | weaver-girl only |
 | LOOP back-edge | (no direct event) | `LoopWeaver` — a backward jump is a loop re-entry; a method with no back-edge cannot loop | weaver-girl only |
+| SWITCH dispatch key | (no direct event) | `SwitchWeaver` — the key a `tableswitch`/`lookupswitch` dispatches on | weaver-girl only |
 | NATIVE method entry/exit | renamed proxy + `setNativeMethodPrefix` | `NativeMethodWeaver` (library natives) **and** `NativeHookRegistry` + JVMTI bridge (any native bound after the bridge loads) | both |
 
 ## Native-layer design difference (important)
