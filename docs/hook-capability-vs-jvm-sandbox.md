@@ -33,6 +33,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | LOOP back-edge | (no direct event) | `LoopWeaver` — a backward jump is a loop re-entry; a method with no back-edge cannot loop | weaver-girl only |
 | SWITCH dispatch key | (no direct event) | `SwitchWeaver` — the key a `tableswitch`/`lookupswitch` dispatches on | weaver-girl only |
 | CONDITIONAL BRANCH outcome | (no direct event) | `BranchWeaver` — each `if*` reports `taken` 0/1 for its site, so branch coverage and a decision trace are observable | weaver-girl only |
+| NUMERIC LOCAL read / write | (no direct event) | `LocalWeaver` — `ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`, their stores and `IINC`, with slot and value; references excluded (uninitialized-reference window) | weaver-girl only |
 | NATIVE method entry/exit | renamed proxy + `setNativeMethodPrefix` | `NativeMethodWeaver` (library natives) **and** `NativeHookRegistry` + JVMTI bridge (any native bound after the bridge loads) | both |
 
 ## Native-layer design difference (important)

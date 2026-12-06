@@ -571,7 +571,17 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 语义不变。上报内容是（方法名、站点序号、JVM opcode、是否跳转），`GOTO` 不插桩（没有两种结果）。
 这是分支覆盖、"为什么走了这条路径"和决策轨迹的原语；jvm-sandbox 与 ByteBuddy 都没有对应能力。
 
-引擎测试共计 **124 项**（含上述 12 个指令级 weaver 的测试），全部为零失败。
+### 局部变量读写（`LocalWeaver`）
+
+方法的中间状态都在局部变量槽里：循环计数器、累加器、临时结果。该 weaver 上报每个
+`ILOAD`/`LLOAD`/`FLOAD`/`DLOAD`、对应的 store，以及 `IINC`（方法名、槽号、opcode、值，按 opcode
+装箱）。读是"先压上报参数、再 load、装箱、调 hook、最后再 load 一次"，原指令序列不变；写是"先
+存进方法体局部变量之外的槽、上报、再装回并执行原 store"，变量在 hook 跑完之后才被赋值。
+`ALOAD`/`ASTORE` 故意不碰：`NEW` 与 `<init>` 之间是未初始化引用，传给 hook 会被验证器拒绝，
+可靠地区分这个窗口需要额外的未初始化类型分析；引用数据流已由字段、数组、调用点、返回点几个
+weaver 覆盖。`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
+
+引擎测试共计 **130 项**（含上述 13 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
