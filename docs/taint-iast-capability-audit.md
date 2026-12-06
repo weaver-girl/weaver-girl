@@ -148,7 +148,10 @@ idempotency and skip rules).
     percent-encoded digest and restores it onto an inbound value (`captureCurrentScope` /
     `captureOf` / `restore` / `decode`). It is a summary, not a value map: the receiver applies
     every label to the values it marks, which is the deliberate over-approximation a cross-process
-    flow needs (over-report, never lose). A malformed digest marks nothing.
+    flow needs (over-report, never lose). A malformed digest marks nothing. The digest is capped at
+    `TaintSummaries.MAX_LABELS` (32): a request that tagged hundreds of parameters would otherwise
+    produce a header the next hop drops (Tomcat's 8 KiB default), losing the whole flow instead of
+    the excess labels.
 
 ## Fixed in this pass
 

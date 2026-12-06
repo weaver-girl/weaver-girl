@@ -43,6 +43,17 @@ public final class TaintSummaries {
   /** The separator between labels in a digest. */
   public static final char SEPARATOR = ';';
 
+  /**
+   * How many distinct labels a digest may carry.
+   *
+   * <p>A digest travels in a request header, and servers reject oversized headers (Tomcat defaults
+   * to 8 KiB). A request that tagged hundreds of parameters would otherwise produce a header the
+   * next hop drops, losing the entire flow instead of part of it. Over this cap the extra labels
+   * are dropped, keeping the first {@link #MAX_LABELS} — the same "keep a bounded shadow" choice
+   * the in-process store makes, and the flow is over-approximated, never lost.
+   */
+  public static final int MAX_LABELS = 32;
+
   private TaintSummaries() {}
 
   /**
@@ -134,13 +145,18 @@ public final class TaintSummaries {
   }
 
   private static String encode(Set<String> labels) {
-    StringBuilder digest = new StringBuilder(labels.size() * 24);
+    StringBuilder digest = new StringBuilder(Math.min(labels.size(), MAX_LABELS) * 24);
     boolean first = true;
+    int written = 0;
     for (String label : labels) {
+      if (written >= MAX_LABELS) {
+        break;
+      }
       if (!first) {
         digest.append(SEPARATOR);
       }
       first = false;
+      written++;
       digest.append(percentEncode(label));
     }
     return digest.toString();

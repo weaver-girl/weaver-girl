@@ -27,10 +27,12 @@ class TaintSummariesTest {
     Taint.tag("sid", "http.cookie:sid");
     String digest = TaintSummaries.captureCurrentScope();
 
+    // Order is not part of the contract: the scope's mark table is an IdentityHashMap, so a
+    // digest is a *set* of labels, not a sequence. A consumer compares by membership.
     assertEquals(
-        Arrays.asList("http.parameter:q", "http.cookie:sid"),
-        TaintSummaries.decode(digest),
-        "capture keeps first-seen order and the label text");
+        new java.util.HashSet<>(Arrays.asList("http.parameter:q", "http.cookie:sid")),
+        new java.util.HashSet<>(TaintSummaries.decode(digest)),
+        "capture keeps every label text");
   }
 
   @Test
@@ -107,6 +109,23 @@ class TaintSummariesTest {
     Taint.tag("v", label);
     String digest = TaintSummaries.captureCurrentScope();
     assertEquals(label, TaintSummaries.decode(digest).get(0));
+  }
+
+  @Test
+  void aDigestIsCappedSoAHeaderStaysWithinServerLimits() {
+    for (int i = 0; i < TaintSummaries.MAX_LABELS * 4; i++) {
+      Taint.tag("value-" + i, "http.parameter:p" + i);
+    }
+    String digest = TaintSummaries.captureCurrentScope();
+    List<String> labels = TaintSummaries.decode(digest);
+
+    assertEquals(
+        TaintSummaries.MAX_LABELS,
+        labels.size(),
+        "a digest must not grow past the header budget");
+    assertTrue(
+        digest.length() < 3000,
+        "the capped digest must stay well under a typical 8 KiB header limit: " + digest.length());
   }
 
   @Test
