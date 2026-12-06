@@ -98,8 +98,13 @@ idempotency and skip rules).
 7. **Identity-based store has the usual aliasing caveats.** Interned or shared strings are
    indistinguishable from the request's value; a sanitiser only clears the current thread, not
    snapshots already handed to other threads.
-8. **Thread hand-off covers executors, not raw threads.** `new Thread(taintedTask)` inherits
-   nothing; the task must be built with `Taint.wrap` or run under `captureContext`/`restoreContext`.
+8. **Thread hand-off covers executors and now raw threads.** `new Thread(taintedTask)` used to
+   inherit nothing; the task had to be built with `Taint.wrap` or run under
+   `captureContext`/`restoreContext`. Closed 2026-12-07: `TaintTransformers.ThreadTransformer`
+   wraps the task at every `Thread` constructor that takes a {@code Runnable}, so a raw thread now
+   runs with the submitting thread's scopes like an executor submission. (`isConstructor()` is
+   required — ByteBuddy's `named("<init>")` does not match a constructor, which is why the first
+   version silently wove nothing.)
    Parallel-stream internals (`ForkJoinTask.fork`/`invoke` on a task submitted elsewhere) and
    executor paths that bypass `execute`/`submit`/`schedule` (custom `ThreadFactory` callbacks,
    `invokeAll`/`invokeAny` on `ForkJoinPool`, periodic scheduling) are also unwrapped. Values that

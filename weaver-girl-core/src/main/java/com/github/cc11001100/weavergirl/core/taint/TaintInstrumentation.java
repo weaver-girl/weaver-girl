@@ -79,9 +79,67 @@ public final class TaintInstrumentation {
             // Only the one-shot schedule() overloads are hooked: wrapping a periodic task would
             // pin the scheduling request's scope for the lifetime of the process.
             .type(named("java.util.concurrent.ScheduledThreadPoolExecutor"))
-            .transform(new TaintTransformers.ScheduledExecutorTransformer());
+            .transform(new TaintTransformers.ScheduledExecutorTransformer())
+            // A raw Thread carries nothing by default: the task is bound in its constructor, and
+            // the executor advice never sees it. Wrap the task there, so new Thread(taintedTask)
+            // behaves like an executor submission.
+            .type(named("java.lang.Thread"))
+            .transform(new TaintTransformers.ThreadTransformer());
 
     builder.installOn(instrumentation);
+
+    // The boxed primitives' parsers/renderers, and String.codePoints()'s primitive stream. A
+    // registry keyed on the value keeps a parsed primitive's origin; the stream carries the
+    // receiver's marks so toArray() can stamp the int[] it builds. A separate builder so a
+    // platform refusal of these classes cannot affect the string wiring above.
+    try {
+      new AgentBuilder.Default()
+          .ignore(ElementMatchers.nameStartsWith("net.bytebuddy."))
+          .disableClassFormatChanges()
+          .with(new AgentBuilder.InjectionStrategy.UsingInstrumentation(
+              instrumentation, new java.io.File(System.getProperty("java.io.tmpdir"))))
+          .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
+          .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)
+          .with(AgentBuilder.TypeStrategy.Default.REDEFINE)
+          .type(named("java.util.stream.IntPipeline"))
+          .transform(new TaintTransformers.IntPipelineTransformer())
+          .type(named("java.lang.Integer"))
+          .transform(new TaintTransformers.NumberTransformer())
+          .type(named("java.lang.Long"))
+          .transform(new TaintTransformers.NumberTransformer())
+          .type(named("java.lang.Short"))
+          .transform(new TaintTransformers.NumberTransformer())
+          .type(named("java.lang.Byte"))
+          .transform(new TaintTransformers.NumberTransformer())
+          .type(named("java.lang.Double"))
+          .transform(new TaintTransformers.NumberTransformer())
+          .type(named("java.lang.Float"))
+          .transform(new TaintTransformers.NumberTransformer())
+          .type(named("java.lang.Character"))
+          .transform(new TaintTransformers.NumberTransformer())
+          // The byte-stream plumbing a compressed/stored payload travels through: the deflater
+          // writes its compressed bytes to whatever stream it wraps, and an inflater reads the
+          // compressed array back.
+          .type(named("java.io.ByteArrayOutputStream"))
+          .transform(new TaintTransformers.StreamTransformer())
+          .type(named("java.io.ByteArrayInputStream"))
+          .transform(new TaintTransformers.StreamTransformer())
+          .type(named("java.util.zip.GZIPInputStream"))
+          .transform(new TaintTransformers.FilterStreamTransformer())
+          .type(named("java.util.zip.GZIPOutputStream"))
+          .transform(new TaintTransformers.FilterStreamTransformer())
+          .type(named("java.util.zip.DeflaterOutputStream"))
+          .transform(new TaintTransformers.FilterStreamTransformer())
+          .type(named("java.util.zip.InflaterInputStream"))
+          .transform(new TaintTransformers.FilterStreamTransformer())
+          .type(named("java.util.zip.ZipInputStream"))
+          .transform(new TaintTransformers.FilterStreamTransformer())
+          .type(named("java.util.zip.ZipOutputStream"))
+          .transform(new TaintTransformers.FilterStreamTransformer())
+          .installOn(instrumentation);
+    } catch (Throwable ignored) {
+      // number rendering and code-point streams are additive; string tracking still works
+    }
 
     // The JDK fold classes (Base64 encoder/decoder) are Java 21 bytecode the AgentBuilder does not
     // reliably re-define; a raw transformer + retransform hooks them (verified).

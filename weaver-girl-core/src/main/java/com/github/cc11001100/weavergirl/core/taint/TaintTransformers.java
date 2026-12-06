@@ -39,14 +39,36 @@ public final class TaintTransformers {
                   .on(named("substring").and(takesArguments(int.class))))
           // Transforms that produce a new string: whole-result propagation keeps the flow even
           // when the source offsets cannot be mapped cheaply.
-          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("trim")))
-          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("strip")))
-          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("stripLeading")))
-          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("stripTrailing")))
+          // trim/strip cut a window off the receiver: the removed characters are known, so the
+          // slices move instead of being re-stamped whole (a payload that lay in the whitespace
+          // loses its mark).
+          .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("trim")))
+          .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("strip")))
+          .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("stripLeading")))
+          .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("stripTrailing")))
+          // subSequence(begin,end) is a window of the receiver: slices move instead of the whole
+          // result being stamped.
+          .visit(
+              Advice.to(TaintAdvice.StringSubSequenceAdvice.class)
+                  .on(named("subSequence").and(takesArguments(int.class, int.class))))
+          .visit(
+              Advice.to(TaintAdvice.StringDerivedAdvice.class)
+                  .on(named("subSequence").and(ElementMatchers.takesArguments(0))))
           .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("toUpperCase")))
           .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("toLowerCase")))
+          // replace(CharSequence, CharSequence) rebuilds the text from two literals, so the new
+          // offsets can be recovered exactly; the regex overloads stay whole-value.
+          .visit(
+              Advice.to(TaintAdvice.StringReplaceAdvice.class)
+                  .on(named("replace")
+                      .and(takesArguments(CharSequence.class, CharSequence.class))))
           .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("replace")))
-          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("replaceAll")))
+          .visit(
+              Advice.to(TaintAdvice.StringReplaceAllAdvice.class)
+                  .on(named("replaceAll").and(ElementMatchers.returns(String.class))))
+          .visit(
+              Advice.to(TaintAdvice.StringReplaceAllAdvice.class)
+                  .on(named("replaceFirst").and(ElementMatchers.returns(String.class))))
           .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("replaceFirst")))
           .visit(Advice.to(TaintAdvice.StringJoinAdvice.class).on(named("join")))
           // Array round trips: a string copied into chars (or bytes) and back keeps the flow.
@@ -108,8 +130,110 @@ public final class TaintTransformers {
                                           String.class,
                                           Object[].class)))))
           .visit(
-              Advice.to(TaintAdvice.StringSplitAdvice.class)
-                  .on(named("split").and(ElementMatchers.returns(String[].class))));
+              Advice.to(TaintAdvice.StringSplitExactAdvice.class)
+                  .on(named("split").and(ElementMatchers.returns(String[].class))))
+          // codePoints()/chars() hand out a primitive stream: the stream object carries the
+          // receiver's marks so IntStream.toArray() can stamp the int[] it builds.
+          .visit(
+              Advice.to(TaintAdvice.StringCodePointsAdvice.class)
+                  .on(named("codePoints").and(takesArguments(0))))
+          .visit(
+              Advice.to(TaintAdvice.StringCodePointsAdvice.class)
+                  .on(named("chars").and(takesArguments(0))))
+          // intern() is native; the advice never runs, and the call-site transformer
+          // (TaintInternTransformer) is what carries the flow to the pooled instance.
+          ;
+    }
+  }
+
+  /**
+   * The boxed primitives' parsers and renderers. A number has no identity to mark, but the request
+   * that parsed it can: the value is registered in the request's number registry, and rendering it
+   * again (or comparing it back to a Text node) finds the registration. The same transformer is
+   * applied to every wrapper; each advice names only the overloads that exist on that class.
+   */
+  public static class NumberTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(Advice.to(TaintAdvice.NumberParseAdvice.class)
+              .on(named("parseInt").or(named("parseLong")).or(named("parseShort"))
+                  .or(named("parseByte")).or(named("parseDouble")).or(named("parseFloat"))
+                  .or(named("parseBoolean")).or(named("valueOf"))))
+          .visit(Advice.to(TaintAdvice.WrapperToStringAdvice.class)
+              .on(named("toString").and(ElementMatchers.returns(String.class))));
+    }
+  }
+
+  /**
+   * {@code IntStream.toArray()} on a {@link java.util.stream.IntPipeline} (which every
+   * {@code String.codePoints()} stream is): the int[] inherits the stream's marks. No other
+   * primitive stream is hooked, so a random {@code IntStream} costs nothing.
+   */
+  public static class IntPipelineTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(
+          Advice.to(TaintAdvice.IntStreamToArrayAdvice.class)
+              .on(named("toArray").and(takesArguments(0))))
+          // appendCodePoint(int) renders a code point back to text: the value's registration is
+          // its origin (StringBuilder.appendCodePoint, the code-point round trip).
+          .visit(Advice.to(TaintAdvice.CodePointAppendAdvice.class)
+              .on(named("appendCodePoint").and(takesArguments(int.class))));
+    }
+  }
+
+  /**
+   * The JDK byte-stream plumbing a compressed payload travels through: the compressed array is
+   * read by a {@code GZIPInputStream} into a buffer, written to a {@code ByteArrayOutputStream},
+   * and turned into the decompressed text. Each hop is a pointer, not a copy of every byte; see
+   * {@link TaintBridge#setVia}.
+   */
+  public static class StreamTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(Advice.to(TaintAdvice.ByteArrayStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()))
+          .visit(Advice.to(TaintAdvice.ByteArrayOutputStreamWriteAdvice.class)
+              .on(named("write").and(takesArguments(byte[].class, int.class, int.class))))
+          .visit(Advice.to(TaintAdvice.ByteArrayOutputStreamToArrayAdvice.class)
+              .on(named("toByteArray").and(takesArguments(0))))
+          .visit(Advice.to(TaintAdvice.ByteArrayOutputStreamToStringAdvice.class)
+              .on(named("toString").and(ElementMatchers.returns(String.class))));
+    }
+  }
+
+  /**
+   * A filter stream reads whatever the stream it wraps read, and a deflater writes compressed
+   * bytes to the stream it wraps; both links are recorded on construction, and the write/read
+   * windows are stamped when they happen.
+   */
+  public static class FilterStreamTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor().and(takesArguments(java.io.InputStream.class))))
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor().and(takesArguments(java.io.OutputStream.class))))
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()
+                  .and(takesArguments(java.io.OutputStream.class, boolean.class))))
+          .visit(Advice.to(TaintAdvice.StreamReadAdvice.class)
+              .on(named("read").and(takesArguments(byte[].class, int.class, int.class))));
     }
   }
 
@@ -277,6 +401,23 @@ public final class TaintTransformers {
                                   java.util.concurrent.Callable.class,
                                   long.class,
                                   java.util.concurrent.TimeUnit.class))));
+    }
+  }
+
+  /** Wraps the task {@code Thread} is constructed around, the raw-thread counterpart of the executors. */
+  public static class ThreadTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> typeBuilder,
+        net.bytebuddy.description.type.TypeDescription typeDescription,
+        ClassLoader classLoader,
+        net.bytebuddy.utility.JavaModule module,
+        java.security.ProtectionDomain protectionDomain) {
+      // isConstructor().and(takesArguments(Runnable)) matches Thread(Runnable) and
+      // Thread(Runnable, String) but not Thread() / Thread(String) / the ThreadGroup forms.
+      return typeBuilder.visit(
+          Advice.to(TaintAdvice.ThreadRunnableAdvice.class)
+              .on(ElementMatchers.isConstructor().and(takesArguments(Runnable.class))));
     }
   }
 

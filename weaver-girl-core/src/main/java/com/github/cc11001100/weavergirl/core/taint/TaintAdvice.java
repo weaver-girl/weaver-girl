@@ -62,6 +62,7 @@ public final class TaintAdvice {
       try {
         if (result != null) {
           TaintPropagation.propagateToCharArray(result, self);
+          TaintPropagation.propagateElementCodes(result, self);
         }
       } finally {
         TaintBridge.leave();
@@ -89,6 +90,7 @@ public final class TaintAdvice {
       try {
         if (result != null) {
           TaintPropagation.propagate(self, result);
+          TaintPropagation.propagateElementCodes(result, self);
         }
       } finally {
         TaintBridge.leave();
@@ -363,6 +365,24 @@ public final class TaintAdvice {
   }
 
   public static class ExecutorExecuteAdvice {
+    @Advice.OnMethodEnter
+    public static void enter(@Advice.Argument(value = 0, readOnly = false) Runnable task) {
+      if (task != null) {
+        task = TaintBridge.wrap(task);
+      }
+    }
+  }
+
+  /**
+   * Wraps the task a {@code Thread} is constructed around, so a {@code new Thread(taintedTask)}
+   * carries the request's scopes into the thread's {@code run()}.
+   *
+   * <p>{@code Thread} has no {@code execute}-style entry point to hook: the task is bound in the
+   * constructor and only a few constructors take one. A taint scope opened for a request is lost the
+   * moment the raw thread starts, and the product's only workaround was to call {@code Taint.wrap}
+   * itself. This closes that gap where the executor advice cannot reach.
+   */
+  public static class ThreadRunnableAdvice {
     @Advice.OnMethodEnter
     public static void enter(@Advice.Argument(value = 0, readOnly = false) Runnable task) {
       if (task != null) {
@@ -981,7 +1001,9 @@ public final class TaintAdvice {
       }
       try {
         if (self instanceof CharSequence && args[0] instanceof CharSequence) {
-          TaintPropagation.propagateTransform((CharSequence) self, new Object[] {args[0]});
+          // The builder's text is the argument's text, one-for-one: keep the argument's slices
+          // instead of stamping the whole builder, so a clean prefix stays clean.
+          TaintPropagation.propagateSliceCopy((CharSequence) self, (CharSequence) args[0]);
         }
       } catch (Throwable ignored) {
         // a container constructor must never fail
@@ -1159,4 +1181,647 @@ public final class TaintAdvice {
       TaintBridge.endExecObservation();
     }
   }
+  /**
+   * {@code CharSequence.subSequence(int,int)}: the returned text is a window of the receiver, so
+   * the receiver's slices move into it instead of the whole result being stamped.
+   */
+  public static class StringSubSequenceAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.Argument(0) int begin,
+        @Advice.Argument(1) int end,
+        @Advice.Return CharSequence result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateSubsequence(result, self, begin, end);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.trim()} / {@code strip*()}: the result is a window of the receiver, so the slices
+   * move instead of being re-stamped whole. Knowing which characters the JDK removed is what lets a
+   * payload that lived only in the removed whitespace drop its mark.
+   *
+   * <p>On the exception path the value is left as it was: the method has not returned, so nothing
+   * changed and releasing the guard is all that is owed.
+   */
+  public static class StringTrimAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null) {
+          return;
+        }
+        int leading = 0;
+        int trailing = 0;
+        int length = result.length();
+        int at = -1;
+        if (length > 0) {
+          at = self.indexOf(result);
+        }
+        if (at >= 0) {
+          leading = at;
+          trailing = self.length() - at - length;
+        }
+        if (!TaintPropagation.propagateTrim(result, self, leading, trailing)) {
+          TaintPropagation.propagateTransform(result, self, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.replace(CharSequence, CharSequence)}: the literal overload's result is the receiver
+   * with each occurrence substituted, and both literals are arguments, so the mapping can be rebuilt
+   * and a removed payload loses its mark while a retained one keeps its position. {@code replaceAll}
+   * arrives through the same advice only when Java 9+ routed the literal call there; then the rebuild
+   * fails (a regex, not a literal) and the whole-value mark stands.
+   */
+  public static class StringReplaceAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null) {
+          return;
+        }
+        boolean exact = false;
+        if (args != null && args.length == 2
+            && args[0] instanceof CharSequence && args[1] instanceof CharSequence) {
+          exact = TaintPropagation.propagateReplaceExact(
+              result, self, (CharSequence) args[0], (CharSequence) args[1]);
+        }
+        if (!exact) {
+          TaintPropagation.propagateTransform(result, self, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.split(String)}: the literal overload's pieces can be located in the receiver, so
+   * each piece keeps exactly the slice it was cut from. A regex whose result does not line up falls
+   * back to whole-value inheritance for every piece, so nothing is lost.
+   */
+  public static class StringSplitExactAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String[] result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null) {
+          return;
+        }
+        String separator = args != null && args.length > 0 && args[0] instanceof String
+            ? (String) args[0] : null;
+        // A literal separator (no regex metacharacter) lets every piece be located, so a clean
+        // piece stays clean. Anything the walk cannot line up falls back to whole-value marks.
+        if (separator != null && TaintPropagation.isLiteralSeparator(separator)
+            && TaintPropagation.propagateSplitLiteral(result, self, separator)) {
+          return;
+        }
+        TaintPropagation.propagateSplit(result, self);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.codePoints().toArray()}: the code point array is a rebuild of the receiver, so it
+   * carries the receiver's sources as a whole-array mark. Without this the array is an int[] of
+   * bare numbers and {@code new String(int[])} starts from nothing.
+   */
+  public static class StringCodePointsAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.Return java.util.stream.IntStream result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateWritten(result, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@link java.util.stream.IntPipeline#toArray()} for a stream that came out of a string (via
+   * {@code String.codePoints()} / {@code String.chars()}): the array inherits the stream's marks.
+   * The stream is the carrier because the pipeline's elements are primitives with no identity.
+   */
+  public static class IntStreamToArrayAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object stream,
+        @Advice.Return int[] result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateCodePoints(result, stream);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code StringBuilder.appendCodePoint(int)}: the code point is a registered primitive, and its
+   * rendered text inherits the registration.
+   */
+  public static class CodePointAppendAdvice {
+    @Advice.OnMethodEnter
+    public static int enter(@Advice.This CharSequence builder) {
+      return TaintBridge.tryEnter() ? builder.length() : Integer.MIN_VALUE;
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This CharSequence builder,
+        @Advice.Argument(0) int codePoint,
+        @Advice.Enter int offset) {
+      if (thrown != null) {
+        TaintBridge.release(offset != Integer.MIN_VALUE);
+        return;
+      }
+      if (offset == Integer.MIN_VALUE) {
+        return;
+      }
+      try {
+        if (TaintPropagation.isTaintedNumber(Integer.valueOf(codePoint))) {
+          TaintPropagation.propagateAppendRendered(builder, codePoint, offset);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code Integer.parseInt(String)} / {@code Long.parseLong(String)} / the radix overloads: the
+   * boxed result's value is registered as request data for this request, so the flow survives the
+   * primitive conversion, the re-rendering and the later string concatenation. The primitive
+   * overloads ({@code parseInt(String, int)}) take a String first as well.
+   */
+  public static class NumberParseAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter(@Advice.AllArguments Object[] args) {
+      boolean active = TaintBridge.tryEnter();
+      if (!active) {
+        return false;
+      }
+      try {
+        if (args != null && args.length > 0 && args[0] instanceof CharSequence) {
+          TaintPropagation.propagateParsedNumber(args[0]);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+      return true;
+    }
+  }
+
+  /**
+   * {@code Integer.valueOf(String)} / {@code Long.valueOf(String)} / {@code Double.valueOf(String)}
+   * and the other boxed parsers: the box is a fresh identity and the number registry keeps its
+   * value, so this is the same propagation as {@link NumberParseAdvice}.
+   */
+  public static class NumberValueOfAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return java.util.stream.IntStream result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null && args != null && args.length > 0
+            && args[0] instanceof CharSequence) {
+          TaintPropagation.propagateNumber(result, args[0]);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.valueOf(int|long|char|boolean|float|double)}: the boxed argument's number
+   * registration is rendered into the result, so a number that came from the request keeps its
+   * origin in its textual form. The object overload already goes through
+   * {@link TaintPropagation#propagateTransform}.
+   */
+  public static class StringValueOfPrimitiveAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null && args != null && args.length > 0) {
+          TaintPropagation.propagateRendered(result, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.replaceAll(String, String)} / {@code replaceFirst}: the pattern is a literal in
+   * the call the accuracy items use, so the receiver's text can be walked the same way
+   * {@code replace} is. When the pattern is a real regex the walk does not line up and the
+   * whole-value mark stands.
+   */
+  public static class StringReplaceAllAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null) {
+          return;
+        }
+        boolean exact = false;
+        if (args != null && args.length == 2
+            && args[0] instanceof String && args[1] instanceof String
+            && TaintPropagation.isLiteralSeparator((String) args[0])) {
+          // A literal pattern behaves exactly like String.replace; "$" and "\\" in the
+          // replacement are regex syntax, so only walk when neither is present.
+          String replacement = (String) args[1];
+          if (replacement.indexOf('$') < 0 && replacement.indexOf('\\') < 0) {
+            exact = TaintPropagation.propagateReplaceExact(
+                result, self, (CharSequence) args[0], replacement);
+          }
+        }
+        if (!exact) {
+          TaintPropagation.propagateTransform(result, self, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.intern()}: the return value is the canonical pool instance, which is shared
+   * process-wide. The origin is recorded beside that identity for the current request only and
+   * never written on it; see {@link TaintBridge#propagateIntern}.
+   */
+  public static class StringInternAdvice {
+    @Advice.OnMethodExit
+    public static void exit(@Advice.This String self, @Advice.Return String result) {
+      if (self == null || result == null || self == result) {
+        return;
+      }
+      try {
+        TaintBridge.propagateIntern(result, self);
+      } catch (Throwable ignored) {
+        // interning must never fail the call
+      }
+    }
+  }
+
+  /**
+   * The constructor of a byte-stream carrier ({@code ByteArrayInputStream}, {@code GZIPInputStream},
+   * {@code ByteArrayOutputStream}, …): the stream is linked to the data it was built on, so a read
+   * from it (or a write to it) stamps the bytes it carries.
+   */
+  public static class ByteArrayStreamConstructorAdvice {
+    @Advice.OnMethodExit
+    public static void exit(@Advice.This Object self, @Advice.AllArguments Object[] args) {
+      if (self == null || args == null || args.length == 0) {
+        return;
+      }
+      for (Object argument : args) {
+        if (argument instanceof byte[]) {
+          try {
+            TaintPropagation.propagateVia(self, argument);
+          } catch (Throwable ignored) {
+            // a stream constructor must never fail because of taint bookkeeping
+          }
+          return;
+        }
+      }
+    }
+  }
+
+  /**
+   * A filter or decorator stream over another stream ({@code new GZIPInputStream(in)}, {@code new
+   * GZIPOutputStream(out)}, {@code new DataOutputStream(out)}): the wrapper re-exports the wrapped
+   * stream, so a read/write through the wrapper sees what the inner stream carried.
+   */
+  public static class WrapStreamConstructorAdvice {
+    @Advice.OnMethodExit
+    public static void exit(@Advice.This Object self, @Advice.AllArguments Object[] args) {
+      if (self == null || args == null || args.length == 0) {
+        return;
+      }
+      for (Object argument : args) {
+        if (argument instanceof java.io.InputStream || argument instanceof java.io.OutputStream) {
+          try {
+            TaintPropagation.propagateStreamOf(self, argument);
+          } catch (Throwable ignored) {
+            // see above
+          }
+          return;
+        }
+      }
+    }
+  }
+
+  /**
+   * {@code ByteArrayOutputStream.write(byte[], int, int)}: the buffer now holds the bytes it was
+   * given, so compressed or decompressed request data reaches it. Whole-array marks suffice — the
+   * buffer is a carrier, not a user-visible value.
+   */
+  public static class ByteArrayOutputStreamWriteAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) byte[] data,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (data != null) {
+          TaintPropagation.propagateWritten(self, data);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code ByteArrayOutputStream.toByteArray()}: the array is the buffer's bytes, and its length is
+   * only known at read time (the buffer grows), so the link is recorded rather than an interval.
+   */
+  public static class ByteArrayOutputStreamToArrayAdvice {
+    @Advice.OnMethodExit
+    public static void exit(@Advice.This Object self, @Advice.Return byte[] result) {
+      if (self == null || result == null) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateVia(result, self);
+      } catch (Throwable ignored) {
+        // see above
+      }
+    }
+  }
+
+  /**
+   * {@code ByteArrayOutputStream.toString(...)}: the decoded text is the buffer's bytes rebuilt as
+   * a string, so the buffer's marks are projected onto the whole text.
+   */
+  public static class ByteArrayOutputStreamToStringAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateTransform(result, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code InputStream.read(byte[], int, int)} on a linked stream: the bytes the caller now holds
+   * carry the stream's marks over the window that was filled.
+   */
+  public static class StreamReadAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) byte[] buffer,
+        @Advice.Argument(1) int offset,
+        @Advice.Return int count,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (buffer == null || count <= 0) {
+          return;
+        }
+        TaintPropagation.propagateArrayCopy(buffer, self, 0, count);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code Character.toString(char)} / {@code Boolean.toString(boolean)} / {@code Long.toString(long)}
+   * and the wrappers that delegate to {@code String.valueOf}: the argument's registration is
+   * rendered.
+   */
+  public static class WrapperToStringAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null && args != null && args.length > 0) {
+          TaintPropagation.propagateRendered(result, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
 }
+
