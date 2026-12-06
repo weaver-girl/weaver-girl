@@ -26,7 +26,8 @@ Two layers are distinguished, because they are built differently and fail differ
 | FIELD read / write | (via `FIELD` watch modes) | `FieldAccessWeaver` (instruction level) + accessor mode | in-JVM |
 | ARRAY element read / write / length | (no direct event) | `ArrayAccessWeaver` | weaver-girl only |
 | TYPE CHECK (`instanceof` / `checkcast`) | (no direct event) | `TypeCheckWeaver` | weaver-girl only |
-| CONSTANT (`ldc` String) | (no direct event) | `ConstantWeaver` | weaver-girl only |
+| CONSTANT (`ldc` String) | (no direct event) | `ConstantWeaver` (may replace the literal) | weaver-girl only |
+| CLASS CONSTANT (`ldc` Class/`MethodType`) | (no direct event) | `ClassConstantWeaver` — reports the descriptor of every `Type` constant, read-only | weaver-girl only |
 | MONITOR enter / exit | (no direct event) | `MonitorWeaver` (block form; `ACC_SYNCHRONIZED` unwrapping on the definition path) | weaver-girl only |
 | ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver` | weaver-girl only |
 | INVOKEDYNAMIC call site | (no direct event) | `IndifiedCallWeaver` — the only way to see a lambda body / `StringConcatFactory` / record method dispatch | weaver-girl only |

@@ -499,6 +499,13 @@ catch 掉的异常对它是不可见的。`ThrowWeaver` 抓的是每一次 throw
 `ldc "literal"` → 先调 `hook(owner, method, descriptor, literal) -> String`，再把返回值作为常量继续。
 只改写 `String` 常量；`int`/`Class` 等非字符串 LDC 原样保留。
 
+### 类常量（`ClassConstantWeaver`）
+
+`ConstantWeaver` 故意不碰的 `Class` 常量（`Foo.class`、`int[].class`、`MethodType` 常量）由它
+只读上报：在原 `ldc` 之前报告方法名与常量的 JVM 描述符（`Ljava/lang/String;`、`[I`、`()V`），
+常量照常入栈，调用方拿到的仍是同一个 `Class` 对象。这是"这个方法引用了哪些类"的信号，
+反射、注解值、bootstrap 参数都从这里过。
+
 ### 同步块（`MonitorWeaver`）
 
 `monitorenter` 前上报（dup 一份对象给 hook），`monitorexit` 后上报。`ACC_SYNCHRONIZED` 方法没有
@@ -581,7 +588,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 可靠地区分这个窗口需要额外的未初始化类型分析；引用数据流已由字段、数组、调用点、返回点几个
 weaver 覆盖。`<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **134 项**（含上述 13 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **139 项**（含上述 14 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
