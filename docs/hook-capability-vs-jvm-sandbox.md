@@ -30,7 +30,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | CLASS CONSTANT (`ldc` Class/`MethodType`) | (no direct event) | `ClassConstantWeaver` — reports the descriptor of every `Type` constant, read-only | weaver-girl only |
 | METHOD HANDLE / CONDY (`ldc` `Handle`/`ConstantDynamic`) | (no direct event) | `DynamicConstantWeaver` — the handle's target and kind tag; the condy's name/descriptor and bootstrap, read-only | weaver-girl only |
 | MONITOR enter / exit | (no direct event) | `MonitorWeaver` (block form; `ACC_SYNCHRONIZED` unwrapping on the definition path) | weaver-girl only |
-| ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver` | weaver-girl only |
+| ALLOCATION (`new` / `newarray`) | (no direct event) | `AllocationWeaver`; its optional constructed hook reports the instance's identity after `<init>` returns, which is otherwise visible only by weaving the allocated (possibly JDK) class | weaver-girl only |
 | INVOKEDYNAMIC call site | (no direct event) | `IndifiedCallWeaver` — the only way to see a lambda body / `StringConcatFactory` / record method dispatch; its optional argument hook reports each bootstrap argument (the lambda's implementation-method `Handle`, its SAM type, the instantiated type) | weaver-girl only |
 | LOOP back-edge | (no direct event) | `LoopWeaver` — a backward jump is a loop re-entry; a method with no back-edge cannot loop | weaver-girl only |
 | SWITCH dispatch key | (no direct event) | `SwitchWeaver` — the key a `tableswitch`/`lookupswitch` dispatches on | weaver-girl only |
@@ -105,7 +105,10 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    JDK call's return value at the caller), `CallArgsWeaver` (its arguments), and
    `ClassConstantWeaver` (the `Class`/`MethodType` constants `ConstantWeaver` leaves alone),
    `DynamicConstantWeaver` (`ldc` `Handle` / `ConstantDynamic`), and `IndifiedCallWeaver`'s
-   bootstrap-argument hook (a lambda's implementation-method `Handle` is only visible there). All run through the generic
+   bootstrap-argument hook (a lambda's implementation-method `Handle` is only visible there).
+   A fourth round filled the remaining two gaps: `AllocationWeaver`'s constructed hook (a `new`
+   object's identity after `<init>`, observable without weaving the allocated class) and
+   `LocalWeaver`'s reference loads/stores. All run through the generic
    `SelfTransformer.addExtraWeaver` extension point, so they apply on both the definition and
    retransform paths without a bespoke planner per capability.
 2. **Native layer** — built, and each of its limits is a JVM fact, documented above and in the C

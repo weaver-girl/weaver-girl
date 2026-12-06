@@ -6,6 +6,11 @@ public class AllocationHost {
     return new StringBuilder("x");
   }
 
+  /** Two nested allocations: the inner String is constructed before the outer builder. */
+  public Object nestedInstance() {
+    return new StringBuilder(new String("x"));
+  }
+
   public int[] newArray(int n) {
     return new int[n];
   }

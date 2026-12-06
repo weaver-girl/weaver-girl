@@ -101,6 +101,58 @@ class AllocationWeaverTest {
   }
 
   @Test
+  void aConstructedObjectIsReportedWithItsIdentity() throws Exception {
+    appfixture.AllocationHooks.events.setLength(0);
+    appfixture.AllocationHooks.created.clear();
+    Class<?> hostType = weaveWithConstruction("newInstance");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    Object result = hostType.getMethod("newInstance").invoke(instance);
+    assertEquals("x", result.toString());
+    assertEquals(1, appfixture.AllocationHooks.created.size());
+    assertSame(
+        result,
+        appfixture.AllocationHooks.created.get(0),
+        "the reported instance must be the one the caller received");
+    assertTrue(
+        appfixture.AllocationHooks.events.toString().contains("constructed:java.lang.StringBuilder,"),
+        "the constructed instance must be reported: " + appfixture.AllocationHooks.events);
+  }
+
+  @Test
+  void nestedAllocationsArePairedInConstructionOrder() throws Exception {
+    appfixture.AllocationHooks.events.setLength(0);
+    appfixture.AllocationHooks.created.clear();
+    Class<?> hostType = weaveWithConstruction("nestedInstance");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    Object result = hostType.getMethod("nestedInstance").invoke(instance);
+    assertEquals("x", result.toString());
+    assertEquals(2, appfixture.AllocationHooks.created.size());
+    assertTrue(
+        appfixture.AllocationHooks.created.get(0) instanceof String,
+        "the inner allocation completes first: " + appfixture.AllocationHooks.created);
+    assertSame(
+        result,
+        appfixture.AllocationHooks.created.get(1),
+        "the outer builder is the instance the caller received");
+  }
+
+  private static Class<?> weaveWithConstruction(String method) throws Exception {
+    return load(
+        "appfixture.AllocationHost",
+        AllocationWeaver.weave(
+            classBytes(appfixture.AllocationHost.class),
+            Collections.singletonList(
+                new AllocationWeaver.Plan(
+                    method,
+                    null,
+                    appfixture.AllocationHooks.class.getName().replace('.', '/'),
+                    "allocated",
+                    "constructed"))));
+  }
+
+  @Test
   void aMethodNoPlanSelectsIsLeftAlone() throws Exception {
     byte[] original = classBytes(appfixture.AllocationHost.class);
     byte[] woven =

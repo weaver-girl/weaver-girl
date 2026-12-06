@@ -1,11 +1,15 @@
 package com.github.cc11001100.weavergirl.weave;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Handle;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -21,14 +25,24 @@ import org.objectweb.asm.Type;
  * <p>Three shapes:
  *
  * <ul>
- *   <li>{@code NEW Owner} followed later by its {@code <init>} — the object is reported at the
- *       {@code NEW} instruction (identity only; no constructor has run yet). A caller that needs
- *       the initialized object uses the field-write or method hook instead.
+ *   <li>{@code NEW Owner} — the object is reported at the {@code NEW} instruction with its type
+ *       only: until its {@code <init>} runs the reference is uninitialized and cannot be passed to
+ *       a hook. An optional second hook reports the same instance <em>after</em> the matching
+ *       {@code <init>} returns, when it is a real object and its identity is observable. That site
+ *       is the only place a caller-side allocation's identity can be seen without weaving the
+ *       allocated class.
  *   <li>{@code NEWARRAY}/{@code ANEWARRAY}/{@code MULTIANEWARRAY} — reported right after the
  *       instruction, with the array's length where the instruction produced one.
  *   <li>Nothing else is touched; a boxed primitive's {@code valueOf} is a method call and is
  *       observed by the call-site weaver, not here.
  * </ul>
+ *
+ * <p>The constructed-object hook recognizes javac's {@code NEW; DUP; …args…; INVOKESPECIAL
+ * <init>} shape: the {@code DUP} leaves a second reference on the stack, and once {@code <init>}
+ * returns that copy is the initialized instance. The hook is emitted only when that {@code DUP} was
+ * seen, so it never duplicates a value the caller does not have. Nested allocations pair LIFO
+ * ({@code new A(new B())} reports B then A), which keeps the pairing correct when the same type is
+ * allocated recursively.
  *
  * <p>The {@code <clinit>} is skipped: a static initializer may allocate before any application
  * code can meaningfully consume the profile, and a hook there runs during class linkage, where a
@@ -53,6 +67,7 @@ public final class AllocationWeaver {
     private final String methodDescriptor;
     private final String hookOwner;
     private final String allocationHook;
+    private final String constructedHook;
 
     /**
      * Creates a plan.
@@ -64,10 +79,31 @@ public final class AllocationWeaver {
      */
     public Plan(
         String methodName, String methodDescriptor, String hookOwner, String allocationHook) {
+      this(methodName, methodDescriptor, hookOwner, allocationHook, null);
+    }
+
+    /**
+     * Creates a plan, optionally reporting each instance again once its constructor returned.
+     *
+     * @param methodName the method name, or null for any
+     * @param methodDescriptor the descriptor, or null for any
+     * @param hookOwner the hook holder's internal name
+     * @param allocationHook the hook name
+     * @param constructedHook the hook called after a {@code new} object's {@code <init>} returns,
+     *     or null. Descriptor {@code (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V}:
+     *     the method name, the type's internal name, and the initialized instance
+     */
+    public Plan(
+        String methodName,
+        String methodDescriptor,
+        String hookOwner,
+        String allocationHook,
+        String constructedHook) {
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
       this.hookOwner = hookOwner;
       this.allocationHook = allocationHook;
+      this.constructedHook = constructedHook;
     }
 
     boolean selects(String name, String descriptor) {
@@ -161,9 +197,17 @@ public final class AllocationWeaver {
       final Plan plan = selected;
       final int methodAccess = access;
       final String methodDescriptor = descriptor;
+      final String methodName = name;
       return new MethodVisitor(Opcodes.ASM9, next) {
+        /** NEWs whose {@code <init>} has not been reached, in allocation order (LIFO pairing). */
+        private final Deque<NewSite> pendingNews = new ArrayDeque<>();
+
+        /** Whether the instruction just emitted was a NEW; javac follows it with DUP. */
+        private boolean justSawNew;
+
         @Override
         public void visitTypeInsn(int opcode, String type) {
+          justSawNew = false;
           if (opcode == Opcodes.ANEWARRAY) {
             // [length] on the stack; the array reference is initialized once created, so the hook
             // gets it and its length. dup keeps one copy for the caller.
@@ -199,11 +243,58 @@ public final class AllocationWeaver {
               plan.allocationHook,
               "(Ljava/lang/Object;Ljava/lang/String;I)V",
               false);
+          if (plan.constructedHook != null) {
+            pendingNews.push(new NewSite(type));
+            justSawNew = true;
+          }
           super.visitTypeInsn(opcode, type);
         }
 
         @Override
+        public void visitInsn(int opcode) {
+          if (opcode == Opcodes.DUP && justSawNew && !pendingNews.isEmpty()) {
+            // javac's `new` shape: the DUP leaves the second reference that survives <init>.
+            pendingNews.peek().duplicated = true;
+          }
+          justSawNew = false;
+          super.visitInsn(opcode);
+        }
+
+        @Override
+        public void visitMethodInsn(
+            int opcode, String owner, String name, String descriptor, boolean isInterface) {
+          justSawNew = false;
+          boolean report = false;
+          if (opcode == Opcodes.INVOKESPECIAL
+              && "<init>".equals(name)
+              && plan.constructedHook != null
+              && !pendingNews.isEmpty()
+              && pendingNews.peek().type.equals(owner)) {
+            report = pendingNews.pop().duplicated;
+          }
+          super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
+          if (!report) {
+            return;
+          }
+          // <init> consumed its receiver and the caller's DUP'd copy is on top of the stack, now an
+          // initialized object. Park it, report its identity, then put it back exactly as it was.
+          int slot = nextScratch();
+          super.visitVarInsn(Opcodes.ASTORE, slot);
+          super.visitLdcInsn(methodName);
+          super.visitLdcInsn(owner);
+          super.visitVarInsn(Opcodes.ALOAD, slot);
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC,
+              plan.hookOwner,
+              plan.constructedHook,
+              "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V",
+              false);
+          super.visitVarInsn(Opcodes.ALOAD, slot);
+        }
+
+        @Override
         public void visitIntInsn(int opcode, int operand) {
+          justSawNew = false;
           if (opcode != Opcodes.NEWARRAY) {
             super.visitIntInsn(opcode, operand);
             return;
@@ -228,6 +319,63 @@ public final class AllocationWeaver {
               false);
         }
 
+        // Any other instruction ends the `NEW; DUP` adjacency window: a later DUP duplicates
+        // whatever it finds, not the new object, so it must not mark this NEW as duplicated.
+        @Override
+        public void visitVarInsn(int opcode, int var) {
+          justSawNew = false;
+          super.visitVarInsn(opcode, var);
+        }
+
+        @Override
+        public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+          justSawNew = false;
+          super.visitFieldInsn(opcode, owner, name, descriptor);
+        }
+
+        @Override
+        public void visitJumpInsn(int opcode, Label label) {
+          justSawNew = false;
+          super.visitJumpInsn(opcode, label);
+        }
+
+        @Override
+        public void visitLdcInsn(Object value) {
+          justSawNew = false;
+          super.visitLdcInsn(value);
+        }
+
+        @Override
+        public void visitIincInsn(int var, int increment) {
+          justSawNew = false;
+          super.visitIincInsn(var, increment);
+        }
+
+        @Override
+        public void visitTableSwitchInsn(int min, int max, Label dflt, Label... labels) {
+          justSawNew = false;
+          super.visitTableSwitchInsn(min, max, dflt, labels);
+        }
+
+        @Override
+        public void visitLookupSwitchInsn(Label dflt, int[] keys, Label[] labels) {
+          justSawNew = false;
+          super.visitLookupSwitchInsn(dflt, keys, labels);
+        }
+
+        @Override
+        public void visitInvokeDynamicInsn(
+            String name, String descriptor, Handle bootstrap, Object... arguments) {
+          justSawNew = false;
+          super.visitInvokeDynamicInsn(name, descriptor, bootstrap, arguments);
+        }
+
+        @Override
+        public void visitLabel(Label label) {
+          justSawNew = false;
+          super.visitLabel(label);
+        }
+
         /** First free slot past every body local; each site takes one int slot. */
         private int scratch =
             maxLocals.containsKey(name + descriptor) ? maxLocals.get(name + descriptor) : -1;
@@ -245,6 +393,7 @@ public final class AllocationWeaver {
 
         @Override
         public void visitMultiANewArrayInsn(String descriptor, int dimensions) {
+          justSawNew = false;
           super.visitMultiANewArrayInsn(descriptor, dimensions);
           super.visitInsn(Opcodes.DUP);
           super.visitLdcInsn(descriptor);
@@ -259,19 +408,29 @@ public final class AllocationWeaver {
       };
     }
 
-    /** The JVM descriptor of a {@code NEWARRAY} primitive array. */
-    private static String newArrayType(int operand) {
-      switch (operand) {
-        case Opcodes.T_BOOLEAN: return "[Z";
-        case Opcodes.T_CHAR: return "[C";
-        case Opcodes.T_FLOAT: return "[F";
-        case Opcodes.T_DOUBLE: return "[D";
-        case Opcodes.T_BYTE: return "[B";
-        case Opcodes.T_SHORT: return "[S";
-        case Opcodes.T_INT: return "[I";
-        case Opcodes.T_LONG: return "[J";
-        default: return "[Ljava/lang/Object;";
-      }
+  /** A pending {@code NEW}: the owner type and whether the reference was duplicated. */
+  private static final class NewSite {
+    final String type;
+    boolean duplicated;
+
+    NewSite(String type) {
+      this.type = type;
     }
   }
+
+  /** The JVM descriptor of a {@code NEWARRAY} primitive array. */
+  private static String newArrayType(int operand) {
+    switch (operand) {
+      case Opcodes.T_BOOLEAN: return "[Z";
+      case Opcodes.T_CHAR: return "[C";
+      case Opcodes.T_FLOAT: return "[F";
+      case Opcodes.T_DOUBLE: return "[D";
+      case Opcodes.T_BYTE: return "[B";
+      case Opcodes.T_SHORT: return "[S";
+      case Opcodes.T_INT: return "[I";
+      case Opcodes.T_LONG: return "[J";
+      default: return "[Ljava/lang/Object;";
+    }
+  }
+}
 }

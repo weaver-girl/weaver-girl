@@ -526,6 +526,12 @@ JDK 11 以下自动跳过（class-file version 55 是 JVM 约束，不是 weaver
 `new` / `newarray` / `anewarray` / `multianewarray` 之后上报对象、类型、长度。`new` 的上报在指令之前，
 因为未初始化的引用不能被传给任何方法——这是验证器的硬约束。
 
+可选的第二个 hook 在构造完成后上报**实例身份**：识别 javac 的 `NEW; DUP; …args…;
+INVOKESPECIAL <init>` 形状，`<init>` 返回时把 DUP 留下的那份引用交给 hook——这是不织入被分配类
+（比如 JDK 类）时唯一能看到"到底 new 出来的是哪个对象"的位置。嵌套分配按 LIFO 配对
+（`new A(new B())` 先报 B 再报 A），同一类型递归构造也不会错配；没有看到 `DUP` 的 `NEW` 不上报，
+不会凭空复制调用方没有的值。
+
 ### invokedynamic（`IndifiedCallWeaver`）
 
 lambda（`LambdaMetafactory`）、字符串拼接（`StringConcatFactory`，JDK 9+）、record 的
@@ -606,7 +612,7 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **146 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **148 项**（含上述 15 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 
