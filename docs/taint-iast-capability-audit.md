@@ -111,6 +111,15 @@ idempotency and skip rules).
 7. **Identity-based store has the usual aliasing caveats.** Interned or shared strings are
    indistinguishable from the request's value; a sanitiser only clears the current thread, not
    snapshots already handed to other threads.
+7b. **Container element writes are not woven — and deliberately so.** A tainted value written with
+    {@code list.add}/{@code map.put} is what a later read returns, and marking the container on
+    write would close that shape. It was attempted on 2026-12-07 and **crashed the forked JVM**
+    (exit 1, no hs_err file): {@code java.util.ArrayList}/{@code HashMap} are loaded during VM
+    startup and used on paths that must not run advice, so weaving their {@code add}/{@code put}
+    by name is not safe in general. A product that needs this declares a propagator rule on its own
+    container type (the rule engine already supports it), which is the safe path; the base does not
+    weave JDK collection implementations.
+
 8. **Thread hand-off covers executors and now raw threads.** `new Thread(taintedTask)` used to
    inherit nothing; the task had to be built with `Taint.wrap` or run under
    `captureContext`/`restoreContext`. Closed 2026-12-07: `TaintTransformers.ThreadTransformer`
