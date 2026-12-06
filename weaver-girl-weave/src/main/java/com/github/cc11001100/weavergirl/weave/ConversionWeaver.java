@@ -38,8 +38,9 @@ public final class ConversionWeaver {
    * @param methodDescriptor the descriptor, or null for any
    * @param hookOwner the internal name of the hook holder
    * @param conversionHook the hook called after each conversion, descriptor {@code
-   *     (Ljava/lang/String;ILjava/lang/Object;Ljava/lang/Object;)V}: the method name, the JVM
-   *     opcode, the boxed source value and the boxed converted value
+   *     (Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;Ljava/lang/Object;)V}: the class's
+   *     internal name, the method name, the JVM opcode, the boxed source value and the boxed
+   *     converted value
    */
   public static final class Plan {
     private final String methodName;
@@ -121,12 +122,21 @@ public final class ConversionWeaver {
   private static final class Adapter extends ClassVisitor {
     private final List<Plan> plans;
     private final java.util.Map<String, Integer> maxLocals;
+    /** The class being woven, reported alongside each event. */
+    private String className = "";
     boolean wovenAnything;
 
     Adapter(ClassVisitor next, List<Plan> plans, java.util.Map<String, Integer> maxLocals) {
       super(Opcodes.ASM9, next);
       this.plans = plans;
       this.maxLocals = maxLocals;
+    }
+
+    @Override
+    public void visit(
+        int version, int access, String name, String signature, String superName, String[] itf) {
+      this.className = name;
+      super.visit(version, access, name, signature, superName, itf);
     }
 
     @Override
@@ -149,6 +159,7 @@ public final class ConversionWeaver {
       }
       final Plan plan = selected;
       final String methodName = name;
+      final String classBeingWoven = className;
       final int base =
           maxLocals.containsKey(name + descriptor) ? maxLocals.get(name + descriptor) : -1;
       return new MethodVisitor(Opcodes.ASM9, next) {
@@ -172,6 +183,7 @@ public final class ConversionWeaver {
           wovenAnything = true;
           // [src] -> [method, opcode, boxedSrc] -> convert -> [method, opcode, boxedSrc, boxedDst]
           super.visitVarInsn(storeOpcode(srcSort), sourceSlot);
+          super.visitLdcInsn(classBeingWoven);
           super.visitLdcInsn(methodName);
           super.visitLdcInsn(opcode);
           super.visitVarInsn(loadOpcode(srcSort), sourceSlot);
@@ -185,7 +197,7 @@ public final class ConversionWeaver {
               Opcodes.INVOKESTATIC,
               plan.hookOwner,
               plan.conversionHook,
-              "(Ljava/lang/String;ILjava/lang/Object;Ljava/lang/Object;)V",
+              "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;Ljava/lang/Object;)V",
               false);
           super.visitVarInsn(loadOpcode(dstSort), resultSlot);
         }

@@ -153,6 +153,30 @@ class AllocationWeaverTest {
   }
 
   @Test
+  void aConstructedObjectAndAnArrayLengthShareTheScratchSlotWithoutClashing() throws Exception {
+    appfixture.AllocationHooks.events.setLength(0);
+    appfixture.AllocationHooks.created.clear();
+    byte[] woven =
+        AllocationWeaver.weave(
+            classBytes(appfixture.AllocationSlotHost.class),
+            Collections.singletonList(
+                new AllocationWeaver.Plan(
+                    "build",
+                    null,
+                    appfixture.AllocationHooks.class.getName().replace('.', '/'),
+                    "allocated",
+                    "constructed")));
+    Class<?> hostType = load("appfixture.AllocationSlotHost", woven);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    Object result = hostType.getMethod("build", int.class).invoke(instance, 3);
+    assertEquals("", result.toString(), "the constructed object must be returned intact");
+    assertTrue(
+        appfixture.AllocationHooks.events.toString().contains("[I"),
+        "the array allocation must still be reported: " + appfixture.AllocationHooks.events);
+  }
+
+  @Test
   void aMethodNoPlanSelectsIsLeftAlone() throws Exception {
     byte[] original = classBytes(appfixture.AllocationHost.class);
     byte[] woven =

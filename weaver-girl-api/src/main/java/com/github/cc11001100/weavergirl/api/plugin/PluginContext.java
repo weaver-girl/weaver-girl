@@ -27,6 +27,7 @@ import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessor;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
 import java.util.Map;
+import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
 
 /**
  * Context provided to plugins during initialization, giving them access to agent services and
@@ -416,6 +417,31 @@ public interface PluginContext {
       }
     }
     publisher.addListener(listener);
+  }
+
+  /**
+   * Register a probe for the instruction-level events no advice can express.
+   *
+   * <p>The interceptor registry reaches methods, constructors, fields, catch blocks and
+   * introductions. An {@link InstructionProbe} reaches what happens <em>inside</em> one instruction:
+   * a branch's outcome, a switch arm, an arithmetic result, a numeric conversion, an allocation, an
+   * array access, a monitor, a constant, a local slot, an {@code athrow}, an {@code
+   * invokedynamic} site.
+   *
+   * <p>The agent's implementation withdraws the probe when the plugin is unloaded or destroyed. The
+   * default implementation does nothing, so a test double can call it safely; a probe only fires
+   * when the agent's own context registered it.
+   *
+   * <p>A probe is woven into every class {@code wants} accepts, once per selected event. Keep
+   * {@link InstructionProbe#wants} narrow and {@link InstructionProbe#events()} minimal.
+   *
+   * @param probe the probe to register
+   * @see InstructionProbe
+   * @since 1.0.0
+   */
+  default void registerInstructionProbe(InstructionProbe probe) {
+    // No-op by default: only the agent's context can weave. A test double that wants to observe
+    // registrations overrides it or holds the probe itself.
   }
 
   /**

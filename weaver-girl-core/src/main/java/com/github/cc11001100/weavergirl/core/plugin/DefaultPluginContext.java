@@ -28,11 +28,13 @@ import com.github.cc11001100.weavergirl.api.observability.TagEnrichers;
 import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.plugin.PluginLogger;
 import com.github.cc11001100.weavergirl.api.plugin.PluginServices;
+import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategy;
 import com.github.cc11001100.weavergirl.api.sampling.SamplingStrategyRegistry;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessor;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
+import com.github.cc11001100.weavergirl.core.transformer.InstructionProbeHooks;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -210,6 +212,22 @@ public class DefaultPluginContext implements PluginContext {
     samplingStrategies.add(strategy);
   }
 
+  private final List<InstructionProbe> instructionProbes = new CopyOnWriteArrayList<>();
+
+  @Override
+  public void registerInstructionProbe(InstructionProbe probe) {
+    if (probe == null || !isExtensionEnabled(probe) || containsInstance(instructionProbes, probe)) {
+      return;
+    }
+    instructionProbes.add(probe);
+    publishProbes();
+  }
+
+  /** Re-publishes the probe set so the woven hook always sees the current one. */
+  private void publishProbes() {
+    InstructionProbeHooks.setProbes(instructionProbes.toArray(new InstructionProbe[0]));
+  }
+
   @Override
   public void registerEventListener(InterceptorEventListener listener) {
     if (!isExtensionEnabled(listener)) {
@@ -297,6 +315,10 @@ public class DefaultPluginContext implements PluginContext {
       PluginServices.unregister(service);
     }
     publishedServices.clear();
+    if (!instructionProbes.isEmpty()) {
+      instructionProbes.clear();
+      publishProbes();
+    }
     for (SpanSink sink : spanSinks) {
       SpanSinks.unregister(sink);
     }

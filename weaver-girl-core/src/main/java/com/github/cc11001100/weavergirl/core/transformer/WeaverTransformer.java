@@ -337,6 +337,97 @@ public class WeaverTransformer {
    * because this runs on every install/registry change and the project's retransform scan revisits
    * loaded classes whenever the pointcut cannot be decided eagerly.
    */
+  /**
+   * Wires the registered {@link com.github.cc11001100.weavergirl.api.probe.InstructionProbe} into
+   * the engine.
+   *
+   * <p>Only the event families a probe asked for are woven, and only into the classes it accepts.
+   * Each family maps to the matching weaver; the shared landing point is
+   * {@link InstructionProbeHooks#onEvent}, which boxes nothing further and dispatches by ordinal.
+   * A reload replaces the previous probe's weavers, so a plugin that re-registers or unloads does
+   * not stack a second copy.
+   */
+  private void installInstructionProbes() {
+    final com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    final com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes =
+        InstructionProbeHooks.probes();
+    final com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe =
+        probes.length == 0 ? null : probes[probes.length - 1];
+    if (engine != null && probe == wiredProbe) {
+      return;
+    }
+    wiredProbe = probe;
+    if (engine == null || probe == null) {
+      return;
+    }
+    final String hookOwner = InstructionProbeHooks.class.getName().replace('.', '/');
+    final java.util.Set<com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event> wanted =
+        new java.util.HashSet<>();
+    com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared = probe.events();
+    if (declared != null) {
+      java.util.Collections.addAll(wanted, declared);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ARITHMETIC)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.ArithmeticWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.ArithmeticWeaver.Plan(
+                              null, null, hookOwner, "arithmetic")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CONVERSION)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.ConversionWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.ConversionWeaver.Plan(
+                              null, null, hookOwner, "conversion")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.BRANCH)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.BranchWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.BranchWeaver.Plan(
+                              null, null, hookOwner, "branch")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.SWITCH)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              accepts(probe, internalName)
+                  ? com.github.cc11001100.weavergirl.weave.SwitchWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.SwitchWeaver.Plan(
+                              null, null, hookOwner, "switchKey", "switchArm")))
+                  : classFile);
+    }
+  }
+
+  /** Whether a probe accepts a class, resolved through the probe's own matcher. */
+  private static boolean accepts(
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe, String internalName) {
+    try {
+      return probe.wants(internalName.replace('/', '.'));
+    } catch (Throwable ignored) {
+      // A probe that cannot decide must not stop the transform; decline the class.
+      return false;
+    }
+  }
+
   private void installFieldAccessRewriter(
       java.util.List<InterceptorDefinition> interceptorDefinitions) {
     if (selfTransformer == null
@@ -477,6 +568,10 @@ public class WeaverTransformer {
     // BEFORE the retransform scan: the scan visits already-loaded classes once, and an extra weaver
     // added afterwards would miss that pass entirely.
     installFieldAccessRewriter(registry.getAllDefinitions());
+    // Instruction probes: the engine's instruction weavers emit one invokestatic per event into
+    // InstructionProbeHooks, which fans out to the registered probes. Registered before the
+    // retransform scan for the same reason as the field rewrite above.
+    installInstructionProbes();
     // The engine always revisits already-loaded classes: a pointcut whose method matcher is not an
     // exact name (a pattern, a return type, parameter types, an annotation) can only be decided
     // against a class's real method list, and that exists only once the class is loaded. Without
@@ -497,6 +592,9 @@ public class WeaverTransformer {
 
   /** The engine instance when the self-designed path is active, otherwise null. */
   private volatile com.github.cc11001100.weavergirl.weave.SelfTransformer selfTransformer;
+
+  /** The probe currently wired into the engine, so a re-register replaces its weavers. */
+  private volatile com.github.cc11001100.weavergirl.api.probe.InstructionProbe wiredProbe;
 
   /** The native hook layer, when this platform supports it. */
   private volatile com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator

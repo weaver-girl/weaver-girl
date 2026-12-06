@@ -1,0 +1,203 @@
+package com.github.cc11001100.weavergirl.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
+import com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry;
+import com.github.cc11001100.weavergirl.core.sampling.SamplingController;
+import com.github.cc11001100.weavergirl.core.switches.GlobalInterceptionSwitch;
+import com.github.cc11001100.weavergirl.core.transformer.InstructionProbeHooks;
+import com.github.cc11001100.weavergirl.core.transformer.WeaverTransformer;
+import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import net.bytebuddy.agent.ByteBuddyAgent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import probefixture.ProbeTarget;
+
+/**
+ * End-to-end proof that a registered {@link InstructionProbe} receives the instruction-level events
+ * the interceptor registry cannot express, through a real {@link WeaverTransformer} install.
+ */
+class InstructionProbeWiringTest {
+
+  private static Instrumentation instrumentation;
+
+  @BeforeAll
+  static void attach() {
+    try {
+      instrumentation = ByteBuddyAgent.install();
+    } catch (Throwable failure) {
+      System.out.println("PROBE-ATTACH-FAILED " + failure);
+      instrumentation = null;
+    }
+    Assumptions.assumeTrue(instrumentation != null, "Byte Buddy attach unavailable");
+  }
+
+  private DefaultInterceptorRegistry registry;
+  private WeaverTransformer installedTransformer;
+
+  @BeforeEach
+  void setUp() {
+    registry = new DefaultInterceptorRegistry();
+    InterceptorHolder.setRegistry(registry);
+    resetGlobalInterceptionSwitch();
+    SamplingController.getInstance().setSamplingRate(1);
+    SamplingController.getInstance().resetCounter();
+    InstructionProbeHooks.setProbes(null);
+  }
+
+  @AfterEach
+  void tearDown() {
+    if (installedTransformer != null) {
+      installedTransformer.unweave();
+      installedTransformer = null;
+    }
+    InstructionProbeHooks.setProbes(null);
+    InterceptorHolder.setRegistry(null);
+    resetGlobalInterceptionSwitch();
+    SamplingController.getInstance().setSamplingRate(1);
+    SamplingController.getInstance().resetCounter();
+  }
+
+  private static void resetGlobalInterceptionSwitch() {
+    try {
+      Field enabledField = GlobalInterceptionSwitch.class.getDeclaredField("enabled");
+      enabledField.setAccessible(true);
+      enabledField.setBoolean(null, true);
+      Field toggleCountField = GlobalInterceptionSwitch.class.getDeclaredField("toggleCount");
+      toggleCountField.setAccessible(true);
+      ((java.util.concurrent.atomic.AtomicLong) toggleCountField.get(null)).set(0);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** Collects the events for one probe. */
+  private static class RecordingProbe implements InstructionProbe {
+    final List<String> events = new CopyOnWriteArrayList<>();
+    final Event[] wanted;
+
+    RecordingProbe(Event... wanted) {
+      this.wanted = wanted;
+    }
+
+    @Override
+    public boolean wants(String className) {
+      return className != null && !className.startsWith("java.") && !className.startsWith("com.github.cc11001100.weavergirl.") && className.indexOf('$') < 0;
+    }
+
+    @Override
+    public Event[] events() {
+      return wanted;
+    }
+
+    @Override
+    public void onEvent(
+        Event event,
+        String className,
+        String methodName,
+        int opcode,
+        Object first,
+        Object second) {
+      events.add(event + ":" + methodName + ":" + opcode + ":" + first + ":" + second);
+    }
+  }
+
+  private RecordingProbe installProbe(InstructionProbe.Event... events) {
+    RecordingProbe probe = new RecordingProbe(events);
+    // A no-op definition only for its selection side effect: retransformNewlyMatching() visits a
+    // class only when the registry selects it, and ProbeTarget must be visited so the probe
+    // weavers run on it.
+    registry.register(
+        new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+            "probe-target-selector",
+            new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                    ProbeTarget.class.getName()),
+                com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+            new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+    InstructionProbeHooks.setProbes(new InstructionProbe[] {probe});
+    installedTransformer = new WeaverTransformer(registry);
+    installedTransformer.install(instrumentation, true);
+    return probe;
+  }
+
+  @Test
+  void anArithmeticResultIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.ARITHMETIC);
+
+    assertEquals(30, new ProbeTarget().add(7, 23));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("ARITHMETIC:add:") && e.contains(":30:")),
+        "an arithmetic result must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aConversionIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CONVERSION);
+
+    assertEquals(3, new ProbeTarget().narrow(3.99));
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CONVERSION:narrow:") && e.contains(":3.99:3")),
+        "both sides of a conversion must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aBranchOutcomeIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.BRANCH);
+
+    assertEquals("big", new ProbeTarget().classify(9));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("BRANCH:classify:")),
+        "a branch outcome must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aProbeForOneEventDoesNotWeaveTheOthers() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.BRANCH);
+
+    new ProbeTarget().add(1, 2);
+    assertTrue(
+        probe.events.isEmpty(),
+        "only the requested event family may be woven: " + put(probe.events));
+  }
+
+  @Test
+  void aProbeThatDeclinesTheClassGetsNothing() {
+    RecordingProbe probe =
+        new RecordingProbe(InstructionProbe.Event.ARITHMETIC) {
+          @Override
+          public boolean wants(String className) {
+            // Declines every class, including the one the selector definition pulls in.
+            return false;
+          }
+        };
+    registry.register(
+        new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+            "declined-selector",
+            new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                    probefixture.DeclinedTarget.class.getName()),
+                com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+            new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+    InstructionProbeHooks.setProbes(new InstructionProbe[] {probe});
+    installedTransformer = new WeaverTransformer(registry);
+    installedTransformer.install(instrumentation, true);
+
+    assertEquals(3, new probefixture.DeclinedTarget().add(1, 2));
+    assertEquals(Collections.emptyList(), probe.events);
+  }
+
+  private static String put(List<String> events) {
+    return String.join(" | ", events);
+  }
+}

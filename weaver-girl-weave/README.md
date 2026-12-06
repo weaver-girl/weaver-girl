@@ -419,6 +419,32 @@ hook，而加一个合成初始化器会在 retransform 期改变类形状，JVM
 `java/lang/String`，基本类型数组不报），内部名保持 slash 形式。这是"哪些类能到达
 `java.lang.Runtime`"这类可达性分析的原语，且**不用加载任何应用类**。
 
+## 插件层入口：`InstructionProbe`
+
+以上能力原本只存在于引擎内部。`weaver-girl-api` 新增
+`com.github.cc11001100.weavergirl.api.probe.InstructionProbe`，插件通过
+`PluginContext.registerInstructionProbe(...)` 注册；`WeaverTransformer` 把它映射到对应 weaver，
+hook 落在 `InstructionProbeHooks`（按事件类型分入口，签名与 weaver 发出的描述符逐字一致——描述符
+不匹配就是首次织入时的 `NoSuchMethodError`）。
+
+```java
+context.registerInstructionProbe(new InstructionProbe() {
+  public boolean wants(String className) { return className.startsWith("com.example."); }
+  public Event[] events() { return new Event[] { Event.ARITHMETIC, Event.CONVERSION }; }
+  public void onEvent(Event e, String cls, String method, int opcode, Object a, Object b) { ... }
+});
+```
+
+三条边界：
+
+- **只织入请求的事件族**：`events()` 返回什么就只装对应 weaver，别的指令族完全不碰。
+- **`wants()` 必须窄**：探针是往选中类的每条事件旁插 `invokestatic`，通配类选择器会让热路径为
+  每条事件付钱。
+- **探针抛异常被吞掉**：与拦截器回调一致，坏探针不能改变应用行为。
+
+1.0.0 接通的是 `ARITHMETIC`、`CONVERSION`、`BRANCH`、`SWITCH` 四族（有端到端测试）；其余事件族
+已在 API 中声明，接上新的 weaver 即可，插件不用改。
+
 ## 把结构改写接进 transformer
 
 `SelfTransformer` 新增 `ShapeRewriter` 扩展点：在**定义期**（`classBeingRedefined == null`）依次执行，
