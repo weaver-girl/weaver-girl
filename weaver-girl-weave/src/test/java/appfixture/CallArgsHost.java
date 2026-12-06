@@ -22,4 +22,9 @@ public class CallArgsHost {
   public Object construct(String value) {
     return new StringBuilder(value);
   }
+
+  /** A lambda creation site: its dynamic argument is the captured value. */
+  public java.util.function.Supplier<String> lambdaSite(String value) {
+    return () -> value;
+  }
 }

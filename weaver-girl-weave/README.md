@@ -566,6 +566,11 @@ JDK 方法（`Integer.parseInt`、`Runtime.exec`、`String.length`…）在 `jav
 在它上面被 park/上报/装回——"未初始化值压在调用实参下面"是验证器允许的形状，javac 的
 `new A(new B())` 就是这么发的。
 
+`invokedynamic` 调用点也按同一协议上报：bootstrap owner 当 callee owner、调用点 name/descriptor
+当 callee 名与描述符，上报的是**动态实参**——lambda 的捕获变量、字符串拼接的操作数。这与
+`IndifiedCallWeaver` 的 bootstrap 参数上报互补：后者是链接期写死的配方（recipe、实现方法句柄），
+前者是运行期的真实值。
+
 ### 调用点返回值（`CallReturnWeaver`）
 
 `CallArgsWeaver` 的镜像：JDK 调用返回的值同样只能从调用方的栈上看到。该 weaver 在 `invoke` 之后把
@@ -630,7 +635,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **160 项**（含上述 16 个指令级 weaver 的测试），全部为零失败。
+引擎测试共计 **161 项**（含上述 16 个指令级 weaver 的测试），全部为零失败。
 
 ## native 方法的两条路径
 

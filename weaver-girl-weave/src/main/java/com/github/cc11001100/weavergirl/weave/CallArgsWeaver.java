@@ -4,6 +4,7 @@ import java.util.List;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -29,6 +30,12 @@ import org.objectweb.asm.Type;
  * until the constructor runs), so it is left on the stack while the arguments are parked and
  * restored on top of it; an uninitialized value sitting below the call's arguments is legal — the
  * same shape javac emits for {@code new A(new B())}.
+ *
+ * <p>{@code invokedynamic} sites are reported the same way, with the bootstrap owner as the callee
+ * owner, the call-site name and descriptor as the callee name and descriptor, and the site's
+ * <em>dynamic</em> arguments as the report. Those are the runtime values — a lambda's captured
+ * variables, a string concatenation's operands — which the bootstrap-argument hook of {@code
+ * IndifiedCallWeaver} cannot see (it reports the site's static recipe instead).
  *
  * <p>The report is emitted with an {@code emitting} guard so the hook call itself is never treated
  * as a call site to report (a wildcard plan would otherwise recurse).
@@ -237,7 +244,37 @@ public final class CallArgsWeaver {
           }
           emitting = true;
           try {
-            emitReport(plan, opcode, owner, callee, calleeDesc, isInterface);
+            emitReport(plan, opcode, owner, callee, calleeDesc, isInterface, null, null);
+          } finally {
+            emitting = false;
+          }
+        }
+
+        @Override
+        public void visitInvokeDynamicInsn(
+            String name, String descriptor, Handle bootstrap, Object... arguments) {
+          if (emitting) {
+            super.visitInvokeDynamicInsn(name, descriptor, bootstrap, arguments);
+            return;
+          }
+          // An invokedynamic is a call site too: the bootstrap owner is the "callee" owner, and the
+          // site's dynamic arguments are the runtime values (captured lambda variables, concat
+          // operands). Its descriptor describes exactly those stack operands.
+          Plan plan = null;
+          for (int i = 0; i < plans.size(); i++) {
+            if (plans.get(i).selects(bootstrap.getOwner(), name, descriptor)) {
+              plan = plans.get(i);
+              break;
+            }
+          }
+          if (plan == null) {
+            super.visitInvokeDynamicInsn(name, descriptor, bootstrap, arguments);
+            return;
+          }
+          emitting = true;
+          try {
+            emitReport(
+                plan, -1, bootstrap.getOwner(), name, descriptor, false, bootstrap, arguments);
           } finally {
             emitting = false;
           }
@@ -245,13 +282,21 @@ public final class CallArgsWeaver {
 
         /** Parks the arguments, reports them as an Object[], restores them, then invokes. */
         private void emitReport(
-            Plan plan, int opcode, String owner, String callee, String calleeDesc,
-            boolean isInterface) {
+            Plan plan,
+            int opcode,
+            String owner,
+            String callee,
+            String calleeDesc,
+            boolean isInterface,
+            Handle bootstrap,
+            Object[] bootstrapArguments) {
           Type[] arguments = Type.getArgumentTypes(calleeDesc);
+          boolean indy = bootstrap != null;
           boolean constructor = opcode == Opcodes.INVOKESPECIAL && "<init>".equals(callee);
           // A constructor's receiver is uninitialized: it stays on the stack untouched while the
-          // arguments (which are initialized) are parked and reported above it.
-          boolean instance = opcode != Opcodes.INVOKESTATIC && !constructor;
+          // arguments (which are initialized) are parked and reported above it. An invokedynamic
+          // has no receiver at all — only its dynamic arguments are on the stack.
+          boolean instance = !indy && opcode != Opcodes.INVOKESTATIC && !constructor;
           int base = maxLocals.containsKey(methodKey) ? maxLocals.get(methodKey) : fallbackBase;
           int receiverSlot = -1;
           int cursor = base;
@@ -294,7 +339,11 @@ public final class CallArgsWeaver {
           for (int i = 0; i < arguments.length; i++) {
             super.visitVarInsn(loadOpcode(arguments[i]), slots[i]);
           }
-          super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+          if (bootstrap != null) {
+            super.visitInvokeDynamicInsn(callee, calleeDesc, bootstrap, bootstrapArguments);
+          } else {
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+          }
         }
 
         /** Pushes an int constant using the smallest legal instruction. */

@@ -124,6 +124,28 @@ class CallArgsWeaverTest {
   }
 
   @Test
+  void anInvokedynamicSiteReportsItsDynamicArguments() throws Exception {
+    appfixture.CallArgsHooks.events.setLength(0);
+    Class<?> hostType =
+        weave(
+            "lambdaSite",
+            "java/lang/invoke/LambdaMetafactory",
+            "get",
+            "(Ljava/lang/String;)Ljava/util/function/Supplier;");
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    java.util.function.Supplier<?> supplier =
+        (java.util.function.Supplier<?>) hostType.getMethod("lambdaSite", String.class)
+            .invoke(instance, "hello");
+    assertEquals("hello", supplier.get(), "the captured value must survive the report");
+    assertTrue(
+        appfixture.CallArgsHooks.events.toString()
+            .contains("java.lang.invoke.LambdaMetafactory.get(hello,);"),
+        "an invokedynamic site's dynamic argument must be reported: "
+            + appfixture.CallArgsHooks.events);
+  }
+
+  @Test
   void aWildcardPlanDoesNotStartReportingEveryAllocation() throws Exception {
     appfixture.CallArgsHooks.events.setLength(0);
     Class<?> hostType = weave("construct", null, null, null);
