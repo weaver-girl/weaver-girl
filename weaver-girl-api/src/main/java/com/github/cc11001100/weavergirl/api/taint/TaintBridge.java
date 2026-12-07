@@ -567,8 +567,18 @@ public final class TaintBridge {
       return false;
     }
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack == null) {
       return false;
+    }
+    // Fast path for the common shape: one request scope. The enhanced-for iterator would allocate
+    // one object on every taint check; peekFirst does not. Nested scopes (a servlet filter opening
+    // one inside another) fall through to the full walk.
+    if (stack.size() == 1) {
+      Scope only = stack.peekFirst();
+      return only != null
+          && (hasRange(only.marks.get(value))
+              || hasRange(only.interned.get(value))
+              || hasRange(only.vias.get(value)));
     }
     for (Scope scope : stack) {
       if (hasRange(scope.marks.get(value))

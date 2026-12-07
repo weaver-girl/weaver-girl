@@ -296,6 +296,32 @@ exit advice 原来对每个匹配的 hook 都跑完整循环（重入守卫、`m
 
 `DefaultInterceptorRegistryTest.everyStructuralChangeBumpsTheSiteSerial` 钉住序列号推进——漏掉任何一条，热方法就会**静默地**继续用旧 hook 集（我第一版正是漏了单条 `register` 路径，被两个既有测试抓出）。
 
+## 高频切点的 JIT 稳定性（第十二轮）
+
+上面讲的是"变更导致 deopt"。还有一个形态是**热方法本身的 JIT 行为**：每个调用都进一次 hook，
+方法的 profile 会摇摆，实测 C2 编译后仍会出现 `made not entrant`（deopt），随后重新编译。
+
+实测（本机 JDK 21，500 万次预热后 40 轮 × 50 万次）：
+
+| 实现 | 稳态 | 峰值（deopt 时） |
+|---|---|---|
+| `hasAnyMark` 迭代 `ArrayDeque`（旧） | 13–15 ns/op | 48 ns/op |
+| 单 scope 走 `peekFirst`（新） | **6 ns/op** | — |
+
+根因不是"JIT 永久回退"，而是**每次检查都分配一个 `ArrayDeque` 迭代器**：它让热方法的 profile
+里多了一条分配路径，JIT 更容易在它上面做 uncommon trap。去掉那次分配（单层 scope 直接
+`peekFirst`）后，稳态减半，deopt 尖峰也不再出现。
+
+真实吞吐（open-iast 靶场，8 线程 8 秒）：
+
+| 端点 | 无 agent | 优化前 | 优化后 |
+|---|---:|---:|---:|
+| `/` | 4862 qps | 3360（-31%） | **4527（-7%）** |
+| `/search` | 4869 qps | 3402（-30%） | **4452（-8.5%）** |
+
+**结论**：高频切点的性能账要按"每次调用分配了什么"算，不是按"走了几个方法"算。本轮的两次
+修复（`isTainted` 不建合并列表、`hasAnyMark` 不建迭代器）都是同一个道理。
+
 ## 复现
 
 ```bash
