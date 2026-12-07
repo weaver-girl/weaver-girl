@@ -75,4 +75,8 @@ public class ProbeTarget {
   public String callJdk(String value) {
     return String.valueOf(value);
   }
+
+  public String raspSink(String value) {
+    return "ran:" + value.length();
+  }
 }

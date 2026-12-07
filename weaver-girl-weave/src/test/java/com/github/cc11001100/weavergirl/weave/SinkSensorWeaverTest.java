@@ -260,6 +260,77 @@ class SinkSensorWeaverTest {
   }
 
   @Test
+  void aBlockedCheckRefusesTheMethodBody() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.SinkSensorHost",
+            SinkSensorWeaver.weave(
+                classBytes(appfixture.SinkSensorHost.class),
+                Collections.singletonList(
+                    new SinkSensorWeaver.Plan(
+                        "appfixture/SinkSensorHost", "sinkArg", null, "probe-block",
+                        new int[] {0}, false, false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    String tainted = "payload";
+    Taint.tag(tainted, "http.parameter:q");
+    // The method returns first.length() + second + third; a refused call answers the zero value.
+    int result =
+        (int) host.getMethod("sinkArg", String.class, int.class, long.class)
+            .invoke(instance, tainted, 1, 0L);
+    assertEquals(0, result, "a blocked sink must refuse the body and return the zero value");
+    assertTrue(
+        findings.stream().anyMatch(f -> f.endsWith("http.parameter:q")),
+        "the finding must still be emitted before the refusal: " + findings);
+  }
+
+  @Test
+  void aBlockedCheckOnACleanValueRunsTheBody() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.SinkSensorHost",
+            SinkSensorWeaver.weave(
+                classBytes(appfixture.SinkSensorHost.class),
+                Collections.singletonList(
+                    new SinkSensorWeaver.Plan(
+                        "appfixture/SinkSensorHost", "sinkArg", null, "probe-block",
+                        new int[] {0}, false, false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    int result =
+        (int) host.getMethod("sinkArg", String.class, int.class, long.class)
+            .invoke(instance, "clean", 2, 0L);
+    assertEquals(7, result, "an untainted value must run normally: clean.length()+2");
+  }
+
+  @Test
+  void aBlockedVoidMethodReturnsWithoutDoingAnything() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.SinkSensorHost",
+            SinkSensorWeaver.weave(
+                classBytes(appfixture.SinkSensorHost.class),
+                Collections.singletonList(
+                    new SinkSensorWeaver.Plan(
+                        "appfixture/SinkSensorHost", "plain", null, "probe-block",
+                        new int[] {0}, false, false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    String tainted = "payload";
+    Taint.tag(tainted, "http.parameter:q");
+    host.getMethod("plain", String.class).invoke(instance, tainted);
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.SinkSensorHost.class);
     assertArrayEquals(original, SinkSensorWeaver.weave(original, Collections.emptyList()));

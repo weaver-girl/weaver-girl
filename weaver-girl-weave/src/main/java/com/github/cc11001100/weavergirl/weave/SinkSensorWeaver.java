@@ -5,6 +5,7 @@ import java.util.List;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -52,6 +53,7 @@ public final class SinkSensorWeaver {
    * @param sinkKind the sink label recorded in the finding
    * @param argumentIndexes the zero-based parameter positions to check on entry, or empty for none
    * @param returnValue whether to check the returned value before the method returns
+   * @param blockOnHit whether a hit refuses to run the method body (RASP)
    */
   public static final class Plan {
     private final String ownerInternalName;
@@ -61,6 +63,7 @@ public final class SinkSensorWeaver {
     private final int[] argumentIndexes;
     private final boolean returnValue;
     private final boolean receiver;
+    private final boolean blockOnHit;
 
     /**
      * Creates a plan.
@@ -86,6 +89,7 @@ public final class SinkSensorWeaver {
           sinkKind,
           argumentIndexes,
           returnValue,
+          false,
           false);
     }
 
@@ -99,6 +103,7 @@ public final class SinkSensorWeaver {
      * @param argumentIndexes the parameters to check on entry, or null for none
      * @param returnValue true to also check the returned value
      * @param receiver true to also check {@code this} on entry (skipped for a static method)
+     * @param blockOnHit true to refuse the method body when the check hits (RASP)
      */
     public Plan(
         String ownerInternalName,
@@ -108,6 +113,44 @@ public final class SinkSensorWeaver {
         int[] argumentIndexes,
         boolean returnValue,
         boolean receiver) {
+      this(
+          ownerInternalName,
+          methodName,
+          methodDescriptor,
+          sinkKind,
+          argumentIndexes,
+          returnValue,
+          receiver,
+          false);
+    }
+
+    /**
+     * Creates a plan, optionally refusing the method body when a check hits.
+     *
+     * <p>This is the RASP half: a sink that is tainted is not just reported, the call does not run.
+     * The refusal happens <em>after</em> the finding is emitted, so a blocked call is still
+     * recorded. A {@code void} method returns without doing anything; any other method answers its
+     * type's zero value, which is what a caller sees for a refused call.
+     *
+     * @param ownerInternalName the declaring class's internal name
+     * @param methodName the method name
+     * @param methodDescriptor the descriptor, or null for any
+     * @param sinkKind the sink label
+     * @param argumentIndexes the parameters to check on entry, or null for none
+     * @param returnValue true to also check the returned value
+     * @param receiver true to also check {@code this} on entry
+     * @param blockOnHit true to refuse the method body when the check hits
+     * @since 1.0.0
+     */
+    public Plan(
+        String ownerInternalName,
+        String methodName,
+        String methodDescriptor,
+        String sinkKind,
+        int[] argumentIndexes,
+        boolean returnValue,
+        boolean receiver,
+        boolean blockOnHit) {
       this.ownerInternalName = ownerInternalName;
       this.methodName = methodName;
       this.methodDescriptor = methodDescriptor;
@@ -115,6 +158,7 @@ public final class SinkSensorWeaver {
       this.argumentIndexes = argumentIndexes == null ? new int[0] : argumentIndexes.clone();
       this.returnValue = returnValue;
       this.receiver = receiver;
+      this.blockOnHit = blockOnHit;
     }
 
     /**
@@ -258,7 +302,7 @@ public final class SinkSensorWeaver {
           super.visitInsn(Opcodes.ICONST_0);
           super.visitVarInsn(Opcodes.ALOAD, 0);
           super.visitInsn(Opcodes.AASTORE);
-          invokeSink();
+          invokeSink(plan.blockOnHit);
         }
         for (int index : plan.argumentIndexes) {
           if (index < 0 || index >= parameters.length) {
@@ -278,7 +322,7 @@ public final class SinkSensorWeaver {
           super.visitVarInsn(parameter.getOpcode(Opcodes.ILOAD), slotOf(parameters, index, isStatic));
           box(parameter);
           super.visitInsn(Opcodes.AASTORE);
-          invokeSink();
+          invokeSink(plan.blockOnHit);
         }
       }
     }
@@ -303,7 +347,7 @@ public final class SinkSensorWeaver {
           super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), slot);
           box(returnType);
           super.visitInsn(Opcodes.AASTORE);
-          invokeSink();
+          invokeSink(plan.blockOnHit);
           super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), slot);
         }
       }
@@ -313,9 +357,65 @@ public final class SinkSensorWeaver {
     /** First slot past every body local; {@code -1} when the pre-read could not determine it. */
     private final int freeSlot;
 
-    private void invokeSink() {
+    /** The refusal label, created on first blocked check; null until one is emitted. */
+    private Label refuseLabel;
+
+    /**
+     * Calls the sink check. With {@code block} true a hit jumps to the refusal label instead of
+     * being discarded; the label's body is emitted in {@code visitMaxs}.
+     */
+    private void invokeSink(boolean block) {
       super.visitMethodInsn(Opcodes.INVOKESTATIC, TAINT_OWNER, "sink", SINK_DESCRIPTOR, false);
-      super.visitInsn(Opcodes.POP);
+      if (!block) {
+        super.visitInsn(Opcodes.POP);
+        return;
+      }
+      if (refuseLabel == null) {
+        refuseLabel = new Label();
+      }
+      super.visitJumpInsn(Opcodes.IFNE, refuseLabel);
+    }
+
+    /** Emits the refusal: return the method's type's zero value (void means just return). */
+    private void emitRefusal() {
+      Type returnType = Type.getReturnType(descriptor);
+      switch (returnType.getSort()) {
+        case Type.VOID:
+          super.visitInsn(Opcodes.RETURN);
+          return;
+        case Type.BOOLEAN:
+        case Type.BYTE:
+        case Type.CHAR:
+        case Type.SHORT:
+        case Type.INT:
+          super.visitInsn(Opcodes.ICONST_0);
+          super.visitInsn(Opcodes.IRETURN);
+          return;
+        case Type.LONG:
+          super.visitInsn(Opcodes.LCONST_0);
+          super.visitInsn(Opcodes.LRETURN);
+          return;
+        case Type.FLOAT:
+          super.visitInsn(Opcodes.FCONST_0);
+          super.visitInsn(Opcodes.FRETURN);
+          return;
+        case Type.DOUBLE:
+          super.visitInsn(Opcodes.DCONST_0);
+          super.visitInsn(Opcodes.DRETURN);
+          return;
+        default:
+          super.visitInsn(Opcodes.ACONST_NULL);
+          super.visitInsn(Opcodes.ARETURN);
+      }
+    }
+
+    @Override
+    public void visitMaxs(int maxStack, int maxLocalsCount) {
+      if (refuseLabel != null) {
+        super.visitLabel(refuseLabel);
+        emitRefusal();
+      }
+      super.visitMaxs(maxStack, maxLocalsCount);
     }
 
     /** Boxes a value for the {@code Object[]}; a reference is already an Object. */

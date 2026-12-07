@@ -432,6 +432,10 @@ IAST 的汇点在**方法体之内**：响应写入器落盘、URL 连接、模�
 一个 sink 声明既可以精确到类名，也可以用 `SinkSite.matching(ClassMatcher, ...)` 选一组类——声明在
 框架基类上的 sink 因此能像 `bySuperClass` 拦截器一样到达应用的每个子类（真实 Servlet 的形状）。
 
+**RASP 阻断**：给任一目标加 `.rejectingOnHit()` 即变成阻断决策——命中时 finding 照常发出，方法体
+不再执行，返回该类型的零值（`void` 直接返回）。干净值正常执行，所以阻断是按污点判定的，不是全拦。
+返回值检查处的阻断同样有效。
+
 三个可检查的位置：**参数**（`SinkSite.Target.argument(n)`）、**返回值**
 （`Target.returnValue()`）、**接收者本身**（`Target.receiver()`，即 IAST 策略里的 `O` 位置——
 一个只处理自身状态的 sink 没有任何参数能命名载荷；静态方法上自动跳过）。
@@ -753,7 +757,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **202 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
+引擎测试共计 **205 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
 
 ## native 方法的两条路径
 

@@ -647,10 +647,14 @@ public class WeaverTransformer {
         java.util.List<Integer> arguments = new java.util.ArrayList<>();
         boolean returnValue = false;
         boolean receiver = false;
+        boolean rejectOnHit = false;
         for (com.github.cc11001100.weavergirl.api.probe.SinkSensor.SinkSite.Target target
             : site.targets()) {
           if (target == null) {
             continue;
+          }
+          if (target.rejectsOnHit()) {
+            rejectOnHit = true;
           }
           if (target.isReturnValue()) {
             returnValue = true;
@@ -666,14 +670,14 @@ public class WeaverTransformer {
         }
         String key =
             site.methodName() + '|' + site.sinkKind() + '|' + indexes + '|' + returnValue + '|'
-                + receiver;
+                + receiver + '|' + rejectOnHit;
         if (!seen.add(key)) {
           continue;
         }
         plans.add(
             new com.github.cc11001100.weavergirl.weave.SinkSensorWeaver.Plan(
                 internalName, site.methodName(), null, site.sinkKind(), indexes, returnValue,
-                receiver));
+                receiver, rejectOnHit));
       }
     }
     return plans;

@@ -1,6 +1,7 @@
 package com.github.cc11001100.weavergirl.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -553,6 +554,62 @@ class InstructionProbeWiringTest {
       assertTrue(
           seen.stream().anyMatch(e -> e.equals("probe-super:http.parameter:q")),
           "a bySuperClass sink site must reach the application subclass: " + seen);
+    } finally {
+      com.github.cc11001100.weavergirl.api.taint.Taint.closeScope();
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(observer);
+      com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(null);
+    }
+  }
+
+  @Test
+  void aRaspSinkRefusesTheMethodBodyOnAHit() {
+    final java.util.List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver observer =
+        (source, sinkKind, argument, start, end) -> seen.add(sinkKind + ":" + source);
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.addObserver(observer);
+    com.github.cc11001100.weavergirl.api.probe.SinkSensor sensor =
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor() {
+          @Override
+          public boolean wants(String className) {
+            return ProbeTarget.class.getName().equals(className);
+          }
+
+          @Override
+          public java.util.List<SinkSite> sites() {
+            return java.util.Collections.singletonList(
+                new SinkSite(
+                    ProbeTarget.class.getName(),
+                    "raspSink",
+                    "probe-rasp",
+                    java.util.Collections.singletonList(
+                        SinkSite.Target.argument(0).rejectingOnHit())));
+          }
+        };
+    com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks.setSensors(
+        new com.github.cc11001100.weavergirl.api.probe.SinkSensor[] {sensor});
+    try {
+      registry.register(
+          new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+              "rasp-selector",
+              new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                      ProbeTarget.class.getName()),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+              new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+      installedTransformer = new WeaverTransformer(registry);
+      installedTransformer.install(instrumentation, true);
+
+      com.github.cc11001100.weavergirl.api.taint.Taint.openScope();
+      String payload = "payload";
+      com.github.cc11001100.weavergirl.api.taint.Taint.tag(payload, "http.parameter:q");
+      String refused = new ProbeTarget().raspSink(payload);
+      assertNull(refused, "a RASP hit must refuse the body and answer the zero value");
+      assertTrue(
+          seen.stream().anyMatch(e -> e.equals("probe-rasp:http.parameter:q")),
+          "the finding must be emitted before the refusal: " + seen);
+
+      // A clean value still runs: the refusal is a taint decision, not a blanket block.
+      assertEquals("ran:4", new ProbeTarget().raspSink("lean"));
     } finally {
       com.github.cc11001100.weavergirl.api.taint.Taint.closeScope();
       com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(observer);

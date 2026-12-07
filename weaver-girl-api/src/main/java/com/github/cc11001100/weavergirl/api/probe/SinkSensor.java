@@ -53,11 +53,38 @@ public interface SinkSensor {
       private final int argumentIndex;
       private final boolean returnValue;
       private final boolean receiver;
+      private final boolean rejectOnHit;
 
-      private Target(int argumentIndex, boolean returnValue, boolean receiver) {
+      private Target(
+          int argumentIndex, boolean returnValue, boolean receiver, boolean rejectOnHit) {
         this.argumentIndex = argumentIndex;
         this.returnValue = returnValue;
         this.receiver = receiver;
+        this.rejectOnHit = rejectOnHit;
+      }
+
+      /**
+       * Makes this target a RASP decision: a hit refuses the method body.
+       *
+       * <p>The finding is still emitted first — a blocked call is reported, like an observed one.
+       * The refused method answers its type's zero value ({@code void} simply returns), which is
+       * what a caller sees for a call that did not run.
+       *
+       * @return a target with the same position that rejects on a hit
+       * @since 1.0.0
+       */
+      public Target rejectingOnHit() {
+        return new Target(argumentIndex, returnValue, receiver, true);
+      }
+
+      /**
+       * Whether a hit refuses the method body.
+       *
+       * @return true for a RASP target
+       * @since 1.0.0
+       */
+      public boolean rejectsOnHit() {
+        return rejectOnHit;
       }
 
       /**
@@ -70,7 +97,7 @@ public interface SinkSensor {
         if (index < 0) {
           throw new IllegalArgumentException("argument index must be >= 0");
         }
-        return new Target(index, false, false);
+        return new Target(index, false, false, false);
       }
 
       /**
@@ -79,7 +106,7 @@ public interface SinkSensor {
        * @return the target
        */
       public static Target returnValue() {
-        return new Target(-1, true, false);
+        return new Target(-1, true, false, false);
       }
 
       /**
@@ -94,7 +121,7 @@ public interface SinkSensor {
        * @since 1.0.0
        */
       public static Target receiver() {
-        return new Target(-1, false, true);
+        return new Target(-1, false, true, false);
       }
 
       /**
