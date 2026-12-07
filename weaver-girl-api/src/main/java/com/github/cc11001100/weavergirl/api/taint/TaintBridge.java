@@ -72,7 +72,22 @@ public final class TaintBridge {
   private static final SnapshotData EMPTY_SNAPSHOT =
       new SnapshotData(new ArrayList<IdentityHashMap<Object, ArrayList<Range>>>());
 
-  private static final ThreadLocal<ArrayDeque<Scope>> STACK = new ThreadLocal<ArrayDeque<Scope>>();
+  /**
+   * The per-thread request scopes, innermost first.
+   *
+   * <p>Never null: a thread that has not opened a scope yet has an empty deque. That choice is a
+   * JIT decision, not a tidiness one. Every taint helper starts with {@code STACK.get()} and
+   * branches on {@code stack == null}; a thread that only runs untainted work (startup, health
+   * checks, an idle pool thread between requests) compiles those helpers with that branch always
+   * taken. HotSpot then looks for the {@code null} path and, finding it never taken, emits a
+   * {@code speculate_null_assert} guard for it. The first real request that opens a scope makes
+   * every one of those guards fail at once and the method is made not entrant — measured on the
+   * first request after four seconds of scope-free startup: {@code lookup}, {@code top},
+   * {@code setRanges} and {@code lookupNumber} all deoptimized in the same millisecond.
+   * Keeping the deque non-null removes the never-taken branch, so there is nothing to speculate
+   * about.
+   */
+  private static final ThreadLocal<ArrayDeque<Scope>> STACK = new EmptyScopeStack();
   private static final ThreadLocal<int[]> DEPTH = new ThreadLocal<int[]>();
 
   /** Nesting counter for value rendering: a toString sink reached from a render must not recurse. */
@@ -221,9 +236,9 @@ public final class TaintBridge {
 
   /** Re-entrancy guard for advice that runs inside {@code String} / {@code StringBuilder}. */
   public static boolean tryEnter() {
-    if (!ready) {
-      return false;
-    }
+    // `ready` is not checked here: the class cannot be executing a method while its own static
+    // initialiser has failed, so the field is necessarily true on every call that reaches this
+    // line. Reading a volatile on the hottest path in the engine for a constant was pure cost.
     int[] depth = DEPTH.get();
     if (depth == null) {
       depth = new int[] {0};
@@ -303,22 +318,14 @@ public final class TaintBridge {
   }
 
   public static void openScope() {
-    ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null) {
-      stack = new ArrayDeque<Scope>();
-      STACK.set(stack);
-    }
-    stack.addFirst(new Scope());
+    // The deque is never null (see STACK); opening a scope only pushes onto it.
+    STACK.get().addFirst(new Scope());
   }
 
   public static void closeScope() {
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
-      return;
-    }
-    stack.removeFirst();
-    if (stack.isEmpty()) {
-      STACK.remove();
+    if (!stack.isEmpty()) {
+      stack.removeFirst();
     }
   }
 
@@ -531,8 +538,7 @@ public final class TaintBridge {
 
   /** Whether this thread currently has a request scope. A cheap gate before doing any work. */
   public static boolean hasScope() {
-    ArrayDeque<Scope> stack = STACK.get();
-    return stack != null && !stack.isEmpty();
+    return !STACK.get().isEmpty();
   }
 
   /**
@@ -544,7 +550,7 @@ public final class TaintBridge {
    */
   public static long currentScopeId() {
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return 0L;
     }
     return stack.peekFirst().id;
@@ -567,7 +573,7 @@ public final class TaintBridge {
       return false;
     }
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null) {
+    if (stack.isEmpty()) {
       return false;
     }
     // Fast path for the common shape: one request scope. The enhanced-for iterator would allocate
@@ -635,7 +641,7 @@ public final class TaintBridge {
       return;
     }
     ArrayDeque<Scope> scopes = STACK.get();
-    if (scopes == null || scopes.isEmpty()) {
+    if (scopes.isEmpty()) {
       return;
     }
     for (Scope scope : scopes) {
@@ -670,7 +676,7 @@ public final class TaintBridge {
       return false;
     }
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return false;
     }
     boolean removed = false;
@@ -692,7 +698,7 @@ public final class TaintBridge {
       return false;
     }
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return false;
     }
     boolean removed = false;
@@ -723,7 +729,7 @@ public final class TaintBridge {
       return null;
     }
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return null;
     }
     ArrayList<Range> merged = null;
@@ -831,7 +837,7 @@ public final class TaintBridge {
    */
   static void rewriteRanges(Object value, ArrayList<Range> ranges) {
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty() || value == null) {
+    if (stack.isEmpty() || value == null) {
       return;
     }
     for (Scope scope : stack) {
@@ -1297,7 +1303,7 @@ public final class TaintBridge {
    */
   public static ArrayList<Range> lookupNumber(long value) {
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return null;
     }
     ArrayList<Range> merged = null;
@@ -1323,7 +1329,7 @@ public final class TaintBridge {
    */
   public static ArrayList<Range> lookupDecimal(long bits) {
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return null;
     }
     ArrayList<Range> merged = null;
@@ -1478,27 +1484,27 @@ public final class TaintBridge {
     ArrayDeque<Scope> stack = STACK.get();
     ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes =
         new ArrayList<IdentityHashMap<Object, ArrayList<Range>>>();
-    if (stack != null) {
-      for (Scope scope : stack) {
-        IdentityHashMap<Object, ArrayList<Range>> copy =
-            new IdentityHashMap<Object, ArrayList<Range>>();
-        for (Map.Entry<Object, ArrayList<Range>> entry : scope.marks.entrySet()) {
-          copy.put(entry.getKey(), cloneRanges(entry.getValue()));
-        }
-        scopes.add(copy);
+    for (Scope scope : stack) {
+      IdentityHashMap<Object, ArrayList<Range>> copy =
+          new IdentityHashMap<Object, ArrayList<Range>>();
+      for (Map.Entry<Object, ArrayList<Range>> entry : scope.marks.entrySet()) {
+        copy.put(entry.getKey(), cloneRanges(entry.getValue()));
       }
+      scopes.add(copy);
     }
     return new SnapshotData(scopes);
   }
 
   public static void restore(Object snapshot) {
+    // Clearing rather than removing the thread-local keeps STACK non-null for this thread, which
+    // is what every taint helper's JIT profile is compiled against (see STACK).
     if (!(snapshot instanceof SnapshotData)) {
-      STACK.remove();
+      STACK.get().clear();
       return;
     }
     SnapshotData data = (SnapshotData) snapshot;
     if (data.scopes.isEmpty()) {
-      STACK.remove();
+      STACK.get().clear();
       return;
     }
     ArrayDeque<Scope> stack = new ArrayDeque<Scope>();
@@ -1513,9 +1519,34 @@ public final class TaintBridge {
     STACK.set(stack);
   }
 
+  /**
+   * The request-scope deque for every thread; see {@link #STACK}.
+   *
+   * <p>A named subclass rather than an anonymous one: anonymous classes get synthetic names whose
+   * order depends on every other anonymous class in this file, and this class is appended to the
+   * bootstrap loader by an explicit resource list — a name that shifts is a {@code
+   * NoClassDefFoundError} waiting for a later edit. A named type keeps that list stable.
+   */
+  static final class EmptyScopeStack extends ThreadLocal<ArrayDeque<Scope>> {
+    @Override
+    protected ArrayDeque<Scope> initialValue() {
+      return new ArrayDeque<Scope>();
+    }
+  }
+
+  /**
+   * Whether this thread's stack exists at all. Package-private for the test that pins the invariant
+   * every taint helper's compiled profile depends on; a null stack is a bug, not a state.
+   *
+   * @return true when the thread-local stack is non-null
+   */
+  static boolean emptyStackIsNeverNull() {
+    return STACK.get() != null;
+  }
+
   private static Scope top() {
     ArrayDeque<Scope> stack = STACK.get();
-    if (stack == null || stack.isEmpty()) {
+    if (stack.isEmpty()) {
       return null;
     }
     return stack.peekFirst();

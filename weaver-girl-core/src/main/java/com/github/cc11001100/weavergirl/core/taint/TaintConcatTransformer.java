@@ -42,7 +42,20 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
       "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;";
 
   private static final byte[] CONCAT_MARKER = ascii("makeConcat");
+  private static final byte[] INTERN_MARKER = ascii("intern");
   private static final byte[] HELPER_MARKER = ascii("TaintConcat");
+
+  /** {@code String.intern()} is native, so the call site is rewritten instead (see visitMethodInsn). */
+  private static final String STRING = "java/lang/String";
+  private static final String INTERN = "intern";
+  private static final String INTERN_RESULT = "propagateInternResult";
+  private static final String INTERN_DESCRIPTOR =
+      "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+  /** {@code (String)String}: the shape of {@code String::intern} as a functional method. */
+  private static final String INTERN_METHOD_REF = "internWithTaint";
+  private static final String INTERN_METHOD_REF_DESCRIPTOR = "(Ljava/lang/String;)Ljava/lang/String;";
+  /** Functional interfaces whose single abstract method receives the string to intern. */
+  private static final String FUNCTION_INTERFACE = "java/util/function/Function";
 
   private static final String[] SKIP_PREFIXES = {
     "java/",
@@ -72,12 +85,18 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
     if (loader == null || shouldSkip(className)) {
       return null;
     }
-    if (indexOf(classfileBuffer, CONCAT_MARKER) < 0
-        || indexOf(classfileBuffer, HELPER_MARKER) >= 0) {
+    // A lambda body is irrelevant: the shape being rewritten lives in the enclosing class's
+    // bootstrap table (a method-reference handle), so only that class needs a visit.
+    if (className.contains("$$Lambda")) {
+      return null;
+    }
+    boolean hasConcat = indexOf(classfileBuffer, CONCAT_MARKER) >= 0;
+    boolean hasIntern = indexOf(classfileBuffer, INTERN_MARKER) >= 0;
+    if (indexOf(classfileBuffer, HELPER_MARKER) >= 0 || (!hasConcat && !hasIntern)) {
       return null;
     }
     try {
-      return rewrite(classfileBuffer);
+      return rewrite(classfileBuffer, hasConcat);
     } catch (Throwable ignored) {
       // A class that fails to rewrite must still load untouched; the rest of the agent works.
       return null;
@@ -93,11 +112,11 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
     return false;
   }
 
-  private static byte[] rewrite(byte[] classfileBuffer) {
+  private static byte[] rewrite(byte[] classfileBuffer, boolean concat) {
     ClassReader reader = new ClassReader(classfileBuffer);
     Map<String, Integer> maxLocals = readMaxLocals(reader);
     ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-    ConcatClassVisitor visitor = new ConcatClassVisitor(writer, maxLocals);
+    ConcatClassVisitor visitor = new ConcatClassVisitor(writer, maxLocals, concat);
     reader.accept(visitor, 0);
     // A class whose constant pool merely mentions makeConcat (a log message, a test name) has no
     // call site; rewriting it would only re-serialise identical bytes.
@@ -127,11 +146,13 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
 
   private static final class ConcatClassVisitor extends ClassVisitor {
     private final Map<String, Integer> maxLocals;
+    private final boolean concat;
     boolean changed;
 
-    ConcatClassVisitor(ClassVisitor delegate, Map<String, Integer> maxLocals) {
+    ConcatClassVisitor(ClassVisitor delegate, Map<String, Integer> maxLocals, boolean concat) {
       super(Opcodes.ASM9, delegate);
       this.maxLocals = maxLocals;
+      this.concat = concat;
     }
 
     @Override
@@ -141,11 +162,45 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
       if (delegate == null) {
         return null;
       }
+      MethodVisitor intern = new InternCallVisitor(delegate, this);
       Integer locals = maxLocals.get(name + descriptor);
       if (locals == null) {
-        return delegate;
+        return intern;
       }
-      return new ConcatMethodVisitor(this, delegate, locals.intValue());
+      return new ConcatMethodVisitor(this, intern, locals.intValue());
+    }
+  }
+
+  /**
+   * {@code str.intern()} at an application call site: the method is native, so no advice runs
+   * inside it. Stack before the call is {@code [receiver]}; the receiver is duplicated, the
+   * original call runs on one copy, and the helper records the returned canonical instance's
+   * origin and hands it straight back, so the stack ends with exactly the value the call produced.
+   * An {@code ldc} of an interned constant is a pool reference, not a call site, and is untouched.
+   */
+  private static final class InternCallVisitor extends MethodVisitor {
+    private final ConcatClassVisitor owner;
+
+    InternCallVisitor(MethodVisitor delegate, ConcatClassVisitor owner) {
+      super(Opcodes.ASM9, delegate);
+      this.owner = owner;
+    }
+
+    @Override
+    public void visitMethodInsn(
+        int opcode, String ownerName, String name, String descriptor, boolean isInterface) {
+      if (opcode == Opcodes.INVOKEVIRTUAL
+          && STRING.equals(ownerName)
+          && INTERN.equals(name)
+          && "()Ljava/lang/String;".equals(descriptor)) {
+        super.visitInsn(Opcodes.DUP);
+        super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, HELPER, INTERN_RESULT, INTERN_DESCRIPTOR, false);
+        this.owner.changed = true;
+        return;
+      }
+      super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
     }
   }
 
@@ -163,6 +218,24 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
     @Override
     public void visitInvokeDynamicInsn(
         String name, String descriptor, Handle bootstrap, Object... bootstrapArgs) {
+      // A method reference inside a lambda metafactory call site (String::intern) is a
+      // MethodHandle argument, not a method instruction, so the earlier rewrite never sees it.
+      // The handle is pointed at the helper, whose SAM shape (String)String matches exactly.
+      if (isMetafactory(bootstrap)) {
+        Object[] rewritten = bootstrapArgs.clone();
+        boolean changedHere = false;
+        for (int i = 0; i < rewritten.length; i++) {
+          if (rewritten[i] instanceof Handle && isInternHandle((Handle) rewritten[i])) {
+            rewritten[i] = internHelperHandle();
+            changedHere = true;
+          }
+        }
+        if (changedHere) {
+          owner.changed = true;
+          super.visitInvokeDynamicInsn(name, descriptor, bootstrap, rewritten);
+          return;
+        }
+      }
       String recipe = concatRecipe(name, descriptor, bootstrap, bootstrapArgs);
       if (recipe == null) {
         super.visitInvokeDynamicInsn(name, descriptor, bootstrap, bootstrapArgs);
@@ -204,6 +277,22 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
       }
       super.visitMethodInsn(
           Opcodes.INVOKESTATIC, HELPER, HELPER_METHOD, HELPER_DESCRIPTOR, false);
+    }
+
+    private static boolean isMetafactory(Handle bootstrap) {
+      return bootstrap != null
+          && "java/lang/invoke/LambdaMetafactory".equals(bootstrap.getOwner());
+    }
+
+    private static boolean isInternHandle(Handle handle) {
+      return STRING.equals(handle.getOwner())
+          && INTERN.equals(handle.getName())
+          && "()Ljava/lang/String;".equals(handle.getDesc());
+    }
+
+    private static Handle internHelperHandle() {
+      return new Handle(
+          Opcodes.H_INVOKESTATIC, HELPER, INTERN_METHOD_REF, INTERN_METHOD_REF_DESCRIPTOR, false);
     }
 
     /** Returns the resolved template, or null when this call site is not a string concat. */

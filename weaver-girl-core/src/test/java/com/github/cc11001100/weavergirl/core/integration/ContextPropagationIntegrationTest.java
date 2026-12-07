@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import net.bytebuddy.agent.ByteBuddyAgent;
@@ -119,7 +120,7 @@ class ContextPropagationIntegrationTest {
       target =
           "com.github.cc11001100.weavergirl.core.integration.ContextPropagationIntegrationTest$ExecutorTarget")
   public static class ExecutorAdvice {
-    static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(daemonWorker());
     static final AtomicReference<String> seenOnWorker = new AtomicReference<>();
     static final AtomicReference<String> workerBeforeTask = new AtomicReference<>();
     static final AtomicReference<String> workerAfterTask = new AtomicReference<>();
@@ -147,7 +148,7 @@ class ContextPropagationIntegrationTest {
       target =
           "com.github.cc11001100.weavergirl.core.integration.ContextPropagationIntegrationTest$TracerTarget")
   public static class TracerAdvice {
-    static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(daemonWorker());
     static final AtomicReference<String> traceIdOnWorker = new AtomicReference<>();
     static final AtomicReference<String> parentTraceId = new AtomicReference<>();
     static final AtomicReference<Boolean> spanClearedAfterTask = new AtomicReference<>();
@@ -302,5 +303,17 @@ class ContextPropagationIntegrationTest {
         Boolean.TRUE,
         TracerAdvice.spanClearedAfterTask.get(),
         "the worker must not keep the propagated span once the task is done");
+  }
+
+  /**
+   * Advice-held executors live for the whole class; a daemon worker lets the test JVM exit without
+   * waiting for a pool no test shuts down.
+   */
+  private static ThreadFactory daemonWorker() {
+    return runnable -> {
+      Thread thread = new Thread(runnable, "context-propagation-test-worker");
+      thread.setDaemon(true);
+      return thread;
+    };
   }
 }

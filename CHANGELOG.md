@@ -4,6 +4,31 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — the first request no longer recompiles the taint helpers (2026-12-08)
+
+Measured on a live JVM (`-Xlog:deoptimization=debug`, first request three seconds after a
+scope-free startup): `TaintBridge.setRanges`, `lookup`, `top` and `lookupNumber` were all made
+not entrant in the same millisecond, and that request paid for the recompilation. The cause was
+not the weave model: every helper starts with `STACK.get()` and `stack == null`, which startup
+compiled with "always null", leaving a `speculate_null_assert` guard the first real scope broke.
+
+- **The scope stack is never null.** `TaintBridge.STACK` now uses a named `EmptyScopeStack`
+  whose initial value is an empty deque, and every `stack == null` check is `isEmpty()`. A named
+  subclass, not an anonymous one: bootstrap bridge resources are listed by name, and an unlisted
+  `TaintBridge$1` failed `TaintBridge`'s static init with `NoClassDefFoundError`.
+- **Install warms both profiles.** `TaintWarmup` calls the helpers with no scope and with one
+  marked scope, including an append of a clean value and a repeated append to one builder, so
+  the compiler has seen both outcomes before the first request.
+
+| the second the first scope opens | taint deoptimizations |
+|---|---:|
+| before | 13–14 |
+| stack fix only | ~5 (`unstable_if`) |
+| stack fix + warm-up | **0** (3/3 runs) |
+
+Steady-state per-call cost is unchanged; this removes a one-request spike. `TaintScopeStackTest`
+pins the non-null invariant. `-Dweavergirl.taint.noWarmup=true` disables only the warm-up.
+
 ## Unreleased — timed refresh no longer causes JIT regression (2026-12-03)
 
 A refresh used to retransform every matching loaded class even when the interceptor set had not

@@ -66,6 +66,46 @@ public final class TaintConcat {
     return result;
   }
 
+  /**
+   * Call-site half of the {@code String.intern()} hook (the method is native, so no advice can run
+   * inside it). The rewritten call site duplicates the receiver, runs {@code intern} on one copy,
+   * and passes both here; the canonical instance's origin is recorded for the current request and
+   * the canonical instance is returned unchanged. {@code ldc} of an interned constant is a pool
+   * reference and carries no call site, so it is untouched.
+   *
+   * @param source the receiver of {@code intern()}
+   * @param result the canonical instance the call returned
+   * @return {@code result}
+   * @since 1.0.0
+   */
+  public static String propagateInternResult(String source, String result) {
+    try {
+      TaintPropagation.propagateInternResult(source, result);
+    } catch (Throwable ignored) {
+      // The rewrite must never change the call's result.
+    }
+    return result;
+  }
+
+  /**
+   * A {@code String::intern} method reference: the SAM receives the receiver, interns it, and the
+   * result's origin is recorded for this request. This shape matches the functional interface
+   * exactly, so pointing a lambda call site's implementation handle here needs no adaptation.
+   *
+   * @param source the string to intern
+   * @return the canonical instance
+   * @since 1.0.0
+   */
+  public static String internWithTaint(String source) {
+    String result = source == null ? null : source.intern();
+    try {
+      TaintPropagation.propagateInternResult(source, result);
+    } catch (Throwable ignored) {
+      // The rewrite must never change the call's result.
+    }
+    return result;
+  }
+
   private static void copyValue(
       ArrayList<TaintBridge.Range> out, Object value, String text, int offset) {
     List<TaintBridge.Range> ranges = TaintBridge.lookup(value);

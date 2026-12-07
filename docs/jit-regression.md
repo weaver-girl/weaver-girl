@@ -357,6 +357,59 @@ advice 的固定开销就占了八成；`trim` 本身 6 ns，同样的开销只�
 - 需要 String 传播：接受这 ~15 ns；它只在极短方法上显著，`concat`/`format`/`StringBuilder`
   这类本身几十 ns 的操作上被淹没。
 
+## 第十四轮：第一个请求的"回退"来自空栈分支，不是切面模型（2026-12-08）
+
+前十三轮的结论都针对"字节码变了"和"热方法本身"。这一轮复查了一个更常见的形态：**启动后
+一段无请求时间，然后第一个请求到达**。用 `-Xlog:deoptimization=debug` + JFR 在真实 agent 下
+复现（`ScopeLate`：3 秒纯业务循环、无 scope，然后开 scope 再跑 3 秒）：
+
+```
+4.212s  TaintBridge.setRanges  trap_bci=3  null_assert_or_unreached0  make_not_entrant
+4.212s  TaintBridge.lookup     trap_bci=17 speculate_null_assert     make_not_entrant
+4.212s  TaintBridge.top        trap_bci=11 speculate_null_assert     make_not_entrant
+4.212s  TaintBridge.lookupNumber trap_bci=11 speculate_null_assert   make_not_entrant
+```
+
+四个 helper 在同一毫秒作废。**原因不是切面模型，也不是类加载器边界**：每个 taint helper 都以
+`ArrayDeque<Scope> stack = STACK.get(); if (stack == null ...)` 开头。启动期线程只跑无 scope 的
+工作，C2 编译这些方法时"栈为 null"从未出现，HotSpot 于是对这条永远不走的路径做了
+`speculate_null_assert`。第一个请求开 scope，所有投机同时失败，方法被 `made not entrant`。
+
+**修复一：栈永不为 null。** `STACK` 改为 `EmptyScopeStack`（具名子类，`initialValue()` 返回空
+deque），`openScope`/`closeScope`/`hasScope`/`lookup`/`top` 等所有 `stack == null` 判定简化为
+`isEmpty()`。没有 null 分支，就没有可投机的路径。具名子类而非匿名类是因为 bootstrap 桥接清单
+按名字列出资源：匿名类的 `$1` 编号会随文件里其它匿名类漂移，且实测未列入清单时
+`TaintBridge` 的 `<clinit>` 直接 `NoClassDefFoundError`。
+
+**修复二：装完桥后预热两种状态。** 结构修复只消掉了 `speculate_null_assert`；`isEmpty()` 这条
+分支仍会从"永远真"翻成"部分假"，C2 重新编译时产生 `unstable_if`。`TaintWarmup` 在安装末尾分别
+以"无 scope"和"一 scope 一标记"各调用数百次（含 substring/append/toString/concat 与"重复 append
+同一 builder""append 一个干净值"两种 addRanges 分支），让编译器在请求到达前就见过两种剖面。
+
+实测（同一 `ScopeLate` 场景，3 次取全部）：
+
+| 形态 | 状态翻转那一秒的 taint deopt |
+|---|---:|
+| 修复前 | **13–14 个**（speculate_null_assert × 多个 helper） |
+| 只改栈结构 | 仍有 `unstable_if`，约 5 个 |
+| 结构 + 预热 | **0 个**（3/3 次运行） |
+
+启动期本身仍有少量 deopt（ASM/ByteBuddy 的类处理），但都在 install 阶段、与请求路径无关。
+
+**稳态开销不变**：这轮消除的是"第一个请求重编译"的一次性尖峰，不是每次调用的成本。三组稳态
+对照（无 agent / 有 agent 无 scope / 有 agent 开 scope，`Perf2`）：
+
+| 形态 | substring | trim | concat |
+|---|---:|---:|---:|
+| 无 agent | 7 | 9 | 6 |
+| agent，无 scope | 18 | 26 | 45 |
+| agent，开 scope | 44 | 53 | 179 |
+
+第二、三行的差是 `lookup` 命中（约 34 ns/次）与 concat 的模板扫描，属功能成本，本轮不动。
+
+**部署侧含义**：若第一个请求的延迟尖峰不可接受，可把 `-Dweavergirl.taint.warmupCalls` 调大
+（默认 800）；不需要这两条修复时 `-Dweavergirl.taint.noWarmup=true` 只关掉预热（结构修复仍在）。
+
 ## 复现
 
 ```bash

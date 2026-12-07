@@ -36,6 +36,9 @@ final class TaintBridgeBootstrap {
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Range.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Scope.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SnapshotData.class",
+    // STACK's initial value: appended class initialisers cannot resolve an anonymous subclass of
+    // ThreadLocal that is not in this jar, and TaintBridge's static init fails without it.
+    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$EmptyScopeStack.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SinkObserver.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedRunnable.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedCallable.class",
@@ -94,6 +97,7 @@ final class TaintBridgeBootstrap {
         // TaintConcat, so the concat rewrite is tied to the same condition.
         instrumentation.addTransformer(TaintConcatTransformer.INSTANCE, true);
         concatInstrumented = true;
+        TaintWarmup.warmScopeBranches();
       } else {
         log.info(
             "Taint bridge already loaded by {}; JDK string and process advice skipped",
