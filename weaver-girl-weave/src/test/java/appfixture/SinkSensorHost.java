@@ -26,6 +26,16 @@ public class SinkSensorHost {
     return "object:" + getClass().getSimpleName();
   }
 
+  /** A toString whose object is tainted: the render must not recurse into the sink. */
+  /** Counts toString entries on this instance, so a test can prove the guard stopped a second call. */
+  public int toStringCalls;
+
+  @Override
+  public String toString() {
+    toStringCalls++;
+    return "SinkSensorHost";
+  }
+
   /** A static sink: a receiver target must be skipped for it. */
   public static String describeStatic() {
     return "static";

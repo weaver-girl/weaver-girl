@@ -1268,6 +1268,12 @@ public final class TaintPropagation {
     if (sinkKind == null || values == null) {
       return false;
     }
+    // The render inside the emit is guarded separately (a toString sink would otherwise recurse);
+    // this entry stays unguarded so a normal sink always reports.
+    return observeSinkValues(sinkKind, values);
+  }
+
+  private static boolean observeSinkValues(String sinkKind, Object... values) {
     boolean tainted = false;
     for (Object value : values) {
       if (observeSinkValue(sinkKind, value, 0)) {

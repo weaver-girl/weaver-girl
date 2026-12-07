@@ -74,6 +74,9 @@ public final class TaintBridge {
 
   private static final ThreadLocal<ArrayDeque<Scope>> STACK = new ThreadLocal<ArrayDeque<Scope>>();
   private static final ThreadLocal<int[]> DEPTH = new ThreadLocal<int[]>();
+
+  /** Nesting counter for value rendering: a toString sink reached from a render must not recurse. */
+  private static final ThreadLocal<int[]> RENDER_DEPTH = new ThreadLocal<int[]>();
   /** Frames for command-sink advice. Nested exec/start stay inside the outer frame until exit. */
   private static final ThreadLocal<ArrayDeque<Boolean>> EXEC_FRAMES =
       new ThreadLocal<ArrayDeque<Boolean>>();
@@ -81,6 +84,10 @@ public final class TaintBridge {
       new CopyOnWriteArrayList<SinkObserver>();
 
   static {
+    // The field exists for a caller that reached this class through a loader where the bridge is
+    // absent (it is appended to the bootstrap loader, so the app loader resolves a different
+    // copy). In this class it is necessarily already true; keep the write so the flag has one
+    // home, and keep the read cheap.
     ready = true;
   }
 
@@ -922,14 +929,27 @@ public final class TaintBridge {
       return;
     }
     Scope scope = top();
-    // Rendering the value runs the object's own toString, which application code supplies: a
-    // hostile or merely broken implementation must not turn an observation into a crash. A value
-    // that cannot be rendered is reported by its identity instead, so the finding still names it.
+    // Rendering the value runs the object's own toString, which application code supplies. Two
+    // hazards, both handled here:
+    //  - a toString that throws must not turn an observation into a crash (fall back to identity);
+    //  - a toString that is itself a sink would recurse. The render depth stops it: a nested emit
+    //    during a render reports nothing, and the outer call still does.
+    int[] nesting = RENDER_DEPTH.get();
+    if (nesting != null && nesting[0] > 0) {
+      return;
+    }
+    if (nesting == null) {
+      nesting = new int[] {0};
+      RENDER_DEPTH.set(nesting);
+    }
+    nesting[0]++;
     String argument;
     try {
       argument = String.valueOf(value);
     } catch (Throwable unrenderable) {
       argument = value.getClass().getName();
+    } finally {
+      nesting[0]--;
     }
     int length = argument.length();
     boolean textual = value instanceof CharSequence;

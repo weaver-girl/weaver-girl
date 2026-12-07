@@ -371,6 +371,39 @@ class SinkSensorWeaverTest {
   }
 
   @Test
+  void aTaintedReceiverOnToStringDoesNotRecurse() throws Exception {
+    findings.clear();
+    observe("probe-tostring");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.SinkSensorHost",
+            SinkSensorWeaver.weave(
+                classBytes(appfixture.SinkSensorHost.class),
+                Collections.singletonList(
+                    new SinkSensorWeaver.Plan(
+                        "appfixture/SinkSensorHost", "toString", null, "probe-tostring",
+                        new int[0], false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    Taint.tag(instance, "http.parameter:obj");
+    // Renders the tainted object: the sink reports it, and the render inside the sink must not
+    // call toString again (the re-entrancy guard stops the second entry).
+    String rendered = host.getMethod("toString").invoke(instance).toString();
+    assertEquals("SinkSensorHost", rendered);
+    // One call renders the value for the finding; the render's own nested sink answers without
+    // reporting, but the toString it invoked is still counted. Bounded at 2 proves the recursion
+    // stopped (without the guard it reached 1269 before the stack ran out).
+    assertEquals(
+        2,
+        (int) host.getField("toStringCalls").get(instance),
+        "the render inside the sink must not recurse past one nested call");
+    assertTrue(
+        findings.stream().anyMatch(f -> f.endsWith("http.parameter:obj")),
+        "a tainted toString render must be reported: " + findings);
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.SinkSensorHost.class);
     assertArrayEquals(original, SinkSensorWeaver.weave(original, Collections.emptyList()));

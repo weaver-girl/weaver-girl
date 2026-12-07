@@ -419,6 +419,20 @@ hook，而加一个合成初始化器会在 retransform 期改变类形状，JVM
 `java/lang/String`，基本类型数组不报），内部名保持 slash 形式。这是"哪些类能到达
 `java.lang.Runtime`"这类可达性分析的原语，且**不用加载任何应用类**。
 
+### toString 作为 sink 切点
+
+`toString` 是 JVM 里最常被调用的方法，也是载荷离开应用的常见途径（日志、错误消息、模板输出）。
+把它声明成 sink 不需要新 API：`SinkSite` 的方法名写 `"toString"`、目标用 `Target.receiver()`
+即可——`this` 就是被渲染的对象。
+
+代价与风险各一条：
+
+- **每次调用固定成本**只有一次 `TaintBridge.tryEnter()`（无 taint scope 时立刻返回）；值没被污染时
+  不做任何渲染或切片遍历。
+- **递归**：`Taint.sink` 会把值 `String.valueOf`，这会调对象自己的 `toString`，如果它也是 sink，
+  就会无限递归（实测无防护时 1269 次后栈溢出）。`TaintBridge` 用独立的渲染深度计数器挡住：
+  渲染过程中再次进入的 emit 直接不报告，外层照常报。
+
 ### 方法体内 sink 探测（`SinkSensorWeaver`）
 
 IAST 的汇点在**方法体之内**：响应写入器落盘、URL 连接、模板求值——调用方钩子只能包在方法外，拿不到
