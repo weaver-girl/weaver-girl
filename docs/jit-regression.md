@@ -322,6 +322,41 @@ exit advice 原来对每个匹配的 hook 都跑完整循环（重入守卫、`m
 **结论**：高频切点的性能账要按"每次调用分配了什么"算，不是按"走了几个方法"算。本轮的两次
 修复（`isTainted` 不建合并列表、`hasAnyMark` 不建迭代器）都是同一个道理。
 
+## `java.lang.*` 被织入的固有成本（第十三轮）
+
+`java.lang.String` 是 JVM 里最热的类：应用几乎每条路径都会经过它的一个方法，而 agent 在启动
+时必须 retransform 已加载的 `String`，给它织入 taint advice。实测（JDK 21，5 轮取最优）：
+
+| 方法 | 无 agent | 有 agent | 差值 |
+|---|---:|---:|---:|
+| `substring`（已织入） | 3 ns | **18 ns** | **+15** |
+| `trim`（已织入） | 6 ns | 8 ns | +2 |
+| `length`（未织入） | 4 ns | 6 ns | +2 |
+
+**关键事实：绝对成本相同（约 15 ns），但只显现在最短的方法上。** `substring` 本身只值 3 ns，
+advice 的固定开销就占了八成；`trim` 本身 6 ns，同样的开销只占两成。
+
+这 15 ns 的构成：
+
+- `tryEnter()` / `leave()` 两次**跨类加载器**的 `invokestatic`（`String` 在 bootstrap，`TaintBridge`
+  也在 bootstrap，但 advice 由 agent 的 loader 生成，JIT 不跨这个边界内联）；
+- ByteBuddy 固定生成的 enter/exit 两段结构（即使 `active=false` 时 exit 只做一次判断，两段调用
+  本身仍在）。
+
+**结论：这是 ByteBuddy advice 模型与类加载器边界共同决定的下限，工具侧压不下去。**
+真正剩下的选项只有一条，且代价很大：
+
+> 把 `String` 的 taint advice 从 ByteBuddy 迁到自研 `MethodWeaver`，在字节码层把 enter/exit 合成
+> 一次调用。`String` 是 bootstrap 类，迁移需要 `InjectionStrategy` + 自研引擎对 bootstrap 类的
+> 支持，风险远大于 15 ns 的收益，本轮不做。
+
+部署侧可做的取舍（都在 `taint=true` 之外）：
+
+- 只要 IAST 的请求/响应观测、不需要 String 传播：不要开 `taint=true`，用 `SinkSensor` /
+  `CallSiteSensor` 显式声明切点，`java.lang.*` 完全不被织入。
+- 需要 String 传播：接受这 ~15 ns；它只在极短方法上显著，`concat`/`format`/`StringBuilder`
+  这类本身几十 ns 的操作上被淹没。
+
 ## 复现
 
 ```bash
