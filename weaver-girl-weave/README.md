@@ -432,10 +432,14 @@ IAST 的汇点在**方法体之内**：响应写入器落盘、URL 连接、模�
 一个 sink 声明既可以精确到类名，也可以用 `SinkSite.matching(ClassMatcher, ...)` 选一组类——声明在
 框架基类上的 sink 因此能像 `bySuperClass` 拦截器一样到达应用的每个子类（真实 Servlet 的形状）。
 
-**RASP 阻断的两种收尾**：`Taint.setBlockThrows(true)` 时，被拒绝的 sink 抛
-`TaintBlockedException`（带 sinkKind），交由应用自己的错误路径渲染 403/500；默认（false）则返回该
-类型的零值、请求继续。前者适合"带着空数据成功比报错更危险"的场景（写操作、鉴权判定），后者适合
-返回空值无害的查询。
+**RASP 阻断的两种收尾**（适用于产品声明的 `SinkSensor`）：`Taint.setBlockThrows(true)` 时，被拒绝的
+sink 抛 `TaintBlockedException`（带 sinkKind），交由应用自己的错误路径渲染 403/500；默认（false）则
+返回该类型的零值、请求继续。前者适合"带着空数据成功比报错更危险"的场景（写操作、鉴权判定），后者
+适合返回空值无害的查询。
+
+底座内置的 JDK sink（`Runtime.exec` / `ProcessBuilder.start`）走 `blockThrows()` 时是 **`skipOn`
+跳过方法**（`exec` 返回 `null`、`start` 返回 `null` 的 `Process`），不抛异常——这是 advice 的
+`skipOn` 语义，与产品声明的 sink 不同。需要异常收尾的 JDK sink，用 `CallSiteSensor` 在调用方声明。
 
 给任一目标加 `.rejectingOnHit()` 即变成阻断决策——命中时 finding 照常发出，方法体
 不再执行，返回该类型的零值（`void` 直接返回）。干净值正常执行，所以阻断是按污点判定的，不是全拦。

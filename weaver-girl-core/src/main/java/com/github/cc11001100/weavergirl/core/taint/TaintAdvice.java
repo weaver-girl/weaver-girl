@@ -1155,7 +1155,7 @@ public final class TaintAdvice {
           // A ProcessBuilder the advice cannot read: no command finding, never an app error.
         }
       }
-      return TaintBridge.suppressProcessStart;
+      return TaintBridge.suppressProcessStart || TaintBridge.blockThrows();
     }
 
     @Advice.OnMethodExit(onThrowable = Throwable.class)
@@ -1173,7 +1173,7 @@ public final class TaintAdvice {
           TaintPropagation.observeCommandValue(arg);
         }
       }
-      return TaintBridge.suppressProcessStart;
+      return TaintBridge.suppressProcessStart || TaintBridge.blockThrows();
     }
 
     @Advice.OnMethodExit(onThrowable = Throwable.class)
