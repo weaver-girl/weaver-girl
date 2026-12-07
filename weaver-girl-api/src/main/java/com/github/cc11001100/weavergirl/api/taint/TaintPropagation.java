@@ -1277,6 +1277,63 @@ public final class TaintPropagation {
     return tainted;
   }
 
+  /**
+   * Answers whether any value carries taint, without emitting a finding.
+   *
+   * <p>This is the RASP decision when a deployment only needs the block/allow answer: the emit
+   * side renders the value to text (which runs the object's {@code toString}) and walks every
+   * slice for every subscriber, and a block decision needs none of that. A deployment that both
+   * reports and blocks calls {@link #observeSink} instead, so the block decision and the finding
+   * come from one walk.
+   *
+   * @param values the values about to reach the sink
+   * @return true when any of them is tainted
+   * @since 1.0.0
+   */
+  public static boolean hasTaintedSinkValue(Object... values) {
+    if (values == null) {
+      return false;
+    }
+    for (Object value : values) {
+      if (containsTaint(value, 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether {@code value}, or an element of the collection shapes a sink accepts, is tainted. */
+  private static boolean containsTaint(Object value, int depth) {
+    if (value == null) {
+      return false;
+    }
+    if (depth < 8 && value instanceof Object[]) {
+      for (Object element : (Object[]) value) {
+        if (containsTaint(element, depth + 1)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (depth < 8 && value instanceof Iterable) {
+      for (Object element : (Iterable<?>) value) {
+        if (containsTaint(element, depth + 1)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (depth < 8 && value instanceof java.util.Map) {
+      for (Object element : ((java.util.Map<?, ?>) value).values()) {
+        if (containsTaint(element, depth + 1)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return TaintBridge.isTainted(value);
+  }
+
   /** Flattens arrays, {@link Iterable} and {@link java.util.Map} values so a collection sink works. */
   private static boolean observeSinkValue(String sinkKind, Object value, int depth) {
     if (value == null) {

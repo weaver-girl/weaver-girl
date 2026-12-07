@@ -62,6 +62,30 @@ class TaintSinkFastPathTest {
   }
 
   @Test
+  void anyTaintedAnswersWithoutShippingAFinding() {
+    String value = new String("x");
+    Taint.tag(value, "http.parameter:q");
+    assertTrue(Taint.anyTainted(value));
+    assertEquals(0, findings.size(), "a block decision must not produce a finding");
+  }
+
+  @Test
+  void anyTaintedWalksCollectionShapes() {
+    String value = new String("x");
+    Taint.tag(value, "http.parameter:q");
+    String[] array = {value};
+    assertTrue(Taint.anyTainted(array), "an array element's taint must count");
+    java.util.List<String> list = java.util.Collections.singletonList(value);
+    assertTrue(Taint.anyTainted(list), "a list element's taint must count");
+  }
+
+  @Test
+  void anyTaintedOnACleanValueIsFalse() {
+    assertFalse(Taint.anyTainted(new String("clean")));
+    assertFalse(Taint.anyTainted((Object) null));
+  }
+
+  @Test
   void aSinkWithNoScopeAnswersClean() {
     Taint.closeScope();
     assertFalse(Taint.sink("sql", new String("x")));

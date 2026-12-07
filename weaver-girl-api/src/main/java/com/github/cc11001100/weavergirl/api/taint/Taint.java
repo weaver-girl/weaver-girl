@@ -230,6 +230,21 @@ public final class Taint {
     return TaintBridge.blockThrows();
   }
 
+  /**
+   * Answers whether any value carries taint, without emitting a finding.
+   *
+   * <p>A RASP block decision needs this and nothing else: the reporting side renders the value to
+   * text and walks slices, which a block decision does not use. A deployment that both reports and
+   * blocks calls {@link #sink} instead, so one walk answers both.
+   *
+   * @param values the values about to reach the sink
+   * @return true when any is tainted
+   * @since 1.0.0
+   */
+  public static boolean anyTainted(Object... values) {
+    return TaintPropagation.hasTaintedSinkValue(values);
+  }
+
   public static boolean isTainted(Object value) {
     return TaintBridge.isTainted(value);
   }
