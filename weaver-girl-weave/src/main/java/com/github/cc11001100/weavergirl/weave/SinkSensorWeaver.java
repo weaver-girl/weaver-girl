@@ -41,6 +41,13 @@ public final class SinkSensorWeaver {
   /** The sink runtime every woven call targets. */
   static final String TAINT_OWNER = "com/github/cc11001100/weavergirl/api/taint/Taint";
 
+  /** The bootstrap bridge: the refused block reads the rejection style and throws its exception. */
+  static final String BRIDGE_OWNER = "com/github/cc11001100/weavergirl/api/taint/TaintBridge";
+
+  /** The exception a loud rejection throws. */
+  static final String BLOCKED_EXCEPTION =
+      "com/github/cc11001100/weavergirl/api/taint/TaintBlockedException";
+
   /** {@code public static boolean sink(String, Object...)}. */
   static final String SINK_DESCRIPTOR = "(Ljava/lang/String;[Ljava/lang/Object;)Z";
 
@@ -302,7 +309,7 @@ public final class SinkSensorWeaver {
           super.visitInsn(Opcodes.ICONST_0);
           super.visitVarInsn(Opcodes.ALOAD, 0);
           super.visitInsn(Opcodes.AASTORE);
-          invokeSink(plan.blockOnHit);
+          invokeSink(plan.blockOnHit, plan.sinkKind);
         }
         for (int index : plan.argumentIndexes) {
           if (index < 0 || index >= parameters.length) {
@@ -322,7 +329,7 @@ public final class SinkSensorWeaver {
           super.visitVarInsn(parameter.getOpcode(Opcodes.ILOAD), slotOf(parameters, index, isStatic));
           box(parameter);
           super.visitInsn(Opcodes.AASTORE);
-          invokeSink(plan.blockOnHit);
+          invokeSink(plan.blockOnHit, plan.sinkKind);
         }
       }
     }
@@ -347,7 +354,7 @@ public final class SinkSensorWeaver {
           super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), slot);
           box(returnType);
           super.visitInsn(Opcodes.AASTORE);
-          invokeSink(plan.blockOnHit);
+          invokeSink(plan.blockOnHit, plan.sinkKind);
           super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), slot);
         }
       }
@@ -360,11 +367,16 @@ public final class SinkSensorWeaver {
     /** The refusal label, created on first blocked check; null until one is emitted. */
     private Label refuseLabel;
 
+    /** The sink kind reported with a loud rejection; the first blocking site sets it. */
+    private String refusalSinkKind;
+
+
+
     /**
      * Calls the sink check. With {@code block} true a hit jumps to the refusal label instead of
      * being discarded; the label's body is emitted in {@code visitMaxs}.
      */
-    private void invokeSink(boolean block) {
+    private void invokeSink(boolean block, String sinkKind) {
       super.visitMethodInsn(Opcodes.INVOKESTATIC, TAINT_OWNER, "sink", SINK_DESCRIPTOR, false);
       if (!block) {
         super.visitInsn(Opcodes.POP);
@@ -372,12 +384,31 @@ public final class SinkSensorWeaver {
       }
       if (refuseLabel == null) {
         refuseLabel = new Label();
+        refusalSinkKind = sinkKind;
       }
       super.visitJumpInsn(Opcodes.IFNE, refuseLabel);
     }
 
     /** Emits the refusal: return the method's type's zero value (void means just return). */
     private void emitRefusal() {
+      // The policy may want a loud failure (a request that would "succeed" with empty data is
+      // usually worse than one that errors). The switch lives on the bootstrap bridge, so a JDK
+      // class carrying this check resolves it.
+      Label quiet = new Label();
+      super.visitMethodInsn(
+          Opcodes.INVOKESTATIC, BRIDGE_OWNER, "blockThrows", "()Z", false);
+      super.visitJumpInsn(Opcodes.IFEQ, quiet);
+      super.visitTypeInsn(Opcodes.NEW, BLOCKED_EXCEPTION);
+      super.visitInsn(Opcodes.DUP);
+      super.visitLdcInsn(refusalSinkKind);
+      super.visitMethodInsn(
+          Opcodes.INVOKESPECIAL,
+          BLOCKED_EXCEPTION,
+          "<init>",
+          "(Ljava/lang/String;)V",
+          false);
+      super.visitInsn(Opcodes.ATHROW);
+      super.visitLabel(quiet);
       Type returnType = Type.getReturnType(descriptor);
       switch (returnType.getSort()) {
         case Type.VOID:

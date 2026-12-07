@@ -41,6 +41,32 @@ public final class TaintBridge {
    */
   public static volatile boolean suppressProcessStart = false;
 
+  /**
+   * Whether a refused RASP sink throws instead of answering a zero value.
+   *
+   * <p>Read by the woven refusal block through this class, which is on the bootstrap loader, so a
+   * JDK class carrying the check can resolve it.
+   */
+  private static volatile boolean blockThrows = false;
+
+  /**
+   * Sets whether a refused sink throws.
+   *
+   * @param enabled true to throw
+   */
+  public static void setBlockThrows(boolean enabled) {
+    blockThrows = enabled;
+  }
+
+  /**
+   * Whether a refused sink throws.
+   *
+   * @return true when blocked calls throw
+   */
+  public static boolean blockThrows() {
+    return blockThrows;
+  }
+
   static volatile boolean ready = false;
 
   private static final SnapshotData EMPTY_SNAPSHOT =

@@ -203,6 +203,33 @@ public final class Taint {
     return TaintBridge.exemptFromSink(value, source, sinkKind);
   }
 
+  /**
+   * Sets how a refused sink ends: by answering the method type's zero value, or by throwing
+   * {@link TaintBlockedException}.
+   *
+   * <p>This applies to the RASP block roots (a sink declared {@code rejectingOnHit}). The default
+   * is {@code false} — a refused call answers the zero value and the request continues. Set it to
+   * {@code true} when "succeeded with empty data" is itself the danger (a write, an authorisation
+   * decision): the call then throws, and the application's own error handling renders the
+   * response.
+   *
+   * @param throwOnHit true to throw instead of answering a zero value
+   * @since 1.0.0
+   */
+  public static void setBlockThrows(boolean throwOnHit) {
+    TaintBridge.setBlockThrows(throwOnHit);
+  }
+
+  /**
+   * Whether a refused sink throws instead of answering a zero value.
+   *
+   * @return true when blocked calls throw
+   * @since 1.0.0
+   */
+  public static boolean blockThrows() {
+    return TaintBridge.blockThrows();
+  }
+
   public static boolean isTainted(Object value) {
     return TaintBridge.isTainted(value);
   }

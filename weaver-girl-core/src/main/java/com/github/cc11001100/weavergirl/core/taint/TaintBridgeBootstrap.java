@@ -40,7 +40,10 @@ final class TaintBridgeBootstrap {
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedRunnable.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedCallable.class",
     "com/github/cc11001100/weavergirl/api/taint/TaintPropagation.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintConcat.class"
+    "com/github/cc11001100/weavergirl/api/taint/TaintConcat.class",
+    // RASP: the refusal block throws this from a woven call; a JDK class carrying the check must
+    // be able to resolve it.
+    "com/github/cc11001100/weavergirl/api/taint/TaintBlockedException.class"
   };
 
   private static volatile boolean installed;

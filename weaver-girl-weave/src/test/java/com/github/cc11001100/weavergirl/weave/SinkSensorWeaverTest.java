@@ -331,6 +331,46 @@ class SinkSensorWeaverTest {
   }
 
   @Test
+  void aLoudRefusalThrowsTaintBlockedException() throws Exception {
+    findings.clear();
+    observe("probe-loud");
+    Taint.openScope();
+    Taint.setBlockThrows(true);
+    try {
+      Class<?> host =
+          load(
+              "appfixture.SinkSensorHost",
+              SinkSensorWeaver.weave(
+                  classBytes(appfixture.SinkSensorHost.class),
+                  Collections.singletonList(
+                      new SinkSensorWeaver.Plan(
+                          "appfixture/SinkSensorHost", "sinkArg", null, "probe-loud",
+                          new int[] {0}, false, false, true))));
+      Object instance = host.getDeclaredConstructor().newInstance();
+
+      String tainted = "payload";
+      Taint.tag(tainted, "http.parameter:q");
+      java.lang.reflect.InvocationTargetException thrown = null;
+      try {
+        host.getMethod("sinkArg", String.class, int.class, long.class)
+            .invoke(instance, tainted, 1, 0L);
+      } catch (java.lang.reflect.InvocationTargetException e) {
+        thrown = e;
+      }
+      assertNotNull(thrown, "a loud refusal must throw");
+      assertTrue(
+          thrown.getCause() instanceof com.github.cc11001100.weavergirl.api.taint.TaintBlockedException,
+          "the refusal exception must be TaintBlockedException: " + thrown.getCause());
+      assertEquals(
+          "probe-loud",
+          ((com.github.cc11001100.weavergirl.api.taint.TaintBlockedException) thrown.getCause())
+              .sinkKind());
+    } finally {
+      Taint.setBlockThrows(false);
+    }
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.SinkSensorHost.class);
     assertArrayEquals(original, SinkSensorWeaver.weave(original, Collections.emptyList()));
