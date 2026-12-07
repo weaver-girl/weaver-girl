@@ -427,6 +427,9 @@ hook，而加一个合成初始化器会在 retransform 期改变类形状，JVM
 
 代价与风险各一条：
 
+- **热路径不分配**。`Taint.isTainted` 只用一次 `IdentityHashMap` 探测（不构造合并后的切片
+  列表），实测 75 → 9 ns；`Taint.tag` 先做一次字符预扫描，非数字值不做 `toString`/`parseLong`
+  ，同一 `(值, 源)` 只记一段切片，实测 818 → 26 ns。
 - **每个请求每条流只报一次**：`TaintBridge` 按 `(值身份, 源, sink 类型)` 去重，且去重检查发生在
   **渲染之前**。这是 `toString` 作为切点的关键优化——实测一个污点对象在循环里渲染 20 万次：
 

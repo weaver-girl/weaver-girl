@@ -343,14 +343,31 @@ public final class TaintBridge {
     int len = value instanceof CharSequence ? ((CharSequence) value).length() : 0;
     ArrayList<Range> ranges = top.marks.get(value);
     if (ranges == null) {
-      ranges = new ArrayList<Range>();
+      ranges = new ArrayList<Range>(2);
       top.marks.put(value, ranges);
+      ranges.add(new Range(0, len, source));
+    } else if (!containsSourceRange(ranges, len, source)) {
+      // The same whole-value mark from the same source is one slice, not one per call. A value
+      // re-tagged inside a loop (an HTTP capture run again, a propagator that runs on every
+      // call) would otherwise grow an unbounded list that every lookup then walks.
+      ranges.add(new Range(0, len, source));
     }
-    ranges.add(new Range(0, len, source));
     registerBoxedNumber(value, source);
     if (value instanceof CharSequence) {
       registerParsedValues((CharSequence) value, source);
     }
+  }
+
+  /** Whether {@code ranges} already holds the whole-value slice from {@code source}. */
+  private static boolean containsSourceRange(
+      ArrayList<Range> ranges, int length, String source) {
+    for (int i = 0; i < ranges.size(); i++) {
+      Range range = ranges.get(i);
+      if (range.start == 0 && range.end == length && source.equals(range.source)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -363,6 +380,25 @@ public final class TaintBridge {
   private static void registerParsedValues(CharSequence text, String source) {
     Scope top = top();
     if (top == null) {
+      return;
+    }
+    // Most tagged values are not numbers. A cheap pre-scan avoids materialising and parsing the
+    // string on every tag: only a string whose first non-blank character can start a number (or a
+    // boolean word, or a single character readable as a code point) is worth the conversion.
+    int length = text.length();
+    int first = 0;
+    while (first < length && Character.isWhitespace(text.charAt(first))) {
+      first++;
+    }
+    if (first >= length) {
+      return;
+    }
+    char head = text.charAt(first);
+    boolean maybeNumber =
+        (head >= '0' && head <= '9')
+            || head == '-' || head == '+' || head == '.'
+            || head == 't' || head == 'T' || head == 'f' || head == 'F';
+    if (!maybeNumber && length - first > 2) {
       return;
     }
     String value = text.toString().trim();
@@ -515,7 +551,36 @@ public final class TaintBridge {
   }
 
   public static boolean isTainted(Object value) {
-    ArrayList<Range> ranges = lookup(value);
+    return hasAnyMark(value);
+  }
+
+  /**
+   * Whether {@code value} carries any mark at all, without building the merged slice list.
+   *
+   * <p>{@code lookup} allocates an {@code ArrayList} and copies every scope's ranges even when one
+   * table has a hit. This runs on the hot path of every taint check - a {@code toString}, every
+   * string operation, every argument of every sink - so the allocation is avoided: one
+   * {@code IdentityHashMap} probe per scope answers the question.
+   */
+  public static boolean hasAnyMark(Object value) {
+    if (value == null) {
+      return false;
+    }
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack == null || stack.isEmpty()) {
+      return false;
+    }
+    for (Scope scope : stack) {
+      if (hasRange(scope.marks.get(value))
+          || hasRange(scope.interned.get(value))
+          || hasRange(scope.vias.get(value))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean hasRange(ArrayList<Range> ranges) {
     return ranges != null && !ranges.isEmpty();
   }
 
