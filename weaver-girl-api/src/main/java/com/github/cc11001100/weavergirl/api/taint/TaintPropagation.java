@@ -1367,11 +1367,11 @@ public final class TaintPropagation {
       return tainted;
     }
     // RASP needs the boolean even with no subscriber, so the taint question is always answered;
-    // the emit is the part that can be skipped, and emitValue already gates on the observer set.
+    // the emit is the part that can be skipped. With no subscriber the emit does nothing anyway,
+    // and skipping it here also skips the string conversion of the value - which would run the
+    // object's own toString - so a block-only deployment pays only the taint lookup.
     boolean tainted = TaintBridge.isTainted(value);
-    if (tainted) {
-      // An untainted value produces no finding, so the emit is not even attempted for it. This is
-      // the common case at a sink in a clean application, and it avoids a lookup per value.
+    if (tainted && TaintBridge.hasObservers()) {
       TaintBridge.emitValue(sinkKind, value);
     }
     return tainted;

@@ -893,6 +893,20 @@ public final class TaintBridge {
    * Sink entry for any value, not just strings. Non-{@link CharSequence} values are tagged as a
    * whole object at capture time ({@code [0,0)}), so their rendered text is reported as the slice.
    */
+  /**
+   * Whether any sink observer is registered.
+   *
+   * <p>A caller that would otherwise render a value to text before calling {@link #emitValue}
+   * checks this first: with no observer the render is pure cost, and in a block-only deployment
+   * (RASP that does not report) there never is one.
+   *
+   * @return true when at least one observer is registered
+   * @since 1.0.0
+   */
+  public static boolean hasObservers() {
+    return !OBSERVERS.isEmpty();
+  }
+
   public static void emitValue(String sinkKind, Object value) {
     if (sinkKind == null || value == null) {
       return;
@@ -908,7 +922,15 @@ public final class TaintBridge {
       return;
     }
     Scope scope = top();
-    String argument = String.valueOf(value);
+    // Rendering the value runs the object's own toString, which application code supplies: a
+    // hostile or merely broken implementation must not turn an observation into a crash. A value
+    // that cannot be rendered is reported by its identity instead, so the finding still names it.
+    String argument;
+    try {
+      argument = String.valueOf(value);
+    } catch (Throwable unrenderable) {
+      argument = value.getClass().getName();
+    }
     int length = argument.length();
     boolean textual = value instanceof CharSequence;
     ArrayList<Range> slices = new ArrayList<Range>();

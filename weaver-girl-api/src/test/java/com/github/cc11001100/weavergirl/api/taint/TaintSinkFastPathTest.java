@@ -85,6 +85,35 @@ class TaintSinkFastPathTest {
     assertFalse(Taint.anyTainted((Object) null));
   }
 
+  /** {@code toString} throws: only a block-only sink may avoid calling it. */
+  public static final class HostileToString {
+    @Override
+    public String toString() {
+      throw new IllegalStateException("toString must not run for a block-only sink");
+    }
+  }
+
+  @Test
+  void aBlockOnlySinkAnswersTaintWithoutAnObserver() {
+    TaintBridge.removeObserver(observer);
+    String value = new String("x");
+    Taint.tag(value, "http.parameter:q");
+
+    // No observer: the taint question is still answered, and nothing is reported.
+    assertTrue(Taint.sink("sql", value));
+    assertTrue(Taint.anyTainted(value));
+    assertEquals(0, findings.size());
+  }
+
+  @Test
+  void aHostileToStringDoesNotEscapeAnObservation() {
+    HostileToString value = new HostileToString();
+    Taint.tag(value, "http.parameter:q");
+    // With an observer the sink renders the value; the render throws, and the engine must report
+    // by identity instead of letting the exception reach the application.
+    assertTrue(Taint.sink("sql", value));
+  }
+
   @Test
   void aSinkWithNoScopeAnswersClean() {
     Taint.closeScope();
