@@ -24,9 +24,15 @@ public class CallSiteHost {
     return Math.abs(key);
   }
 
-  public void callVoid(String value) {
+  /** Calls a JDK method and uses its result: a refused call must deliver the zero value. */
+  public int callParseAndUse(String value) {
+    return Integer.parseInt(value);
+  }
+
+  public void callVoid(int[] values) {
     // A genuinely void JDK call whose site carries a return-value plan: the weaver must skip the
-    // check (there is nothing on the stack to park).
-    java.util.Arrays.sort(new int[] {value.length()});
+    // check (there is nothing on the stack to park). The array is the argument so a taint on it is
+    // what the sink sees.
+    java.util.Arrays.sort(values);
   }
 }

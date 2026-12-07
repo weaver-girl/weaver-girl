@@ -459,6 +459,9 @@ context.registerSinkSensor(new SinkSensor() {
 选中调用点前把实参存槽、按声明位置装箱重建 `Object[]`、调 `Taint.sink(kind, values...)`、再装回
 并执行原 `invoke`；callee 的类一行字节码都不碰。
 
+调用点同样支持阻断（`CallSite` 的 `blockOnHit`）：命中时**不执行 callee**，直接给调用方该返回类型的
+零值（`void` 继续执行）。这是调用点能阻断的唯一时机——callee 一旦跑了，副作用已经产生。
+
 插件入口 `PluginContext#registerCallSiteSensor(CallSiteSensor)`：声明 callee（owner/name/descriptor）、
 要检查的实参位置，以及可选的**返回值检查**（`R` 位置——反序列化结果、`Math.abs` 这类"结果才是载荷"
 的调用；`void` 调用自动跳过）。`invokespecial <init>` 跳过（接收者未初始化）。
@@ -757,7 +760,7 @@ switch 本身没有 fall-through，控制流不变。这是 `BranchWeaver` 两�
 含 `NEW` 的方法只报数值槽。对 javac 产物损失很小——javac 在构造器返回前不会把引用存进局部变量。
 `<clinit>` 跳过，避免静态初始化期的 hook 异常变成 `ExceptionInInitializerError`。
 
-引擎测试共计 **205 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
+引擎测试共计 **208 项**（含上述 21 个指令级 weaver、类级依赖扫描与 probe 接线），全部为零失败。
 
 ## native 方法的两条路径
 

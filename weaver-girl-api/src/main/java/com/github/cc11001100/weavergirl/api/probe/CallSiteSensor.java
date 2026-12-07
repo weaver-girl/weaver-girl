@@ -37,6 +37,7 @@ public interface CallSiteSensor {
     private final String sinkKind;
     private final int[] argumentIndexes;
     private final boolean returnValue;
+    private final boolean blockOnHit;
 
     /**
      * Creates one call-site check.
@@ -53,7 +54,8 @@ public interface CallSiteSensor {
         String calleeDescriptor,
         String sinkKind,
         int[] argumentIndexes) {
-      this(calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, false);
+      this(
+          calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, false, false);
     }
 
     /**
@@ -73,12 +75,51 @@ public interface CallSiteSensor {
         String sinkKind,
         int[] argumentIndexes,
         boolean returnValue) {
+      this(
+          calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, returnValue, false);
+    }
+
+    /**
+     * Creates one call-site check that can refuse the call (RASP).
+     *
+     * <p>A refused call never runs the callee: the check happens before the {@code invoke}, and on
+     * a hit the site answers the callee's return type's zero value ({@code void} continues). The
+     * finding is emitted first, so a blocked call is reported.
+     *
+     * @param calleeOwner the callee's dotted owner
+     * @param calleeName the callee's method name
+     * @param calleeDescriptor the callee's JVM descriptor, or null to match any overload
+     * @param sinkKind the sink label recorded in the finding
+     * @param argumentIndexes the parameter positions to check, or null for none
+     * @param returnValue true to check the value the call returned
+     * @param blockOnHit true to refuse the call when a checked argument is tainted
+     * @since 1.0.0
+     */
+    public CallSite(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String sinkKind,
+        int[] argumentIndexes,
+        boolean returnValue,
+        boolean blockOnHit) {
       this.calleeOwner = calleeOwner;
       this.calleeName = calleeName;
       this.calleeDescriptor = calleeDescriptor;
       this.sinkKind = sinkKind;
       this.argumentIndexes = argumentIndexes == null ? null : argumentIndexes.clone();
       this.returnValue = returnValue;
+      this.blockOnHit = blockOnHit;
+    }
+
+    /**
+     * Whether a hit refuses the call.
+     *
+     * @return true for a RASP call-site rule
+     * @since 1.0.0
+     */
+    public boolean blocksOnHit() {
+      return blockOnHit;
     }
 
     /**

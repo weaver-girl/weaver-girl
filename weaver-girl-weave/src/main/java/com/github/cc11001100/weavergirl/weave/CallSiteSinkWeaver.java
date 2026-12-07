@@ -5,6 +5,7 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Handle;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -53,6 +54,7 @@ public final class CallSiteSinkWeaver {
     private final String sinkKind;
     private final int[] argumentIndexes;
     private final boolean returnValue;
+    private final boolean blockOnHit;
 
     /**
      * Creates a plan.
@@ -69,7 +71,7 @@ public final class CallSiteSinkWeaver {
         String calleeDescriptor,
         String sinkKind,
         int[] argumentIndexes) {
-      this(calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, false);
+      this(calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, false, false);
     }
 
     /**
@@ -89,12 +91,42 @@ public final class CallSiteSinkWeaver {
         String sinkKind,
         int[] argumentIndexes,
         boolean returnValue) {
+      this(
+          calleeOwner, calleeName, calleeDescriptor, sinkKind, argumentIndexes, returnValue, false);
+    }
+
+    /**
+     * Creates a plan, optionally refusing the call when a checked argument is tainted.
+     *
+     * <p>Refusing a call site means the callee does not run at all: the check happens before the
+     * {@code invoke}, and on a hit the site answers the callee's return type's zero value
+     * ({@code void} just continues). This is the only way a call-site rule can block — once the
+     * callee ran, its side effects are already out.
+     *
+     * @param calleeOwner the callee owner's internal name, or null for any
+     * @param calleeName the callee name, or null for any
+     * @param calleeDescriptor the callee descriptor, or null for any
+     * @param sinkKind the sink label
+     * @param argumentIndexes the positions to check, or null for all
+     * @param returnValue true to check the value the call returned
+     * @param blockOnHit true to refuse the call when a checked argument is tainted
+     * @since 1.0.0
+     */
+    public Plan(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String sinkKind,
+        int[] argumentIndexes,
+        boolean returnValue,
+        boolean blockOnHit) {
       this.calleeOwner = calleeOwner;
       this.calleeName = calleeName;
       this.calleeDescriptor = calleeDescriptor;
       this.sinkKind = sinkKind;
       this.argumentIndexes = argumentIndexes == null ? null : argumentIndexes.clone();
       this.returnValue = returnValue;
+      this.blockOnHit = blockOnHit;
     }
 
     boolean selects(String owner, String name, String descriptor) {
@@ -307,7 +339,40 @@ public final class CallSiteSinkWeaver {
             super.visitInsn(Opcodes.AASTORE);
           }
           super.visitMethodInsn(Opcodes.INVOKESTATIC, TAINT_OWNER, "sink", SINK_DESCRIPTOR, false);
-          super.visitInsn(Opcodes.POP);
+          if (plan.blockOnHit) {
+            // [hit] -> if hit, skip the invoke and answer the return type's zero value.
+            Label invokeLabel = new Label();
+            Label afterBlock = new Label();
+            super.visitJumpInsn(Opcodes.IFEQ, invokeLabel);
+            emitZero(calleeDesc);
+            super.visitJumpInsn(Opcodes.GOTO, afterBlock);
+            super.visitLabel(invokeLabel);
+            restoreAndInvoke(
+                opcode, owner, callee, calleeDesc, isInterface, instance, receiverSlot,
+                arguments, slots);
+            super.visitLabel(afterBlock);
+          } else {
+            super.visitInsn(Opcodes.POP);
+            restoreAndInvoke(
+                opcode, owner, callee, calleeDesc, isInterface, instance, receiverSlot,
+                arguments, slots);
+          }
+          if (plan.returnValue) {
+            checkReturnValue(plan.sinkKind, calleeDesc, cursor);
+          }
+        }
+
+        /** Restores the parked receiver and arguments, then performs the original call. */
+        private void restoreAndInvoke(
+            int opcode,
+            String owner,
+            String callee,
+            String calleeDesc,
+            boolean isInterface,
+            boolean instance,
+            int receiverSlot,
+            Type[] arguments,
+            int[] slots) {
           if (instance) {
             super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
           }
@@ -315,8 +380,32 @@ public final class CallSiteSinkWeaver {
             super.visitVarInsn(loadOpcode(arguments[i]), slots[i]);
           }
           super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
-          if (plan.returnValue) {
-            checkReturnValue(plan.sinkKind, calleeDesc, cursor);
+        }
+
+        /** Pushes the zero value of the callee's return type, for a refused call. */
+        private void emitZero(String calleeDesc) {
+          Type returnType = Type.getReturnType(calleeDesc);
+          switch (returnType.getSort()) {
+            case Type.VOID:
+              return;
+            case Type.BOOLEAN:
+            case Type.BYTE:
+            case Type.CHAR:
+            case Type.SHORT:
+            case Type.INT:
+              super.visitInsn(Opcodes.ICONST_0);
+              return;
+            case Type.LONG:
+              super.visitInsn(Opcodes.LCONST_0);
+              return;
+            case Type.FLOAT:
+              super.visitInsn(Opcodes.FCONST_0);
+              return;
+            case Type.DOUBLE:
+              super.visitInsn(Opcodes.DCONST_0);
+              return;
+            default:
+              super.visitInsn(Opcodes.ACONST_NULL);
           }
         }
 

@@ -603,7 +603,8 @@ public class WeaverTransformer {
                 site.calleeDescriptor(),
                 site.sinkKind(),
                 site.argumentIndexes(),
-                site.checksReturnValue()));
+                site.checksReturnValue(),
+                site.blocksOnHit()));
       }
     }
     return plans;

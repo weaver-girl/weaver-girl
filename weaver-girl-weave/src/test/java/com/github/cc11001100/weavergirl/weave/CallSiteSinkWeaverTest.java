@@ -235,7 +235,100 @@ class CallSiteSinkWeaverTest {
                     new CallSiteSinkWeaver.Plan(
                         "java/util/Arrays", "sort", "([I)V", "probe-return", new int[0], true))));
 
-    host.getMethod("callVoid", String.class).invoke(host.getDeclaredConstructor().newInstance(), "x");
+    host.getMethod("callVoid", int[].class)
+        .invoke(host.getDeclaredConstructor().newInstance(), (Object) new int[] {1});
+  }
+
+  @Test
+  void aBlockedCallSiteSkipsTheCalleeAndAnswersTheZeroValue() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callParseAndUse")),
+                Collections.singletonList(
+                    new CallSiteSinkWeaver.Plan(
+                        "java/lang/Integer",
+                        "parseInt",
+                        "(Ljava/lang/String;)I",
+                        "probe-block",
+                        new int[] {0},
+                        false,
+                        true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    String tainted = "42";
+    Taint.tag(tainted, "http.parameter:q");
+    assertEquals(
+        0,
+        (int) host.getMethod("callParseAndUse", String.class).invoke(instance, tainted),
+        "a refused call must not run the callee and must answer the zero value");
+    assertTrue(
+        findings.stream().anyMatch(f -> f.endsWith("http.parameter:q")),
+        "the finding must be emitted before the refusal: " + findings);
+  }
+
+  @Test
+  void aBlockedCallSiteRunsCleanValues() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callParseAndUse")),
+                Collections.singletonList(
+                    new CallSiteSinkWeaver.Plan(
+                        "java/lang/Integer",
+                        "parseInt",
+                        "(Ljava/lang/String;)I",
+                        "probe-block",
+                        new int[] {0},
+                        false,
+                        true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    assertEquals(
+        7,
+        (int) host.getMethod("callParseAndUse", String.class).invoke(instance, "7"),
+        "a clean value must run the callee normally");
+    assertEquals(Collections.emptyList(), findings);
+  }
+
+  @Test
+  void aBlockedVoidCallSiteJustContinues() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callVoid")),
+                Collections.singletonList(
+                    new CallSiteSinkWeaver.Plan(
+                        "java/util/Arrays",
+                        "sort",
+                        "([I)V",
+                        "probe-block",
+                        new int[] {0},
+                        false,
+                        true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+
+    int[] tainted = new int[] {3, 1, 2};
+    Taint.tag(tainted, "http.parameter:q");
+    host.getMethod("callVoid", int[].class).invoke(instance, tainted);
+    assertTrue(
+        findings.stream().anyMatch(f -> f.endsWith("http.parameter:q")),
+        "a refused void call must still report: " + findings);
   }
 
   @Test
