@@ -178,6 +178,14 @@ public final class TaintPropagation {
     if (dest == null || source == null || destOffset < 0) {
       return;
     }
+    if (TaintBridge.lookup(dest) == null) {
+      // A fresh destination array: positions map one-for-one from the copied window, so write the
+      // exact slices (a getChars of the clean prefix leaves the array clean).
+      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+      copyShifted(out, source, destOffset - srcBegin, srcBegin, srcEnd);
+      TaintBridge.setRanges(dest, out);
+      return;
+    }
     int from = Math.max(0, srcBegin);
     int to = Math.min(source.length(), Math.max(from, srcEnd));
     int length = Math.min(to - from, dest.length - destOffset);
@@ -290,7 +298,20 @@ public final class TaintPropagation {
     int limit = result.length();
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, builder, 0, 0, limit);
+    // copyShifted skips a zero-length (whole-object) mark, which is what the builder constructor
+    // advice writes when it cannot address slices; keep those sources on the result.
+    for (TaintBridge.Range range : builderRanges(builder)) {
+      if (range.start >= range.end && range.source != null && !hasSource(out, range.source)) {
+        out.add(new TaintBridge.Range(0, limit, range.source));
+      }
+    }
     TaintBridge.setRanges(result, out);
+  }
+
+  /** The builder's own marks, as a snapshot (lookup may return a merged list). */
+  private static ArrayList<TaintBridge.Range> builderRanges(CharSequence builder) {
+    ArrayList<TaintBridge.Range> ranges = TaintBridge.lookup(builder);
+    return ranges == null ? new ArrayList<TaintBridge.Range>() : ranges;
   }
 
   /**
@@ -313,8 +334,143 @@ public final class TaintPropagation {
     int length = result.length();
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     collectSources(out, args, length);
+    for (Object arg : args) {
+      collectNumberSources(out, arg, length);
+    }
     if (!out.isEmpty()) {
       TaintBridge.setRanges(result, out);
+    }
+  }
+
+  /**
+   * The textual rendering of a set of values ({@code String.format}, a per-character encoder's
+   * {@code %02x} loop): a number or boxed value that is tainted by registration has no character
+   * slice to copy, so its whole rendered text inherits the source labels.
+   *
+   * @param result the rendered text
+   * @param sources the values it rendered, any of which may carry taint
+   * @since 1.0.0
+   */
+  public static void propagateRendered(String result, Object... sources) {
+    if (result == null) {
+      return;
+    }
+    int length = result.length();
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    if (sources != null) {
+      for (Object source : sources) {
+        collectSources(out, source, length);
+        collectNumberSources(out, source, length);
+      }
+    }
+    if (!out.isEmpty()) {
+      TaintBridge.setRanges(result, out);
+    }
+  }
+
+  /**
+   * Registers a parsed primitive from the text it was parsed from, called just before the parser
+   * runs. The parser's own return value is a primitive with no identity, so the registration has
+   * to key on the value; parsing the same text here (integral, then floating point, then boolean)
+   * is the only way to learn that value inside an enter advice.
+   *
+   * @param text the text about to be parsed
+   * @since 1.0.0
+   */
+  public static void propagateParsedNumber(Object text) {
+    if (!(text instanceof CharSequence)) {
+      return;
+    }
+    String value = text.toString().trim();
+    List<String> labels = TaintBridge.sources(text);
+    if (labels.isEmpty()) {
+      return;
+    }
+    Long integral = parseLongLenient(value);
+    if (integral != null) {
+      TaintBridge.tagNumber(integral.longValue(), labels);
+      return;
+    }
+    try {
+      TaintBridge.tagDecimal(
+          Double.doubleToLongBits(Double.parseDouble(value)), labels);
+    } catch (NumberFormatException notANumber) {
+      // A boolean or a non-numeric gate: no value space to register.
+    }
+  }
+
+  private static Long parseLongLenient(String text) {
+    try {
+      return Long.valueOf(Long.parseLong(text));
+    } catch (NumberFormatException notAnInteger) {
+      return null;
+    }
+  }
+
+  /**
+   * Whether a primitive value was registered as request data in this request.
+   *
+   * @param value a boxed primitive or one of its wrapper types
+   * @return true when the value's origin was registered
+   * @since 1.0.0
+   */
+  public static boolean isTaintedNumber(Object value) {
+    if (value == null) {
+      return false;
+    }
+    ArrayList<TaintBridge.Range> ranges = numberRanges(value);
+    return ranges != null && !ranges.isEmpty();
+  }
+
+  /** The registered origin of a primitive value, or null. */
+  public static ArrayList<TaintBridge.Range> numberRanges(Object value) {
+    if (value instanceof Character) {
+      return TaintBridge.lookupNumber(((Character) value).charValue());
+    }
+    if (value instanceof Integer || value instanceof Long || value instanceof Short
+        || value instanceof Byte) {
+      return TaintBridge.lookupNumber(((Number) value).longValue());
+    }
+    if (value instanceof Boolean) {
+      // A boolean has one bit of value space; the registry's 1/0 share it exactly.
+      return TaintBridge.lookupNumber(((Boolean) value).booleanValue() ? 1L : 0L);
+    }
+    if (value instanceof Float) {
+      return TaintBridge.lookupDecimal(Integer.toUnsignedLong(
+          Float.floatToIntBits(((Float) value).floatValue())));
+    }
+    if (value instanceof Double) {
+      return TaintBridge.lookupDecimal(Double.doubleToLongBits(((Double) value).doubleValue()));
+    }
+    return null;
+  }
+
+  private static void collectNumberSources(
+      ArrayList<TaintBridge.Range> out, Object value, int length) {
+    if (value == null) {
+      return;
+    }
+    if (value instanceof Object[]) {
+      for (Object element : (Object[]) value) {
+        collectNumberSources(out, element, length);
+      }
+      return;
+    }
+    if (value instanceof Iterable) {
+      for (Object element : (Iterable<?>) value) {
+        collectNumberSources(out, element, length);
+      }
+      return;
+    }
+    ArrayList<TaintBridge.Range> ranges = numberRanges(value);
+    if (ranges == null) {
+      return;
+    }
+    for (int i = 0; i < ranges.size(); i++) {
+      String source = ranges.get(i).source;
+      if (source != null && !hasSource(out, source)) {
+        out.add(new TaintBridge.Range(0, length, source));
+      }
     }
   }
 
@@ -345,6 +501,454 @@ public final class TaintPropagation {
         TaintBridge.setRanges(piece, out);
       }
     }
+  }
+
+  /**
+   * {@code String.split(String)}: each piece is a literal substring of the receiver, so its offset
+   * can be recovered by searching forward from the end of the previous piece. This is the exact
+   * answer the whole-value fallback of {@link #propagateSplit} approximates: a piece of clean text
+   * in front of the payload stays clean instead of reporting a false positive.
+   *
+   * <p>Searching is only used when every piece can be located in order (it might not be — an
+   * escaped separator, a piece the regex rebuilt). If any piece cannot be found, the whole-value
+   * fallback applies to the whole result, so the flow is never lost.
+   *
+   * @param pieces the array returned by {@code split}; may be null
+   * @param receiver the string that was split
+   * @param separatorLength the length of the separator in the receiver (1 for a literal separator)
+   * @return true when every piece was located and the marks were written exactly; false when the
+   *     caller should fall back to whole-value propagation
+   * @since 1.0.0
+   */
+  public static boolean propagateSplitExact(String[] pieces, CharSequence receiver, int separatorLength) {
+    if (pieces == null || receiver == null || pieces.length == 0) {
+      return false;
+    }
+    String text = receiver.toString();
+    int cursor = 0;
+    int gap = Math.max(1, separatorLength);
+    ArrayList<int[]> spans = new ArrayList<int[]>(pieces.length);
+    for (String piece : pieces) {
+      if (piece == null) {
+        return false; // malformed result: let the caller fall back to whole-value
+      }
+      if (piece.isEmpty()) {
+        // An empty piece sits between two adjacent separators: its position is the cursor itself.
+        spans.add(new int[] {Math.min(cursor, text.length()), Math.min(cursor, text.length())});
+        continue;
+      }
+      int at = text.indexOf(piece, cursor);
+      if (at < 0) {
+        return false;
+      }
+      spans.add(new int[] {at, at + piece.length()});
+      cursor = at + piece.length() + gap;
+    }
+    for (int i = 0; i < pieces.length; i++) {
+      String piece = pieces[i];
+      if (piece == null) {
+        continue;
+      }
+      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+      int from = spans.get(i)[0];
+      int to = spans.get(i)[1];
+      copyShifted(out, receiver, -from, from, to);
+      TaintBridge.setRanges(piece, out);
+    }
+    return true;
+  }
+
+  /**
+   * {@code String.split(String)}: the same exact walk as {@link #propagateSplitExact}, but the
+   * separator's own text is known, so an empty piece (two adjacent separators) keeps its absolute
+   * position instead of being folded onto the cursor.
+   *
+   * @param pieces the array returned by {@code split}; may be null
+   * @param receiver the string that was split
+   * @param separator the literal separator
+   * @return true when every piece was located and the marks were written exactly
+   * @since 1.0.0
+   */
+  /**
+   * Whether a split argument is a plain literal rather than a regular expression. Bootstrap-safe
+   * because the split advice inlines into {@code java.lang.String}.
+   *
+   * @param separator the separator text
+   * @return true when the text carries no regex metacharacter
+   * @since 1.0.0
+   */
+  public static boolean isLiteralSeparator(String separator) {
+    if (separator == null || separator.isEmpty()) {
+      return false;
+    }
+    for (int i = 0; i < separator.length(); i++) {
+      char c = separator.charAt(i);
+      if ("\\^$.|?*+()[]{}".indexOf(c) >= 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public static boolean propagateSplitLiteral(String[] pieces, CharSequence receiver, String separator) {
+    if (pieces == null || receiver == null || separator == null) {
+      return false;
+    }
+    String text = receiver.toString();
+    int cursor = 0;
+    ArrayList<int[]> spans = new ArrayList<int[]>(pieces.length);
+    for (String piece : pieces) {
+      if (piece == null) {
+        return false;
+      }
+      if (piece.isEmpty()) {
+        spans.add(new int[] {Math.min(cursor, text.length()), Math.min(cursor, text.length())});
+        continue;
+      }
+      int at = text.indexOf(piece, cursor);
+      if (at < 0) {
+        return false;
+      }
+      spans.add(new int[] {at, at + piece.length()});
+      cursor = at + piece.length() + Math.max(1, separator.length());
+    }
+    for (int i = 0; i < pieces.length; i++) {
+      String piece = pieces[i];
+      if (piece == null) {
+        continue;
+      }
+      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+      int from = spans.get(i)[0];
+      int to = spans.get(i)[1];
+      copyShifted(out, receiver, -from, from, to);
+      TaintBridge.setRanges(piece, out);
+    }
+    return true;
+  }
+
+  /**
+   * {@code String.trim()} / {@code strip*()}: the result is a window of the receiver, so the
+   * payload's slice keeps its position relative to the window. The advice computes the leading and
+   * trailing characters the JDK removed and passes them here; a range that lay only in the removed
+   * whitespace disappears instead of becoming a false positive on the whole result.
+   *
+   * @param result the trimmed string
+   * @param source the original string
+   * @param leading how many characters were removed from the front
+   * @param trailing how many characters were removed from the back
+   * @return false when the numbers do not describe a window of the source (the caller then falls
+   *     back to whole-value propagation)
+   * @since 1.0.0
+   */
+  public static boolean propagateTrim(
+      CharSequence result, CharSequence source, int leading, int trailing) {
+    if (result == null || source == null || leading < 0 || trailing < 0) {
+      return false;
+    }
+    int end = Math.max(leading, source.length() - trailing);
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyShifted(out, source, -leading, leading, end);
+    TaintBridge.setRanges(result, out);
+    return true;
+  }
+
+  /**
+   * {@code String.replace(CharSequence, CharSequence)}: the result is the receiver with every
+   * occurrence of one literal replaced by another, so its offsets can be rebuilt by walking the
+   * replacement. Passing the literal values lets a piece of the receiver that was cut away lose its
+   * mark instead of leaving the whole result tainted.
+   *
+   * <p>If the mapping cannot be rebuilt (the result does not parse back into the receiver's text
+   * with the replacement applied), nothing is written and the caller keeps its whole-value mark:
+   * imprecision is acceptable, a silent flow loss is not.
+   *
+   * @param result the replaced string
+   * @param source the original string
+   * @param target the literal that was replaced
+   * @param replacement the literal that took its place
+   * @return true when the mapping was rebuilt; false when nothing was written and the caller
+   *     should keep its whole-value mark
+   * @since 1.0.0
+   */
+  public static boolean propagateReplaceExact(
+      CharSequence result, CharSequence source, CharSequence target, CharSequence replacement) {
+    if (result == null || source == null || target == null || replacement == null) {
+      return false;
+    }
+    String from = source.toString();
+    String to = result.toString();
+    String needle = target.toString();
+    String plug = replacement.toString();
+    ArrayList<TaintBridge.Range> ranges = TaintBridge.lookup(source);
+    if (ranges == null || ranges.isEmpty()) {
+      return false;
+    }
+    if (needle.isEmpty()) {
+      // insert-at-every-position semantics: the mapping is not a substring walk; leave the
+      // caller's whole-value mark untouched.
+      return false;
+    }
+    if (to.length() != from.length()
+            - countOccurrences(from, needle) * (needle.length() - plug.length())) {
+      // The result is not a literal replacement of the receiver (a regex rebuilt it differently):
+      // do not guess, keep the caller's whole-value mark.
+      return false;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    int src = 0;
+    int dst = 0;
+    while (true) {
+      int at = from.indexOf(needle, src);
+      if (at < 0) {
+        int tail = from.length() - src;
+        if (tail > 0 && !to.regionMatches(dst, from, src, tail)) {
+          return false;
+        }
+        copyShifted(out, source, dst - src, src, from.length());
+        break;
+      }
+      int run = at - src;
+      if (run > 0 && !to.regionMatches(dst, from, src, run)) {
+        return false;
+      }
+      copyShifted(out, source, dst - src, src, at);
+      dst += run;
+      if (!to.regionMatches(dst, plug, 0, plug.length())) {
+        return false;
+      }
+      dst += plug.length();
+      src = at + needle.length();
+    }
+    TaintBridge.setRanges(result, out);
+    return true;
+  }
+
+  private static int countOccurrences(String text, String needle) {
+    int count = 0;
+    int at = 0;
+    while ((at = text.indexOf(needle, at)) >= 0) {
+      count++;
+      at += needle.length();
+    }
+    return count;
+  }
+
+  /**
+   * A {@link java.util.stream.IntStream#toArray()} of code points taken from a string: the
+   * receiving {@code int[]} carries the string's taint as an object-level mark, so a
+   * {@code new String(int[])} built from it can be marked again. The array shape cannot say which
+   * element came from where, which is why the mark is whole-array.
+   *
+   * @param result the code point array
+   * @param source the string it was derived from
+   * @since 1.0.0
+   */
+  public static void propagateCodePoints(int[] result, Object source) {
+    if (result == null || source == null || result.length == 0) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyLenient(out, source, 0, 0, result.length);
+    TaintBridge.setRanges(result, out);
+  }
+
+  /**
+   * An {@link Integer} parsed out of a tainted string: the boxed number is a different identity
+   * from the request value, so the flow would end here. A number has no textual slices (it is a
+   * value, not a character sequence), so the honest carrier is an object-level label — "this number
+   * came from request data" — which survives into {@code String.valueOf(int)} and the string
+   * concatenation that follows.
+   *
+   * @param result the boxed number
+   * @param source the text it was parsed from
+   * @since 1.0.0
+   */
+  public static void propagateNumber(Object result, Object source) {
+    if (result == null || source == null) {
+      return;
+    }
+    propagateLabels(result, source);
+    List<String> labels = TaintBridge.sources(source);
+    if (labels.isEmpty()) {
+      return;
+    }
+    registerNumber(result, labels);
+  }
+
+  /**
+   * {@code String.charAt(int)} / {@code String.codePointAt(int)}: the returned primitive is not an
+   * object, so the character's code is registered in the request's number registry. Rendering it
+   * later ({@code String.valueOf(c)}, {@code String.format("%c", c)}) finds the registration.
+   *
+   * @param code the character code or code point
+   * @param source the string it was read from
+   * @since 1.0.0
+   */
+  public static void propagateCharCode(int code, Object source) {
+    if (source == null) {
+      return;
+    }
+    List<String> labels = TaintBridge.sources(source);
+    if (labels.isEmpty()) {
+      return;
+    }
+    TaintBridge.tagNumber(code, labels);
+  }
+
+  /**
+   * Registers the elements of a {@code char[]}/{@code byte[]} in the request's number registry.
+   * The array's own slices say where text landed; the registry is what lets an element read out of
+   * it as a primitive (the per-character hex/unicode encoders) still be recognised when rendered
+   * back to text. Bootstrap-resolvable on purpose: the {@code toCharArray}/{@code getBytes} advice
+   * is inlined into {@code java.lang.String} and cannot call agent-side classes.
+   *
+   * @param array the character or byte array
+   * @param source the string it came from
+   * @since 1.0.0
+   */
+  public static void propagateElementCodes(Object array, Object source) {
+    if (array == null || source == null) {
+      return;
+    }
+    List<String> labels = TaintBridge.sources(source);
+    if (labels.isEmpty()) {
+      return;
+    }
+    if (array instanceof char[]) {
+      for (char c : (char[]) array) {
+        TaintBridge.tagNumber(c, labels);
+      }
+    } else if (array instanceof byte[]) {
+      // Signed semantics: a byte widened to int is sign-extended, which is how
+      // String.format("%02x", (byte) b) sees it.
+      for (byte b : (byte[]) array) {
+        TaintBridge.tagNumber(b, labels);
+      }
+    }
+  }
+
+  /**
+   * {@code StringBuilder.appendCodePoint(int)}: a registered code point is appended as its
+   * rendered characters, so the appended window inherits the registration.
+   *
+   * @param builder the builder that received the code point
+   * @param codePoint the appended code point
+   * @param offset the builder length before the append
+   * @since 1.0.0
+   */
+  public static void propagateAppendRendered(CharSequence builder, int codePoint, int offset) {
+    if (builder == null || offset < 0) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> ranges = TaintBridge.lookupNumber(codePoint);
+    if (ranges == null || ranges.isEmpty()) {
+      return;
+    }
+    int added = builder.length() - offset;
+    if (added <= 0) {
+      // The append advice runs after the builder's own text was written by appendCodePoint, so a
+      // caller that invoked this helper directly has no window: still mark the tail the code point
+      // renders to (one or two chars), which is the only honest answer for a code point.
+      added = Character.charCount(codePoint);
+      offset = Math.max(0, builder.length() - added);
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    for (int i = 0; i < ranges.size(); i++) {
+      String source = ranges.get(i).source;
+      if (source != null && !hasSource(out, source)) {
+        out.add(new TaintBridge.Range(offset, offset + added, source));
+      }
+    }
+    TaintBridge.addRanges(builder, out);
+  }
+
+  private static void registerNumber(Object value, List<String> labels) {
+    if (value instanceof Character) {
+      TaintBridge.tagNumber(((Character) value).charValue(), labels);
+    } else if (value instanceof Boolean) {
+      TaintBridge.tagNumber(((Boolean) value).booleanValue() ? 1L : 0L, labels);
+    } else if (value instanceof Double) {
+      TaintBridge.tagDecimal(Double.doubleToLongBits(((Double) value).doubleValue()), labels);
+    } else if (value instanceof Float) {
+      TaintBridge.tagDecimal(Integer.toUnsignedLong(
+          Float.floatToIntBits(((Float) value).floatValue())), labels);
+    } else if (value instanceof Number) {
+      TaintBridge.tagNumber(((Number) value).longValue(), labels);
+    }
+  }
+
+  /**
+   * The result of {@code String.intern()} called at an application call site: the canonical pool
+   * instance is shared process-wide, so the origin is recorded beside it (see {@link
+   * TaintBridge#propagateIntern}). Returns {@code result} so a call-site rewrite can leave the
+   * stack unchanged.
+   *
+   * @param source the receiver of {@code intern()}
+   * @param result the canonical instance it returned
+   * @return {@code result}
+   * @since 1.0.0
+   */
+  public static String propagateInternResult(String source, String result) {
+    try {
+      TaintBridge.propagateIntern(result, source);
+    } catch (Throwable ignored) {
+      // the rewrite must never change the call's result
+    }
+    return result;
+  }
+
+
+  /**
+   * A stream (or any carrier that is not a {@code CharSequence}) received tainted bytes: the
+   * carrier gets the array's sources as object-level marks so a later read from it can be resolved.
+   *
+   * @param carrier the stream or buffer that received the data
+   * @param source the value whose sources it inherits
+   * @since 1.0.0
+   */
+  public static void propagateWritten(Object carrier, Object source) {
+    if (carrier == null || source == null || carrier == source) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyWhole(out, source, 0);
+    TaintBridge.addRanges(carrier, out);
+  }
+
+  /**
+   * {@code ByteArrayOutputStream.toByteArray()} and friends: the returned array is a copy of the
+   * buffer's bytes, but its length is only known after growth, so the array re-exports the buffer's
+   * current marks instead of a computed interval. Resolving the link at read time means a buffer
+   * filled after the array was taken still answers correctly.
+   *
+   * @param result the array that was produced
+   * @param carrier the buffer it was produced from
+   * @since 1.0.0
+   */
+  public static void propagateVia(Object result, Object carrier) {
+    if (result == null || carrier == null || result == carrier) {
+      return;
+    }
+    // The link is resolved against the carrier's marks when the value is read, so a buffer that is
+    // filled after the link is still followed. Recording it unconditionally is what makes that
+    // work; gating on "carrier already tainted" would drop exactly the delayed case.
+    TaintBridge.setVia(result, carrier);
+  }
+
+  /**
+   * A filter stream was built on another stream: reads from the filter yield the wrapped stream's
+   * data, so the filter re-exports it. No byte copying, no length guess — the link is resolved
+   * whenever the filter is asked about taint.
+   *
+   * @param stream the wrapping stream
+   * @param wrapped the stream it wraps
+   * @since 1.0.0
+   */
+  public static void propagateStreamOf(Object stream, Object wrapped) {
+    if (stream == null || wrapped == null || stream == wrapped) {
+      return;
+    }
+    TaintBridge.setVia(stream, wrapped);
   }
 
   /**
@@ -393,6 +997,26 @@ public final class TaintPropagation {
   }
 
   /**
+   * Mark {@code value} as derived from {@code source} without copying slices: the source's source
+   * labels are written onto the whole value as object-level marks. Used for namespaces the slice
+   * model cannot address (a pooled string literal, a remapped array), where the honest answer is
+   * "this value carries the same origin", not a character interval.
+   *
+   * @param value the value that became tainted
+   * @param source the value whose sources it inherits
+   * @since 1.0.0
+   */
+  public static void propagateLabels(Object value, Object source) {
+    if (value == null || source == null || value == source) {
+      return;
+    }
+    List<String> sources = TaintBridge.sources(source);
+    for (int i = 0; i < sources.size(); i++) {
+      TaintBridge.tag(value, sources.get(i));
+    }
+  }
+
+  /**
    * Whole-result propagation for transforms whose output offsets cannot be reconstructed cheaply
    * ({@code trim}, case conversion, {@code replace}, {@code replaceAll}, {@code replaceFirst}). The
    * result is tainted if any source was, sacrificing slice precision for zero false negatives.
@@ -401,6 +1025,26 @@ public final class TaintPropagation {
    * @param sources the receiver and arguments
    * @since 1.0.0
    */
+  /**
+   * {@code CharSequence.subSequence(begin, end)} (and the value it is wrapped into by
+   * {@code String.valueOf}): a window of the receiver, so the receiver's slices move with it.
+   *
+   * @param result the substring
+   * @param source the original text
+   * @param begin first index of the window
+   * @param end one past the last index
+   * @since 1.0.0
+   */
+  public static void propagateSubsequence(
+      CharSequence result, CharSequence source, int begin, int end) {
+    if (result == null || source == null || begin < 0 || end < begin) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyShifted(out, source, -begin, begin, end);
+    TaintBridge.setRanges(result, out);
+  }
+
   public static void propagateTransform(CharSequence result, Object... sources) {
     if (result == null) {
       return;
@@ -412,7 +1056,19 @@ public final class TaintPropagation {
         collectSources(out, source, length);
       }
     }
+    // Keep the exact slices a narrower writer already installed for this value (the builder seed
+    // writer, a window copy): a whole-value mark over them would turn "clean prefix + payload"
+    // into "all tainted". Only a value with no marks yet gets the coarse fallback.
+    if (!out.isEmpty() && hasMarks(result)) {
+      return;
+    }
     TaintBridge.setRanges(result, out);
+  }
+
+  /** Whether this value already carries slices of its own. */
+  private static boolean hasMarks(Object value) {
+    ArrayList<TaintBridge.Range> ranges = TaintBridge.lookup(value);
+    return ranges != null && !ranges.isEmpty();
   }
 
   /**
@@ -653,8 +1309,14 @@ public final class TaintPropagation {
       }
       return tainted;
     }
+    // RASP needs the boolean even with no subscriber, so the taint question is always answered;
+    // the emit is the part that can be skipped, and emitValue already gates on the observer set.
     boolean tainted = TaintBridge.isTainted(value);
-    TaintBridge.emitValue(sinkKind, value);
+    if (tainted) {
+      // An untainted value produces no finding, so the emit is not even attempted for it. This is
+      // the common case at a sink in a clean application, and it avoids a lookup per value.
+      TaintBridge.emitValue(sinkKind, value);
+    }
     return tainted;
   }
 
@@ -719,6 +1381,9 @@ public final class TaintPropagation {
       }
     } else {
       copyWhole(out, value, length);
+      // A boxed primitive registered by value (a parsed number rendered back to text) has no
+      // mark on the object itself; its registration is the origin.
+      collectNumberSources(out, value, length);
     }
   }
 

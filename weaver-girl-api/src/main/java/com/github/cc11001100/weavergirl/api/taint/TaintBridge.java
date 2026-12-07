@@ -897,8 +897,14 @@ public final class TaintBridge {
     if (sinkKind == null || value == null) {
       return;
     }
+    // Cheap gate first: with no subscriber a sink is pure overhead on the application's thread.
+    // An IAST/RASP deployment always registers one; a trace-only deployment registers none and
+    // pays nothing for the sink checks woven into every method.
+    if (OBSERVERS.isEmpty()) {
+      return;
+    }
     ArrayList<Range> ranges = lookup(value);
-    if (ranges == null || ranges.isEmpty() || OBSERVERS.isEmpty()) {
+    if (ranges == null || ranges.isEmpty()) {
       return;
     }
     Scope scope = top();
