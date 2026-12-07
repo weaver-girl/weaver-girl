@@ -88,6 +88,12 @@ class ObserveEventJsonTest {
 
     findings.clear();
     InterceptorEventPublisher.getInstance().clearHistory();
+    // The sink de-duplicates per request: a second observation of the same flow is not reported
+    // again until a new request scope opens. This scenario is a new request with a span.
+    Taint.closeScope();
+    Taint.openScope();
+    Taint.tag(dirty, "http.parameter:q");
+    TaintPropagation.propagateConcat(sql, "SELECT ", dirty);
     SpanContext span = Tracer.startSpan();
     CommandExecutionSink.observe(sql);
     String withSpan = JsonEventListener.render(findings.get(0));

@@ -172,7 +172,10 @@ class TaintSinkTest {
       TaintPropagation.observeCommandValue(
           Collections.singletonList(Collections.singletonList(tainted)));
 
-      assertEquals(3, findings.size());
+      // The same value reaches the sink through an array, a list and a nested list: that is one
+      // flow, reported once in this request. Walking every container shape is the point of this
+      // test; the count is one because the flows are identical (see TaintSinkDedupeTest).
+      assertEquals(1, findings.size());
     } finally {
       InterceptorEventPublisher.getInstance().removeListener(listener);
     }

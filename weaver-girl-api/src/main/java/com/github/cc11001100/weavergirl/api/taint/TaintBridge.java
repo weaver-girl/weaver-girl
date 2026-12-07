@@ -160,9 +160,34 @@ public final class TaintBridge {
      */
     final java.util.HashSet<String> exempted = new java.util.HashSet<String>();
 
+    /**
+     * Sink reports already emitted in this request, keyed by value identity + source + sink kind.
+     *
+     * <p>A getter rendered into a log inside a loop is one flow, not one per iteration: without
+     * this set a single tainted object printed a million times produces a million findings,
+     * floods the exporter and spends the request's time in a callback. Over the cap the set is
+     * cleared, so a pathological request cannot grow it without limit.
+     */
+    final java.util.HashSet<Long> reported = new java.util.HashSet<Long>();
+
     /** A style-stable id for a {@code (value, source)} pair in this scope. */
     String exemptKey(Object value, String source) {
       return System.identityHashCode(value) + ":" + source;
+    }
+
+    /**
+     * A cheap {@code (value, source, sink)} key for the de-duplication set.
+     *
+     * <p>Built from hashes rather than a concatenated string: a getter in a log loop reaches this
+     * on every line, and allocating three Strings per line to look them up would dominate what
+     * the optimisation saves. A hash collision only means one flow is reported once fewer, never
+     * that an application's behaviour changes.
+     */
+    long reportKey(Object value, String source, String sinkKind) {
+      long v = System.identityHashCode(value);
+      long src = source == null ? 0 : source.hashCode();
+      long sink = sinkKind == null ? 0 : sinkKind.hashCode();
+      return (v * 0x9E3779B97F4A7C15L) ^ (src << 24) ^ sink;
     }
     /**
      * Process-unique id, assigned when the scope opens. An exporter de-duplicating per request
@@ -749,6 +774,15 @@ public final class TaintBridge {
    * floods the sink report. Merging only runs once the cap is exceeded, so ordinary values keep
    * the exact slices they always had.
    */
+  /**
+   * How many sink reports one request may remember for de-duplication.
+   *
+   * <p>Past this the set is cleared: a request with more distinct flows than any report can show
+   * keeps reporting correctly, at the price of re-reporting an earlier pair. Unbounded growth
+   * would be a memory leak in a long-lived request scope.
+   */
+  public static final int MAX_REPORTED_PER_SCOPE = 4096;
+
   static final int MAX_RANGES_PER_VALUE = 64;
 
   static void addRanges(Object value, ArrayList<Range> ranges) {
@@ -929,6 +963,12 @@ public final class TaintBridge {
       return;
     }
     Scope scope = top();
+    if (scope != null && allSourcesReported(scope, sinkKind, value, ranges)) {
+      // Every flow of this value for this sink was already reported in this request. Skip the
+      // render entirely: that is the difference between a getter in a log loop costing one
+      // report and costing one per line.
+      return;
+    }
     // Rendering the value runs the object's own toString, which application code supplies. Two
     // hazards, both handled here:
     //  - a toString that throws must not turn an observation into a crash (fall back to identity);
@@ -975,6 +1015,17 @@ public final class TaintBridge {
     }
     for (int s = 0; s < slices.size(); s++) {
       Range slice = slices.get(s);
+      // One report per (value, source, sink) in this request. A getter rendered in a loop is one
+      // flow; without this a single tainted object printed N times reports N findings.
+      if (scope != null) {
+        long key = scope.reportKey(value, slice.source, sinkKind);
+        if (!scope.reported.add(key)) {
+          continue;
+        }
+        if (scope.reported.size() > MAX_REPORTED_PER_SCOPE) {
+          scope.reported.clear();
+        }
+      }
       for (int i = 0; i < OBSERVERS.size(); i++) {
         try {
           OBSERVERS.get(i)
@@ -984,6 +1035,27 @@ public final class TaintBridge {
         }
       }
     }
+  }
+
+  /**
+   * Whether every source on {@code value} has already produced a report for this sink in this
+   * request.
+   *
+   * <p>Checked before the value is rendered, so the common "same object printed again" case costs
+   * a set lookup instead of a {@code toString} plus a slice walk.
+   */
+  private static boolean allSourcesReported(
+      Scope scope, String sinkKind, Object value, ArrayList<Range> ranges) {
+    for (int i = 0; i < ranges.size(); i++) {
+      Range range = ranges.get(i);
+      if (range.source == null) {
+        continue;
+      }
+      if (!scope.reported.contains(scope.reportKey(value, range.source, sinkKind))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static boolean containsSlice(ArrayList<Range> slices, Range range) {
