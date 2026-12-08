@@ -218,9 +218,19 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       String named = exactMethodName(methodMatcher);
       if (named != null) {
         boolean classInitializer = "<clinit>".equals(named);
-        plans.add(
-            new MethodWeaver.Plan(named, null, HOOK_OWNER, mode,
-                hookNamesFor(mode, classInitializer)));
+        // A constructor or class initializer is not in getDeclaredMethods, so it keeps a
+        // descriptor-less plan. An ordinary method is expanded to its exact overloads: the
+        // completion step below adds the class's other methods with real descriptors, and a
+        // name-only plan for the same method would make the plan set differ from the completed
+        // one by shape alone -- a retransform with identical bytes, which is exactly the cost
+        // this change exists to avoid.
+        if (classInitializer || "<init>".equals(named) || loaded == null) {
+          plans.add(
+              new MethodWeaver.Plan(named, null, HOOK_OWNER, mode,
+                  hookNamesFor(mode, classInitializer)));
+        } else {
+          appendMatchingMethods(plans, loaded, methodMatcher, mode, definition);
+        }
         continue;
       }
       // A matcher that can select several methods (a name pattern, a return type, parameter types)
@@ -242,7 +252,57 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       // parameter types, and a wildcard plan for it would weave every overload of that method name
       // and intercept the ones the signature excludes. It is decided on the retransform path.
     }
-    return plans.isEmpty() ? null : composeSameMethodPlans(plans);
+    if (plans.isEmpty()) {
+      return null;
+    }
+    // Once a class is selected by any definition, every method it declares that could ever be
+    // woven gets the standard protocol now. The hooks dispatch through the registry at call time,
+    // so a later definition that selects a method this weave did not is served by the code already
+    // in place. Without this, adding a pointcut to a new method of an already-woven class forces a
+    // retransformClasses, and that call invalidates EVERY compiled method of the class -- including
+    // the ones whose bytes did not change (measured: a sibling went 24 ms -> 101-162 ms per 100k
+    // calls for six invalidations).
+    if (loaded != null) {
+      completeWithStandardProtocol(plans, loaded);
+    }
+    return composeSameMethodPlans(plans);
+  }
+
+  /**
+   * Adds a standard-protocol plan for every method the definitions above did not already plan.
+   *
+   * <p>Only concrete, non-synthetic, non-bridge methods are added: a synthetic accessor or a
+   * bridge has no business in a report, and a plan for an interface method would need the
+   * declaration site. A method already planned keeps its plan: an ARGUMENT_REWRITE or FIELD_ACCESSOR
+   * plan is a different protocol, not a redundant one.
+   *
+   * @param plans the plans selected by the registry, extended in place
+   * @param loaded the class being woven
+   */
+  private void completeWithStandardProtocol(
+      List<MethodWeaver.Plan> plans, Class<?> loaded) {
+    java.util.Set<String> planned = new java.util.HashSet<>();
+    for (int i = 0; i < plans.size(); i++) {
+      planned.add(String.valueOf(plans.get(i).methodName()));
+    }
+    java.lang.reflect.Method[] methods = loaded.getDeclaredMethods();
+    for (int i = 0; i < methods.length; i++) {
+      java.lang.reflect.Method method = methods[i];
+      if (method.isSynthetic() || method.isBridge()) {
+        continue;
+      }
+      String name = method.getName();
+      if (planned.contains(name)) {
+        continue;
+      }
+      plans.add(
+          new MethodWeaver.Plan(
+              name,
+              descriptorOf(method),
+              HOOK_OWNER,
+              MethodWeaver.Mode.CARRY,
+              hookNamesFor(MethodWeaver.Mode.CARRY)));
+    }
   }
 
   /**

@@ -397,6 +397,39 @@ public class MethodMatcher {
    * @param parameterTypes the parameter types of the method, or null for no parameters
    * @return true if the method signature matches
    */
+  /**
+   * Whether this matcher selects the method, given a resolved annotation lookup.
+   *
+   * <p>An {@link MatchType#ANNOTATION} matcher cannot be decided from the name and parameter types:
+   * it needs the method's own annotations. At weave time the selector had a reflective
+   * {@code Method}; at run time the descriptor is all there is, so the caller resolves the method
+   * and asks this overload. Without it a class where every method is woven in one pass would fire
+   * every annotated pointcut on every method.
+   *
+   * @param methodName the method name
+   * @param parameterTypes the parameter types, or null
+   * @param annotations the method's annotations, or null when the method could not be resolved
+   * @return true when the method matches
+   * @since 1.0.0
+   */
+  public boolean matches(
+      String methodName,
+      Class<?>[] parameterTypes,
+      java.lang.annotation.Annotation[] annotations) {
+    if (matchType == MatchType.ANNOTATION) {
+      if (annotations == null || pattern == null) {
+        return false;
+      }
+      for (int i = 0; i < annotations.length; i++) {
+        if (annotations[i].annotationType().getName().equals(pattern)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return matches(methodName, parameterTypes);
+  }
+
   public boolean matches(String methodName, Class<?>[] parameterTypes) {
     if (matchType == MatchType.SIGNATURE || matchType == MatchType.CONSTRUCTOR) {
       // Parse "methodName(param1,param2)" from pattern

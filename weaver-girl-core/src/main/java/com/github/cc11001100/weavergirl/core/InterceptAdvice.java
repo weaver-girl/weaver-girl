@@ -316,15 +316,19 @@ public class InterceptAdvice {
         if (def.getAdviceMode() == InterceptorDefinition.AdviceMode.ARGUMENT_REWRITE) {
           continue; // before-only mode, dispatched by AsyncArgumentAdvice on entry
         }
+        // Both a constructor and an ordinary method carry their parameter types in the
+        // descriptor. Passing them lets a signature, @args or annotation matcher decide exactly
+        // the way the weave-time selection did: once a class has every method woven (the "one
+        // weave" rule), the runtime check is the only place that can exclude a method whose
+        // signature was never meant to match. The declared return type goes along for the same
+        // reason: execution(String Foo.bar(..)) must not admit the int-returning sibling.
         if (def.getPointcut()
             .matchRuntime(
                 className,
                 methodName,
-                // A constructor's pointcut may name its parameter types (byConstructor(String,int));
-                // passing null would let it match every constructor of the class.
-                "<init>".equals(methodName)
-                    ? parameterTypesOfDescribedMethod(targetClass, weaverGirlMethodDescriptor)
-                    : null,
+                parameterTypesOfDescribedMethod(targetClass, weaverGirlMethodDescriptor),
+                declaredReturnTypeOf(targetClass, weaverGirlMethodDescriptor),
+                annotationsOf(targetClass, methodName, weaverGirlMethodDescriptor),
                 arguments,
                 null,
                 null,
@@ -772,6 +776,75 @@ public class InterceptAdvice {
       return null;
     }
   }
+
+  /**
+   * The method's declared return type, resolved once per {@code class|descriptor} and cached.
+   *
+   * <p>Read by the runtime return-type check that keeps an {@code execution(String Foo.bar(..))}
+   * pointcut off the {@code int}-returning sibling of the same method name.
+   */
+  private static Class<?> declaredReturnTypeOf(Class<?> targetClass, String descriptor) {
+    if (targetClass == null || descriptor == null) {
+      return null;
+    }
+    String key = targetClass.getName() + '|' + descriptor;
+    Class<?> cached = RETURN_TYPES.get(key);
+    if (cached != null) {
+      return cached;
+    }
+    try {
+      Class<?> resolved =
+          com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
+              .returnType(targetClass, descriptor);
+      if (resolved != null) {
+        RETURN_TYPES.put(key, resolved);
+      }
+      return resolved;
+    } catch (Throwable unavailable) {
+      return null;
+    }
+  }
+
+  /**
+   * The method's own annotations, resolved once per {@code class|name|descriptor} and cached.
+   *
+   * <p>Only an ANNOTATION matcher reads this; every other pointcut short-circuits before it. The
+   * lookup is a reflective resolve, which is why it is cached: a woven method that fires on every
+   * call must not reflect here.
+   */
+  private static java.lang.annotation.Annotation[] annotationsOf(
+      Class<?> targetClass, String methodName, String descriptor) {
+    if (targetClass == null || methodName == null || descriptor == null) {
+      return null;
+    }
+    String key = targetClass.getName() + '|' + methodName + '|' + descriptor;
+    java.lang.annotation.Annotation[] cached = ANNOTATIONS.get(key);
+    if (cached != null) {
+      return cached;
+    }
+    try {
+      java.lang.reflect.Method method =
+          com.github.cc11001100.weavergirl.api.interceptor.MethodDescriptors
+              .resolve(targetClass, methodName, descriptor);
+      java.lang.annotation.Annotation[] resolved =
+          method == null ? null : method.getAnnotations();
+      if (resolved != null) {
+        ANNOTATIONS.put(key, resolved);
+      }
+      return resolved;
+    } catch (Throwable unavailable) {
+      return null;
+    }
+  }
+
+  /** Method annotations by {@code class|name|descriptor}. */
+  private static final java.util.concurrent.ConcurrentHashMap<
+          String, java.lang.annotation.Annotation[]> ANNOTATIONS =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Declared return types by {@code class|descriptor}. */
+  private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>> RETURN_TYPES =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   /** Parsed parameter types by {@code class|descriptor}, so a signature matcher costs one lookup. */
   private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>[]> PARAMETER_TYPES =

@@ -125,24 +125,92 @@ edit3 logic-swap       : deopts +0, hookA calls = 200000
 `outside=2` 的两条是：warmup 期 C1→C2 的正常作废（`538`），以及织入后 C1 被 C2 替换
 （`12852`）——都不在任何编辑窗口内，也不属于本问题。
 
-### 这证明了什么、没证明什么
+### 这证明了什么
 
-**证明了**：在"方法已 C2 编译"的前提下，往已织入的方法上加 hook 或换 hook 实现，
-**被织入方法自身的字节码不变、JVM 不作废它、新 hook 立即生效**。这正是第 2 节定义的场景。
+**证明了**：在"方法已 C2 编译"的前提下，往已织入的方法上加 hook、换 hook 实现，
+或在**同一个类里**把切点加到一个此前没被选中的方法，都不再调用 `retransformClasses`，
+因此不再作废任何已编译方法，而新 hook 立即生效。
 
-**边界（重要，后续会话不要误判为失败）**：被织入方法的**调用方**仍可能被 JVM 重新编译。
-`CallerCheck` 实验（一个 tight loop 调用 `business`）显示，edit2 窗口内 `hot()` 仍有
-`made not entrant`，但**全程没有对应的 `Retransformed` 行**——它不是重织引起的，而是
-JVM 因为 `business` 每次调用多了 hook 开销、内联决策变化而重新编译调用方。这属于
-JVM 自己的分层编译，不在本方案的管辖范围。要判断"是否本方案失败"，看的是
-**`Retransformed` 计数与被织入方法自身的 `made not entrant`**，不是任意相关方法的 deopt。
+## 8. 方案：让字节码一次成型（2026-12-09）
 
-**还没测到的：**
+### 8.1 先纠正一条错误的旧结论
 
-1. **连续 attach 场景**：`retransformLoadedClasses()`（attach 首轮）不做过滤，契约是
-   "每个匹配类至少交给 JVM 一次"。先 attach 过一次、之后再改切点走的是
-   `reloadAndRetransform()`（已过滤），理论上不受影响；但"第二次 attach"路径未单独测。
-2. **长时间运行（小时级）**：方法可能已被 nmethod 老化或去优化过一次，此时编辑的行为未测。
-3. **`premain` 启动后再运行期改切点**：与 attach 路径走的都是 `reloadAndRetransform()`，
-   但未单独跑过对照实验。
+`docs/jit-regression.md` 开头写的是"transformer 返回 null（字节码不变）不 deopt"。**这是错的**，
+本轮实测推翻：
 
+| 实验 | 结果 |
+|---|---|
+| `retransformClasses(X)`，transformer 返回 `null`（`canRetransform=true`） | **2 次 `made not entrant`** |
+| `retransformClasses(X)`，transformer 返回 `null`（`canRetransform=false`） | **2 次** |
+| `redefineClasses` 传入**完全相同**的原始字节 | **2 次** |
+
+结论：**作废的开关是"调没调 retransform/redefine 这个 API"，不是"字节变没变"。**
+所以唯一的解法是**根本不调它**。
+
+### 8.2 为什么单靠"计划指纹"不够
+
+上一轮实现的 `plansUnchangedFor` 只在"计划不变"时跳过提交，能覆盖同一方法加 hook、换实现。
+但**覆盖不了**"新切点命中一个此前没织入过的方法"——那时计划确实变了，字节码必须改，
+必须调 `retransformClasses`，于是该类**所有**已编译方法一起作废（JVM 的作废单位是类）。
+
+实测：只命中 `other()` 的新切点，让**没被改写的** `business()` 作废 6 次，
+首段 100k 调用从 24ms 涨到 **101-162ms**。
+
+### 8.3 解法：一次把类里所有方法都织上
+
+每个被任何定义选中的类，在**第一次织入**时就把它**所有**非 synthetic / 非 bridge 的方法
+都织上标准 hook 协议。织入的代码是：
+
+```java
+methodEnter(className, methodName, descriptor, target, arguments)   // 运行时查 registry
+```
+
+拦截器列表是**运行时**从 registry 读的。所以：
+
+> 新切点命中这个类里的任何方法 -> 那条 hook 调用**早就在字节码里** ->
+> 只需要在 registry 里多一条记录 -> **不调 retransformClasses -> 零作废**
+
+只有"该类第一次被任何切点选中"才需要一次重织，那是必须付的。
+
+### 8.4 代价：选择判据必须搬到运行时
+
+"全方法织入"的副作用是：原来靠**织入时筛选**排除的方法，现在需要在**运行时**排除。
+运行时 `matchRuntime` 原本只拿 `(类名, 方法名)`，判定不了三件事，本轮全部补上：
+
+| 判据 | 补法 |
+|---|---|
+| 参数类型（签名匹配、`@args`） | `InterceptAdvice` 把描述符解析出的参数类型传给 `matchRuntime`（此前只有构造函数传，普通方法传 null） |
+| 声明返回类型（`execution(String Foo.bar(..))`） | `Pointcut.matchRuntime` 新增重载，比对 `PointcutExpression.getReturnType()` |
+| 方法注解（`byAnnotation`） | `MethodMatcher.matches(name, params, annotations)`，注解由描述符解析出 `Method` 后读 |
+
+这三处都由既有测试抓出，缺一条就有测试失败：
+
+- `ReturnTypeWeavingTest`：`execution(String ...)` 误织 `int count()`
+- `WeaverTransformerAnnotationTest`：`byAnnotation` 误织非注解方法
+
+三处解析（参数类型 / 返回类型 / 方法注解）都按 `class|descriptor` 缓存，
+热路径是一次 `ConcurrentHashMap` 读，且只有真正需要它的 matcher 才会走到。
+
+### 8.5 实测
+
+`TwoEdits` 探针：12 秒预热到 C2，插第一个切点，等 C2 恢复充分，
+再插一个**命中另一个方法**（`other()`，此前未织入）的切点。3/3 一致：
+
+```
+before-e2: 40401 39757 40803     <- 第二次编辑前的基线（ns/100k 调用）
+after-e2:  41392 39878 40207 ... <- 第二次编辑后
+Retransformed = 1                <- 只有第一次，第二次贡献 0
+```
+
+对比修复前（同一场景）：`business()` 作废 6 次，首段 101-162ms。
+全量测试 `weave + core + api`：**2749 项、0 失败**。
+
+### 8.6 仍然存在的边界
+
+1. **类第一次被选中**：必须重织一次，JVM 合约，不可消除。
+2. **未命中方法的调用开销**：每个方法都织了 hook 调用，未命中时多一次 dispatch 判断，
+   实测 1-2ns 量级（站点缓存命中路径）。
+3. **字节码体积**：每个方法多约 200 字节，首次织入时 metaspace 占用相应增加。
+4. **调用方仍可能被重编**：首次织入后，调用方因内联假设变化会被 JVM 重新编译；
+   判据看 `Retransformed` 计数与被织入方法自身的事件，不是任意相关方法的 deopt。
+5. **长时间运行（小时级）未测**：方法已被 nmethod 老化后编辑的行为。
