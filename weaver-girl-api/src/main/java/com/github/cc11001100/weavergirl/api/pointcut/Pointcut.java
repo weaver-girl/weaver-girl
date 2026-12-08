@@ -245,64 +245,6 @@ public class Pointcut {
   }
 
   /**
-   * Runtime match that also knows the method's declared return type.
-   *
-   * <p>An {@code execution(String Foo.bar(..))} expression constrains the return type, and that
-   * constraint has to hold at every join point, not only at weave time. A class whose methods are
-   * all woven in one pass relies on this check to keep an {@code int}-returning method out of a
-   * {@code String}-returning pointcut.
-   *
-   * @param className the class declaring the method
-   * @param methodName the method name
-   * @param parameterTypes the parameter types, or null when unknown
-   * @param declaredReturnType the declared return type, or null when unknown
-   * @param methodAnnotations the method's annotations, or null when unknown
-   * @param arguments the arguments
-   * @param returnValue the return value, or null before the call
-   * @param throwable the thrown exception, or null
-   * @param target the invoked object, or null
-   * @return true when the pointcut matches this join point
-   * @since 1.0.0
-   */
-  public boolean matchRuntime(
-      String className,
-      String methodName,
-      Class<?>[] parameterTypes,
-      Class<?> declaredReturnType,
-      java.lang.annotation.Annotation[] methodAnnotations,
-      Object[] arguments,
-      Object returnValue,
-      Throwable throwable,
-      Object target) {
-    if (!matchRuntime(className, methodName, parameterTypes, arguments, returnValue, throwable, target)) {
-      return false;
-    }
-    // An annotation matcher cannot be answered by the name-and-parameters check above: at weave
-    // time the selector had the method's own annotations, at run time it has only the descriptor.
-    // The caller passes the resolved annotations here, so a pointcut that selects only annotated
-    // methods stays selective even on a class where every method was woven in one pass.
-    if (!methodMatcher.matches(methodName, parameterTypes, methodAnnotations)) {
-      return false;
-    }
-    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression expr = expression;
-    if (expr == null || declaredReturnType == null) {
-      return true;
-    }
-    String declared = expr.getReturnType();
-    if (declared == null || declared.isEmpty() || "*".equals(declared)) {
-      return true;
-    }
-    String actual = declaredReturnType.getName();
-    if (declared.equals(actual)) {
-      return true;
-    }
-    if (declared.endsWith("*")) {
-      return actual.startsWith(declared.substring(0, declared.length() - 1));
-    }
-    return false;
-  }
-
-  /**
    * Creates a pointcut that matches if and only if <em>both</em> this pointcut and the other
    * pointcut match.
    *
