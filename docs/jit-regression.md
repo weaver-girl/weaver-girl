@@ -756,3 +756,96 @@ Throwable、栈帧不加载目标类、JDK/自身不可改写、transformer 不�
 每条都对应一个测试。
 
 模块测试 11 项，core 测试 1521 项，四个模块联动构建通过。
+
+## 第十八轮：attach 到热 JVM 后换切点，不该再让已编译的方法回退（2026-12-08）
+
+前十七轮都假设"切点变更发生在启动期"。真实运维里更常见的是另一种：**JVM 已经跑了几小时，
+业务方法早已 C2 编译完成、机器码常驻；这时以 attach 模式插入一个新切点，或者把某个切点的
+逻辑换掉**。这一轮量化了这个场景，并修掉了其中一处本不该发生的回退。
+
+### 场景与基线
+
+`AttachAfterC2Probe`：目标方法先在 8 秒无切点流量下跑热（`DynamicPointcutTarget.business`，
+每次 300 次 `substring`），然后依次做三次编辑，每次之后跑一段 100k 调用并核对：
+
+1. **first** —— 给该方法插入第一个切点。方法此前未织入，计划增长，字节码必须变。
+2. **second-hook** —— 在刚织入的方法上再加一个拦截器。
+3. **logic-swap** —— 同名定义原地替换成另一个 lambda 实现。
+
+`-Xlog:deoptimization=debug` 里数 `DynamicPointcutTarget` 的 deopt，并记录每次
+`install()` 后 JIT 的恢复窗口（首段 100k 调用耗时）。
+
+### 修复前：三次编辑，三次重织
+
+自研引擎的 `retransformNewlyMatching()` 里，走自研引擎时这段是**无条件**的：
+
+```java
+if (selfTransformer != null) {
+  toRetransform.add(clazz);   // 没有任何"计划会不会变"的判定
+  continue;
+}
+```
+（`WeaverTransformer.java`，注释写明"re-weaving it is the only way to find out"）
+
+于是每次 `install()` 都重织匹配类，包括**计划根本没变的** second-hook 和 logic-swap。
+实测每次 `install()` 都打一行 `Retransformed 1 newly-matching classes`，目标方法被
+`make not entrant`，首段恢复窗口在 48–280 ms。
+
+### 根因：计划里没有拦截器身份
+
+自研引擎的 `MethodWeaver.Plan` 只由四样东西组成：
+
+```java
+methodName | methodDescriptor | hookOwner | mode | hookNames(enter,exit,throwable,skipCheck)
+```
+
+**没有任何发送到"当前注册了哪个拦截器"的字段。** 织进去的那段代码在**调用时**才去 registry
+里查拦截器（`SelfWeaveHooks` → `InterceptorHolder` 分派）。对同一个方法：
+
+- 加第二个拦截器 → 计划不变；
+- 换掉拦截器的 lambda 实现 → 计划不变；
+- 只有"新的一个**方法**被选中"或"新的 mode" → 计划才变。
+
+所以"计划不变 ⇒ 字节码不变 ⇒ 不该重织"这个判据，在自研引擎上完全可以成立，只是没实现。
+
+### 落地：把"计划指纹"给引擎
+
+1. `MethodWeaver.Plan` 新增 `signature()`：把上述五个字段拼成稳定字符串（`then` 链一并拼）。
+2. `SelfTransformer.retransformNewlyMatching` 的调用方（`WeaverTransformer`）在提交前问一句
+   `plansUnchangedFor(clazz)`：重算当前计划指纹，与上次织入时记录的比。相同就不加入提交集。
+3. 记录必须**跨 install 存活**：每次 reload 都新建一个 `SelfTransformer`，若用实例字段，
+   每个新实例都从"什么都没织过"开始，判定永远为"变"，优化失效。记录放在
+   `SelfWeavePlanner.PLAN_SIGNATURES`（进程级），通过新增的构造器注入。
+4. `SelfTransformer.transform` 里**不做**跳过：字节写不写由调用方决定；transform 若自行
+   返回 null，`retransform` 的计数器会把"调用方明确提交过的类"报成 0，破坏既有语义
+   （`TransformIsolationTest` 抓出）。
+
+### 两个必须保守的地方（都是测试抓出来的）
+
+**指令级 weaver（extra weaver）的产物不在指纹里。** 它改写 call/throw/常量/分支，
+`ExtraWeaver.apply` 是黑盒，同样的计数器看不出两个不同 probe 的差别。所以指纹里额外记
+"上次织入时是否有 extra weaver 生效"：
+
+- 现在有 → 一律重织（其输出可能变）；
+- 上次有、现在没有 → **也必须重织**，因为类字节里还留着那次改写的产物。这一条
+  正是 `FieldAccessDirectWeavingTest` 抓出来的：关掉 `fieldAccess` 开关后若不重织，
+  类会保留旧的字段访问改写，断言"未开开关时读到 41"就失败。
+
+**`retransformLoadedClasses()`（attach 首轮）不做过滤。** 它的契约是"每个匹配的类至少
+交给 JVM 一次"，跳过会让 attach 语义改变。
+
+### 实测（3 次运行一致）
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| `Retransformed` 行数（三次编辑合计） | **3** | **1**（仅 first，必须的） |
+| `second_install_us` | 220–280k | **28–58k** |
+| `swap_install_us` | 150–240k | **9–17k** |
+| `DynamicPointcutTarget` 的 deopt | 每次编辑一次 | **0** |
+
+三次编辑中，只有"给一个从未织过的方法插入切点"会重织——这是 JVM 合约，无法避免；
+往已织入方法加 hook、换 hook 逻辑，现在**零重织、零 deopt**，新逻辑在下一次调用立即生效
+（钩子读 registry）。
+
+测试：`SelfTransformerPlanSignatureTest`（3 项：同计划不提交、计划增长要提交、无记录要提交）；
+全量 `weave + core + api` **2749 项、0 失败**。

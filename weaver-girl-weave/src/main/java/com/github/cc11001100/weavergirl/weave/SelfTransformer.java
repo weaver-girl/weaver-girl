@@ -409,6 +409,15 @@ public final class SelfTransformer implements ClassFileTransformer {
       Instrumentation instrumentation,
       java.util.Set<String> extraNeverRewrite,
       java.util.Map<String, Throwable> forcedFailures) {
+    this(planner, instrumentation, extraNeverRewrite, forcedFailures, null);
+  }
+
+  public SelfTransformer(
+      Planner planner,
+      Instrumentation instrumentation,
+      java.util.Set<String> extraNeverRewrite,
+      java.util.Map<String, Throwable> forcedFailures,
+      java.util.Map<String, String> planSignatures) {
     this.planner = planner;
     this.instrumentation = instrumentation;
     this.extraNeverRewrite =
@@ -419,6 +428,10 @@ public final class SelfTransformer implements ClassFileTransformer {
         forcedFailures == null
             ? java.util.Collections.<String, Throwable>emptyMap()
             : forcedFailures;
+    this.methodPlanSignatures =
+        planSignatures == null
+            ? new java.util.concurrent.ConcurrentHashMap<String, String>()
+            : planSignatures;
   }
 
   private final Planner planner;
@@ -436,6 +449,35 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>> WOVEN_CLASSES =
       new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * The method-plan fingerprint this transformer last emitted for each class.
+   *
+   * <p>Every retransform that returns different bytes makes the JVM discard the class's compiled
+   * code, so a reload that would emit the same plans must answer {@code null} instead. This map is
+   * how that comparison is made: a pointcut edit that adds a hook to an already-woven method, or
+   * replaces that hook's implementation, keeps the same {@code (method, mode, hook names)} plan.
+   * A plan with a newly selected method changes the fingerprint and is woven as usual.
+   *
+   * <p>The value also carries how many instruction-level weavers were registered at that weave: an
+   * extra weaver rewrites call sites, throw sites or constants independently of the plans, so a
+   * class must be revisited when a new one appears even if the plans are equal.
+   */
+  private final java.util.Map<String, String> methodPlanSignatures;
+
+  /** One stable string for the ordered plan list; see {@link MethodWeaver.Plan#signature()}. */
+  private static String signatureOf(List<MethodWeaver.Plan> plans) {
+    return signatureOf(plans, false);
+  }
+
+  private static String signatureOf(List<MethodWeaver.Plan> plans, boolean extraWeaversActive) {
+    StringBuilder out = new StringBuilder(plans.size() * 48 + 8);
+    out.append('#').append(extraWeaversActive).append('\n');
+    for (int i = 0; i < plans.size(); i++) {
+      out.append(plans.get(i).signature()).append('\n');
+    }
+    return out.toString();
+  }
 
   /**
    * The loaded class for an internal name, or null when this transformer never saw one.
@@ -472,6 +514,25 @@ public final class SelfTransformer implements ClassFileTransformer {
   }
 
   /**
+   * Creates a transformer that records its emitted plans in a caller-owned map.
+   *
+   * <p>A reload builds a fresh transformer, and the "did the bytes change?" record has to survive
+   * across rebuilds: a per-instance map would make every reload see "nothing woven before" and
+   * resubmit every matching class, which is exactly the deopt this record exists to avoid. The
+   * owner (the agent's {@code WeaverTransformer}) keeps the map for the process's life.
+   *
+   * @param planner decides which methods to weave
+   * @param instrumentation the agent's instrumentation handle
+   * @param planSignatures the caller-owned record of the last emitted plan per class
+   */
+  public SelfTransformer(
+      Planner planner,
+      Instrumentation instrumentation,
+      java.util.Map<String, String> planSignatures) {
+    this(planner, instrumentation, java.util.Collections.<String>emptySet(), null, planSignatures);
+  }
+
+  /**
    * Creates the transformer with additional package prefixes it must never rewrite.
    *
    * @param planner decides which methods to weave in a class
@@ -480,13 +541,7 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   public SelfTransformer(
       Planner planner, Instrumentation instrumentation, java.util.Set<String> extraNeverRewrite) {
-    this.planner = planner;
-    this.instrumentation = instrumentation;
-    this.extraNeverRewrite =
-        extraNeverRewrite == null
-            ? java.util.Collections.<String>emptySet()
-            : new java.util.HashSet<>(extraNeverRewrite);
-    this.forcedFailures = java.util.Collections.emptyMap();
+    this(planner, instrumentation, extraNeverRewrite, null, null);
   }
 
   /**
@@ -657,8 +712,19 @@ public final class SelfTransformer implements ClassFileTransformer {
       if (methodPlans == null) {
         methodPlans = java.util.Collections.emptyList();
       }
+      // The skip-if-unchanged decision belongs to the caller (WeaverTransformer): it knows whether
+      // this retransform was requested because a plan might have changed (reload) or because the
+      // attach pass wants every matching class offered at least once. Filtering here would make
+      // the retransform counter report zero for a class the caller explicitly submitted.
       if (!methodPlans.isEmpty()) {
         woven = MethodWeaver.weave(woven, methodPlans);
+      }
+      // Record what this class now carries, so the next retransform can compare against it. Only a
+      // class that actually got plan bytes gets an entry: a definition-path visit with no plans
+      // left the class untouched, and recording an empty fingerprint for it would make the first
+      // later retransform skip a class whose plan set had since grown.
+      if (!methodPlans.isEmpty() || classBeingRedefined != null) {
+        methodPlanSignatures.put(className, signatureOf(methodPlans, !extraWeavers.isEmpty()));
       }
       // Instruction-level events run on both paths: a call site or throw site in an already-loaded
       // class is reachable by retransform (it only inserts code, it does not change the class's
@@ -730,6 +796,42 @@ public final class SelfTransformer implements ClassFileTransformer {
       // leaves the class exactly as it was, which is the only acceptable outcome here.
       return null;
     }
+  }
+
+  /**
+   * Whether re-weaving {@code loaded} would emit the same method plans as its last weave.
+   *
+   * <p>The caller filters with this before submitting a class to {@code retransformClasses}: the
+   * transformer would answer {@code null} for an unchanged class anyway, but the JVM call itself is
+   * not free (tens of microseconds per class, plus the retransform bookkeeping) and is pure loss
+   * when the answer is already known. A class this engine never wove has no entry and is reported
+   * as changed, which is the safe answer on the definition path.
+   *
+   * @param loaded the loaded class a retransform would revisit
+   * @return true when the emitted bytes would be identical to the last weave
+   */
+  public boolean plansUnchangedFor(Class<?> loaded) {
+    if (loaded == null) {
+      return false;
+    }
+    String internalName = internalNameOf(loaded);
+    List<MethodWeaver.Plan> plans = planner.plansForLoaded(loaded);
+    List<MethodWeaver.Plan> safe =
+        plans == null ? java.util.Collections.<MethodWeaver.Plan>emptyList() : plans;
+    // The extra-weaver count is part of the fingerprint: a weaver registered since the last weave
+    // rewrites call sites, throw sites or constants independently of the plans, so the class has to
+    // be revisited even when the plans are equal.
+    // An instruction-level weaver's output is not represented in the plan fingerprint: the weave
+    // function is opaque. The fingerprint records only whether any such weaver was active at the
+    // last weave. When one is active now the class is always revisited (its output can change
+    // independently of the plans); when one was active last time and is gone now, the class must
+    // also be revisited, because its bytes still carry that weaver's output.
+    boolean extraActive = !extraWeavers.isEmpty();
+    if (extraActive) {
+      return false;
+    }
+    return signatureOf(safe, false)
+        .equals(methodPlanSignatures.get(internalName));
   }
 
   /**

@@ -307,6 +307,35 @@ public final class MethodWeaver {
       return mode;
     }
 
+    /**
+     * A stable, value-only fingerprint of everything this plan puts into the class file.
+     *
+     * <p>This is what lets a caller answer "would re-weaving this class emit the same bytes?". The
+     * plan carries no interceptor identity: the hooks read the registry at call time, so a new
+     * interceptor on an already-woven method produces the same plan. If the fingerprint of the
+     * current plans equals the one recorded at the last weave, the bytes are unchanged and the JVM
+     * would have to throw away compiled code for nothing.
+     *
+     * @return a fingerprint that is equal exactly when the emitted bytecode would be equal
+     */
+    public String signature() {
+      return signature(new StringBuilder()).toString();
+    }
+
+    private StringBuilder signature(StringBuilder out) {
+      out.append(methodName).append('|')
+          .append(methodDescriptor).append('|')
+          .append(hookOwner).append('|')
+          .append(mode).append('|')
+          .append(hookNames.enter).append(',').append(hookNames.exit).append(',')
+          .append(hookNames.throwable).append(',').append(hookNames.skipCheck);
+      if (then != null) {
+        out.append("->");
+        then.signature(out);
+      }
+      return out;
+    }
+
     /** Whether this plan selects the named method with the given descriptor. */
     public boolean matches(String name, String descriptor) {
       if (methodName != null && !methodName.equals(name)) {

@@ -26,4 +26,13 @@ public final class DynamicPointcutTarget {
     }
     return sum;
   }
+
+  /**
+   * A second method the class already declares, used to distinguish "the plan grew" from "the same
+   * method gained a hook": a definition that matches this one is a new method for the woven plan,
+   * while one that matches {@link #business(int)} is already there.
+   */
+  public static long other(int ignored) {
+    return business(ignored);
+  }
 }

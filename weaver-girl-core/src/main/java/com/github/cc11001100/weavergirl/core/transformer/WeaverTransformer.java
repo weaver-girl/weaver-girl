@@ -1468,8 +1468,12 @@ public class WeaverTransformer {
       if (selfTransformer != null) {
         // The engine decides which methods a pointcut selects against the class's own method list,
         // so there is no inlined-plan bookkeeping to consult: a class either selects or it does
-        // not, and re-weaving it is the only way to find out.
-        toRetransform.add(clazz);
+        // not, and re-weaving it is the only way to find out. Ask the engine instead whether the
+        // new plans differ from what this class already carries; a pure pointcut edit on an
+        // already-woven method answers "same", and submitting it would deoptimize for nothing.
+        if (!selfTransformer.plansUnchangedFor(clazz)) {
+          toRetransform.add(clazz);
+        }
         continue;
       }
       String signature = signature(className, matching);
@@ -1715,6 +1719,10 @@ public class WeaverTransformer {
         if (matching.isEmpty()) {
           continue;
         }
+        // Deliberately no plansUnchangedFor filter here: this method is the attach-time "revisit
+        // everything" pass, whose contract is that every class a definition matches is offered to
+        // the JVM at least once. Skipping on an unchanged plan is for the later reload path
+        // (retransformNewlyMatching), where the class was woven by this same transformer.
         if (instrumentation.isModifiableClass(clazz)) {
           toRetransform.add(clazz);
         }

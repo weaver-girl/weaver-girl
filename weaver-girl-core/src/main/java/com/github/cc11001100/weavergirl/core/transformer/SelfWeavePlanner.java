@@ -642,6 +642,27 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * @param protectAgentClasses whether the engine must refuse to rewrite the agent's own packages
    * @return the installed transformer
    */
+  /**
+   * The plan fingerprints of the last weave, shared by every engine this process installs.
+   *
+   * <p>A reload builds a new transformer, so a per-instance record would start empty and every
+   * reload would resubmit every matching class, discarding compiled code for byte-identical output.
+   * The record is process-wide because the classes are: a JVM has one copy of each class, no matter
+   * how many transformers were installed over its life.
+   */
+  private static final java.util.Map<String, String> PLAN_SIGNATURES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * The plan fingerprints recorded across engine installations, for tests that must start from a
+   * clean state.
+   *
+   * @return the shared map
+   */
+  static java.util.Map<String, String> planSignatures() {
+    return PLAN_SIGNATURES;
+  }
+
   public static SelfTransformer install(
       InterceptorRegistry registry,
       Instrumentation instrumentation,
@@ -656,7 +677,8 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     }
     SelfWeavePlanner planner = new SelfWeavePlanner(registry, excludedClassPatterns);
     SelfTransformer transformer =
-        new SelfTransformer(planner, instrumentation, neverRewrite, forcedFailures);
+        new SelfTransformer(
+            planner, instrumentation, neverRewrite, forcedFailures, PLAN_SIGNATURES);
     if (failureReporter != null) {
       transformer.addFailureListener(failureReporter);
     }
