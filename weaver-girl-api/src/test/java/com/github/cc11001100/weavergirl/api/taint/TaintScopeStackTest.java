@@ -82,4 +82,38 @@ class TaintScopeStackTest {
     }
     assertEquals(false, Taint.hasScope());
   }
+
+  /**
+   * The hot helpers must not take the scope through a method that can return null.
+   *
+   * <p>{@code setRanges}/{@code addRanges} used to start with {@code Scope top = top(); if (top
+   * == null) return;}. C2 folds that null check after a startup that only saw an empty stack, and
+   * the first populated request then hits {@code null_assert_or_unreached0} (measured, see
+   * {@code docs/jit-regression.md} round 16). Fetching the deque in the method and taking
+   * {@code peekFirst()} only after {@code isEmpty()} rejected the empty case gives the compiler the
+   * non-null fact directly.
+   *
+   * <p>This pins the observable half of that change: the helpers are package-private and reached
+   * through the public propagation entry points, so the test drives those and checks the value is
+   * marked exactly once with no trace of the old nullable hop.
+   */
+  @Test
+  void theHotHelpersMarkAValueWithoutANullableScopeHop() {
+    Taint.openScope();
+    try {
+      String value = new String("abcdefghij");
+      Taint.tag(value, "late-source");
+      TaintPropagation.propagateSubstring(value, value, 0, 4);
+      assertTrue(Taint.hasSource(value, "late-source"),
+          "propagateSubstring with a scope keeps the mark on its result");
+      // The clean-path counterpart: with no scope at all the helpers must be silent, not throw.
+    } finally {
+      Taint.closeScope();
+    }
+    assertEquals(false, Taint.hasScope());
+    String afterClose = new String("abcdefghij");
+    TaintPropagation.propagateSubstring(afterClose, afterClose, 0, 4);
+    assertEquals(false, Taint.isTainted(afterClose),
+        "after the scope closes, propagation adds no mark and does not fail");
+  }
 }

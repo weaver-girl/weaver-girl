@@ -1,6 +1,7 @@
 // weaver-girl-agent/src/main/java/com/github/cc11001100/weavergirl/agent/WeaverGirlAgent.java
 package com.github.cc11001100.weavergirl.agent;
 
+import com.github.cc11001100.weavergirl.api.taint.TaintBridgeClasses;
 import com.github.cc11001100.weavergirl.core.WeaverGirl;
 import com.github.cc11001100.weavergirl.core.config.WeaverConfig;
 import com.github.cc11001100.weavergirl.core.config.YamlConfigLoader;
@@ -111,18 +112,16 @@ public class WeaverGirlAgent {
     init(agentArgs, instrumentation, isAttach);
   }
 
-  /** The append-only taint classes that must live on the bootstrap loader, from this jar. */
-  private static final String[] TAINT_BRIDGE_RESOURCES = {
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Range.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Scope.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SnapshotData.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SinkObserver.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedRunnable.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedCallable.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintPropagation.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintConcat.class"
-  };
+  /**
+   * The append-only taint classes that must live on the bootstrap loader, from this jar.
+   *
+   * <p>Read from {@link TaintBridgeClasses} rather than spelled out here: this list and the core
+   * bootstrap's copy drifted once, and a class missing from either one makes {@code TaintBridge}'s
+   * static initialiser throw {@code NoClassDefFoundError} on the first request. The entry point runs
+   * before the isolated loader exists, so the API class is resolved on the system loader — which is
+   * where this jar ships it.
+   */
+  private static final String[] TAINT_BRIDGE_RESOURCES = TaintBridgeClasses.resources();
 
   /** A strong reference to the bootstrap bridge jar; the bootstrap loader reads it lazily. */
   private static java.util.jar.JarFile taintBridgeJar;

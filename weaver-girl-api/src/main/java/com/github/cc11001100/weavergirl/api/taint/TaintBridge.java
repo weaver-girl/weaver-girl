@@ -343,10 +343,11 @@ public final class TaintBridge {
     if (value == null || source == null) {
       return;
     }
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     int len = value instanceof CharSequence ? ((CharSequence) value).length() : 0;
     ArrayList<Range> ranges = top.marks.get(value);
     if (ranges == null) {
@@ -385,10 +386,11 @@ public final class TaintBridge {
    * the parser advice cannot attribute still finds its origin.
    */
   private static void registerParsedValues(CharSequence text, String source) {
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     // Most tagged values are not numbers. A cheap pre-scan avoids materialising and parsing the
     // string on every tag: only a string whose first non-blank character can start a number (or a
     // boolean word, or a single character readable as a code point) is worth the conversion.
@@ -460,7 +462,8 @@ public final class TaintBridge {
     }
     Long integral = parseIntegral(text);
     if (integral != null) {
-      Scope top = top();
+      ArrayDeque<Scope> stack = STACK.get();
+      Scope top = stack.isEmpty() ? null : stack.peekFirst();
       if (top != null) {
         ArrayList<Range> ranges = top.numbers.get(integral);
         if (ranges == null) {
@@ -481,10 +484,11 @@ public final class TaintBridge {
    * {@link #tag} or {@link #tagNumberText}.
    */
   private static void registerBoxedNumber(Object value, String source) {
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     Long key = null;
     HashMap<Long, ArrayList<Range>> table = null;
     if (value instanceof Integer || value instanceof Long || value instanceof Short
@@ -818,10 +822,16 @@ public final class TaintBridge {
   }
 
   static void setRanges(Object value, ArrayList<Range> ranges) {
-    Scope top = top();
-    if (top == null || value == null) {
+    // The scope is fetched on the call site, not through top(): top() returns null when the stack
+    // is empty, and C2 compiles a request-free startup with "the result is always null". The first
+    // populated request then hits a null_assert_or_unreached0 trap (measured: this method made
+    // not entrant in the same millisecond the first scope opened). isEmpty() + peekFirst() gives
+    // the compiler the non-null fact directly instead of a nullable parameter it has to trust.
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty() || value == null) {
       return;
     }
+    Scope top = stack.peekFirst();
     if (ranges == null || ranges.isEmpty()) {
       top.marks.remove(value);
       return;
@@ -867,10 +877,13 @@ public final class TaintBridge {
   static final int MAX_RANGES_PER_VALUE = 64;
 
   static void addRanges(Object value, ArrayList<Range> ranges) {
-    Scope top = top();
-    if (top == null || value == null || ranges == null || ranges.isEmpty()) {
+    // Same shape as setRanges: fetch the stack, reject the empty one, then peekFirst(), so the
+    // non-null fact reaches the compiler rather than a nullable top() it can speculate against.
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty() || value == null || ranges == null || ranges.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     ArrayList<Range> existing = top.marks.get(value);
     if (existing == null) {
       top.marks.put(value, ranges);
@@ -928,6 +941,56 @@ public final class TaintBridge {
   }
 
   /**
+   * The range orders {@link #coalesce} uses. Named nested types, not anonymous ones, for the same
+   * reason {@link EmptyScopeStack} is named: every nested class of the bridge is appended to the
+   * bootstrap loader by an explicit resource list, and an anonymous {@code $1}/{@code $2} numbering
+   * shifts whenever the file gains or loses another anonymous class.
+   */
+  private static final BySourceThenWindow BY_SOURCE_THEN_WINDOW = new BySourceThenWindow();
+
+  private static final WidestFirst WIDEST_FIRST = new WidestFirst();
+
+  private static final ByWindow BY_WINDOW = new ByWindow();
+
+  /** Source first, then start, then end: the order {@link #coalesce}'s run-folding expects. */
+  static class BySourceThenWindow implements java.util.Comparator<Range> {
+    @Override
+    public int compare(Range a, Range b) {
+      String sa = a.source == null ? "" : a.source;
+      String sb = b.source == null ? "" : b.source;
+      int s = sa.compareTo(sb);
+      if (s != 0) {
+        return s;
+      }
+      if (a.start != b.start) {
+        return a.start - b.start;
+      }
+      return a.end - b.end;
+    }
+  }
+
+  /** Widest span first, which is the order that keeps the most coverage under the cap. */
+  static class WidestFirst implements java.util.Comparator<Range> {
+    @Override
+    public int compare(Range a, Range b) {
+      int sa = a.end - a.start;
+      int sb = b.end - b.start;
+      if (sa != sb) {
+        return sb - sa;
+      }
+      return a.start - b.start;
+    }
+  }
+
+  /** Start then end: the natural reading order of the surviving spans. */
+  static class ByWindow implements java.util.Comparator<Range> {
+    @Override
+    public int compare(Range a, Range b) {
+      return a.start != b.start ? a.start - b.start : a.end - b.end;
+    }
+  }
+
+  /**
    * Fold touching or overlapping ranges of one source into one span and keep at most
    * {@link #MAX_RANGES_PER_VALUE}, preferring the widest. Tainted-ness is unchanged (the same
    * source still covers a superset of characters); only the exact slice boundaries relax, and only
@@ -935,23 +998,7 @@ public final class TaintBridge {
    */
   static ArrayList<Range> coalesce(ArrayList<Range> ranges) {
     ArrayList<Range> sorted = new ArrayList<Range>(ranges);
-    java.util.Collections.sort(
-        sorted,
-        new java.util.Comparator<Range>() {
-          @Override
-          public int compare(Range a, Range b) {
-            String sa = a.source == null ? "" : a.source;
-            String sb = b.source == null ? "" : b.source;
-            int s = sa.compareTo(sb);
-            if (s != 0) {
-              return s;
-            }
-            if (a.start != b.start) {
-              return a.start - b.start;
-            }
-            return a.end - b.end;
-          }
-        });
+    java.util.Collections.sort(sorted, BY_SOURCE_THEN_WINDOW);
     ArrayList<Range> out = new ArrayList<Range>(sorted.size());
     String current = null;
     int runStart = 0;
@@ -982,28 +1029,9 @@ public final class TaintBridge {
       return out;
     }
     // Prefer the widest spans: a shipped report cannot show thousands of slices anyway.
-    java.util.Collections.sort(
-        out,
-        new java.util.Comparator<Range>() {
-          @Override
-          public int compare(Range a, Range b) {
-            int sa = a.end - a.start;
-            int sb = b.end - b.start;
-            if (sa != sb) {
-              return sb - sa;
-            }
-            return a.start - b.start;
-          }
-        });
+    java.util.Collections.sort(out, WIDEST_FIRST);
     ArrayList<Range> kept = new ArrayList<Range>(out.subList(0, MAX_RANGES_PER_VALUE));
-    java.util.Collections.sort(
-        kept,
-        new java.util.Comparator<Range>() {
-          @Override
-          public int compare(Range a, Range b) {
-            return a.start != b.start ? a.start - b.start : a.end - b.end;
-          }
-        });
+    java.util.Collections.sort(kept, BY_WINDOW);
     return kept;
   }
 
@@ -1043,7 +1071,8 @@ public final class TaintBridge {
     if (ranges == null || ranges.isEmpty()) {
       return;
     }
-    Scope scope = top();
+    ArrayDeque<Scope> stack = STACK.get();
+    Scope scope = stack.isEmpty() ? null : stack.peekFirst();
     if (scope != null && allSourcesReported(scope, sinkKind, value, ranges)) {
       // Every flow of this value for this sink was already reported in this request. Skip the
       // render entirely: that is the difference between a getter in a log loop costing one
@@ -1168,10 +1197,11 @@ public final class TaintBridge {
     if (value == null || source == null || sinkKind == null) {
       return false;
     }
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return false;
     }
+    Scope top = stack.peekFirst();
     // The key carries the sink kind as well: the pair is safe for THIS family, and another sink
     // must still report. Store kind + pair so the check in emitValue is one lookup.
     top.exempted.add(sinkKind + "|" + top.exemptKey(value, source));
@@ -1206,10 +1236,11 @@ public final class TaintBridge {
     if (labels.isEmpty()) {
       return;
     }
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     ArrayList<Range> inherited = top.interned.get(result);
     if (inherited == null) {
       inherited = new ArrayList<Range>();
@@ -1248,10 +1279,11 @@ public final class TaintBridge {
     if (source == null || source.isEmpty()) {
       return;
     }
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     ArrayList<Range> existing = top.numbers.get(Long.valueOf(value));
     if (existing == null) {
       existing = new ArrayList<Range>();
@@ -1277,10 +1309,11 @@ public final class TaintBridge {
     if (source == null || source.isEmpty()) {
       return;
     }
-    Scope top = top();
-    if (top == null) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
       return;
     }
+    Scope top = stack.peekFirst();
     ArrayList<Range> existing = top.decimals.get(Long.valueOf(bits));
     if (existing == null) {
       existing = new ArrayList<Range>();
@@ -1359,10 +1392,11 @@ public final class TaintBridge {
    * @since 1.0.0
    */
   public static void setVia(Object value, Object carrier) {
-    Scope top = top();
-    if (top == null || value == null || carrier == null || value == carrier) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty() || value == null || carrier == null || value == carrier) {
       return;
     }
+    Scope top = stack.peekFirst();
     ArrayList<Range> existing = top.vias.get(value);
     if (existing == null) {
       existing = new ArrayList<Range>(1);
@@ -1542,14 +1576,6 @@ public final class TaintBridge {
    */
   static boolean emptyStackIsNeverNull() {
     return STACK.get() != null;
-  }
-
-  private static Scope top() {
-    ArrayDeque<Scope> stack = STACK.get();
-    if (stack.isEmpty()) {
-      return null;
-    }
-    return stack.peekFirst();
   }
 
   private static ArrayList<Range> cloneRanges(ArrayList<Range> ranges) {

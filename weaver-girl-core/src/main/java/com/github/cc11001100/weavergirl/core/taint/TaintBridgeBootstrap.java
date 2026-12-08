@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.core.taint;
 
+import com.github.cc11001100.weavergirl.api.taint.TaintBridgeClasses;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -30,24 +31,11 @@ final class TaintBridgeBootstrap {
    * The classes appended to the bootstrap loader. Append-only helpers only: the advice inlines calls
    * to them into {@code java.lang.String}/{@code StringBuilder}, where the app loader cannot see the
    * agent's copy.
+   *
+   * <p>Owned by the API, not here: the agent entry point appends from its own jar before this class
+   * even loads, and two copies of the list drifted once (see {@link TaintBridgeClasses}).
    */
-  static final String[] BRIDGE_RESOURCES = {
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Range.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$Scope.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SnapshotData.class",
-    // STACK's initial value: appended class initialisers cannot resolve an anonymous subclass of
-    // ThreadLocal that is not in this jar, and TaintBridge's static init fails without it.
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$EmptyScopeStack.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$SinkObserver.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedRunnable.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintBridge$WrappedCallable.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintPropagation.class",
-    "com/github/cc11001100/weavergirl/api/taint/TaintConcat.class",
-    // RASP: the refusal block throws this from a woven call; a JDK class carrying the check must
-    // be able to resolve it.
-    "com/github/cc11001100/weavergirl/api/taint/TaintBlockedException.class"
-  };
+  static final String[] BRIDGE_RESOURCES = TaintBridgeClasses.resources();
 
   private static volatile boolean installed;
   private static volatile boolean jdkInstrumented;
@@ -97,7 +85,6 @@ final class TaintBridgeBootstrap {
         // TaintConcat, so the concat rewrite is tied to the same condition.
         instrumentation.addTransformer(TaintConcatTransformer.INSTANCE, true);
         concatInstrumented = true;
-        TaintWarmup.warmScopeBranches();
       } else {
         log.info(
             "Taint bridge already loaded by {}; JDK string and process advice skipped",
@@ -107,6 +94,14 @@ final class TaintBridgeBootstrap {
     } catch (Throwable t) {
       installFailure = t;
       log.warn("Taint instrumentation failed: {}", t.toString());
+    }
+    // Warm last, after every transformer is in place. The instrumentJdk() call above retransforms
+    // dozens of JDK classes and runs ASM and ByteBuddy work; if the warm-up ran first, that
+    // install-time traffic would reheat the advisors' one answer (the scope-free String traffic
+    // an agent's own startup generates) before the first request ever arrives. Running it at the
+    // end of install makes the last observations the compiler takes the request-shaped ones.
+    if (installed) {
+      TaintWarmup.warmScopeBranches();
     }
   }
 

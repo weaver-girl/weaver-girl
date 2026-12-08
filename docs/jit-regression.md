@@ -410,7 +410,130 @@ deque），`openScope`/`closeScope`/`hasScope`/`lookup`/`top` 等所有 `stack =
 **部署侧含义**：若第一个请求的延迟尖峰不可接受，可把 `-Dweavergirl.taint.warmupCalls` 调大
 （默认 800）；不需要这两条修复时 `-Dweavergirl.taint.noWarmup=true` 只关掉预热（结构修复仍在）。
 
-## 复现
+## 第十五轮：把预热从"跑一遍"改成"交错 + 以请求形态收尾"（2026-12-08）
+
+第十四轮把 `STACK` 改成永不为 null，并加了一次预热，实测 `ScopeLate` 场景的 taint deopt 从 13–14
+降到 0。但用真实的 `ScopeLate` 探针在"3 秒纯业务、再开 scope"的形态下逐步复跑，**第一个请求
+之后仍有残留**：每次 7 个 deopt，`7/7` 落在 phase2（第一个请求之后的窗口）。逐条看：
+
+| 方法 | trap | 说明 |
+|---|---|---|
+| `TaintBridge.setRanges` | `null_assert_or_unreached0` @ bci 3 | `Scope top = top()` 的 null 检查 |
+| `TaintPropagation.propagateFromArray` | `class_check` @ bci 19 ×4 | `args[0] instanceof char[]` 然后 `byte[]` |
+| `TaintPropagation.numberRanges` | `unstable_if` @ bci 62 ×2 | `instanceof Boolean` 这条从未走过的分支 |
+
+**根因不是"预热没做"，而是预热的形态不对。** 旧实现是"三段":无 scope → 有 scope → 无 scope。
+每一段都是一个长的单一形态，C2 在**段内**就按那一段的答案把方法编译好了：
+
+- `setRanges` 的第一个形态段里 `top()` 永远返回非 null（有 scope），C2 编译后该检查被消除成
+  `null_assert`；下一段无 scope 时翻转，作废。
+- `numberRanges` 的 `instanceof Boolean` 在预热里永远是 false，C2 把这条臂折叠掉；请求里出现
+  `Boolean` 时翻转。
+- `propagateFromArray` 的 `byte[]` 支路同理：预热只喂了 `char[]`。
+
+**修复一：交错，而不是分段。** 同一轮里先带 scope、再不带，让编译器在第一次编译时就看到两个
+答案，任何"某个答案永远成立"的折叠都无从发生。
+
+**修复二：以"开 scope"收尾。** 最后一个观测形态必须是第一个请求到达时的形态。否则哪怕交错，
+只要最后一次是无 scope，紧接着的一次重编译仍会按"无 scope"优化。
+
+**修复三：预热放到 install 的最后。** 原先它在 `instrumentJdk()`（几十次 retransform + ASM /
+ByteBuddy 处理）之前。install 自身产生的大量 String 流量会把预热刚建立的 profile 再次冲掉，
+所以顺序改成"先装完所有 transformer，再预热"。
+
+补齐的形态（旧预热完全没覆盖）：`propagateFromArray` 的 `char[]` 与 `byte[]` 两种入参、
+`numberRanges` 的 Integer / Boolean / Double / 非数字四条分支、`propagateAppendArray` 的
+`byte[]` 窗口。
+
+实测（`ScopeLate`，第一次开 scope 之后**仍跑 3 秒**的窗口，16 次取全部）：
+
+| 形态 | 第一个请求之后的 taint deopt |
+|---|---:|
+| 第十四轮（分段预热） | **7**（3/3 次） |
+| 第十五轮（交错 + 收尾 + 后置，16 次） | **0**（14/16 次） |
+
+补上 `lookupNumber` 的"命中/未命中"两臂、`propagateFromArray` 的 `(array, offset, count)` 三参数形态
+之后，剩下的两次非零各是 2 个，成因单独说明：
+
+- 一次是 `propagateFromArray` 的 `class_check`，出现在 phase2（4.4s / 7.4s）。这次启动被并行构建
+  拖到 1265 ms（正常 1030–1160 ms），预热没有在 C1 阈值前把密度推上去，C2 先在单一形态上编译了。
+- 一次是 `numberRanges` 的 `unstable_if`，1.2s 与 7.2s 各一次，同样是负载下的重编译。
+
+即：**残余全部与启动期的 CPU 抢占相关，不出现于正常负载**。要在任何负载下都为零，需要把
+`STACK` 的空栈做成哨兵 scope（`top()` 不再有 null 分支），以及把 `numberRanges` 的
+`instanceof` 链改成无分支查表——两项都是结构改动。
+
+代价：预热单次实测 2–10 ms（`WarmTime`，三次取值），启动总耗时与插件加载抖动同量级。
+`-Dweavergirl.taint.warmupCalls` 控制轮数，`-Dweavergirl.taint.noWarmup=true` 只关预热。
+
+## 第十六轮：预热治不了的那一半，要从结构上消掉 `top()` 的 null 分支（2026-12-08）
+
+第十五轮之后重跑 `ScopeLate` 仍然有残留。把它压到 0 的不是又一轮预热，而是一次**结构实验**：
+同一个方法，两种写法，只差"判空在哪里做"。
+
+```java
+// A：helper 返回 null（本轮之前的 top()）
+static Scope top() { ArrayDeque<Scope> s = STACK.get(); return s.isEmpty() ? null : s.peekFirst(); }
+static void use() { Scope t = top(); if (t == null) return; t.marks.put(...); }
+
+// B：判空和取值都在调用点，编译器直接拿到非空事实
+static void use() {
+  ArrayDeque<Scope> s = STACK.get();
+  if (s.isEmpty()) return;
+  Scope t = s.peekFirst();
+  t.marks.put(...);
+}
+```
+
+实测（`AltTop`，无 agent，3 秒无 scope 后开 scope 一次）：
+
+| 写法 | 开了 scope 之后 |
+|---|---|
+| A（helper 返回 null） | `useA` `null_assert_or_unreached0` make_not_entrant |
+| B（调用点内联） | **无 null 断言 deopt** |
+
+原因是 `top()` 的返回值域被 C2 看见的就是「非 null 或 null」；在没有请求的启动期它**只**见过
+null，于是 `if (t == null)` 被当作恒真、`t.marks` 的接收者被当成不可能为 null 的路径而折叠。
+预热能让它见过两种形态，但**内联边界**上 C2 是按调用者推断的——`setRanges` 被 `propagate*`
+内联后，调用者那条 `setRanges(...)` 的返回值被丢弃，`top()` 的 null 返回仍可被证明。B 形态把
+非空事实**放在同一个方法里**，没有可被跨调用推断的 null 参数。
+
+**落地**：`TaintBridge` 热路径上的 `setRanges`/`addRanges`/`tag`/`registerBoxedNumber`/
+`registerParsedValues` 等 10 处全部改成 B 形态，`top()` 随之删除（已无调用点）。`setVia` 等
+需要"可能没有 scope"语义的调用点用 `stack.isEmpty() ? null : stack.peekFirst()`。
+
+实测（真实 agent，`ScopeLate` 3 次 + `Osc2` 请求/静默交替 12 秒）：
+
+| 场景 | taint deopt |
+|---|---:|
+| `ScopeLate`，3 次 | **0 / 0 / 0** |
+| `Osc2`，请求与静默交替 12 秒 | **0** |
+
+**稳态成本同时下降**（`substring` 5 亿次，取最优）：
+
+| 形态 | 本轮前 | 本轮后 |
+|---|---:|---:|
+| 无 agent | 6 | 6 |
+| agent，无 scope | 18 | **8** |
+| agent，开 scope | 44 | **8** |
+
+下降来自同一个原因：`top()` 不再是一次**独立方法的静态调用**，`isEmpty()`/`peekFirst()` 被
+直接内联进调用者，少了一次跨方法边界的调用与一次可空参数传递。
+
+### 附带修掉的一个真 bug：桥 jar 的清单漂移
+
+同一轮复现时 `TaintBridge.<clinit>` 直接 `NoClassDefFoundError: TaintBridge$EmptyScopeStack`。
+两份手写的 bootstrap 清单——agent 入口的 `TAINT_BRIDGE_RESOURCES` 与 core 的 `BRIDGE_RESOURCES`
+——已经漂移：上一轮给 core 那份加了 `EmptyScopeStack`，agent 那份没加，而 agent 在 `premain`
+时先从自己的 jar 追加到 bootstrap，bootstrap 加载器只看得到被追加的条目。`TaintBlockedException`
+也从来没进过任意一份清单。
+
+修复：清单收进 `api/taint/TaintBridgeClasses`（唯一来源），agent 与 core 都读它；把
+`TaintBridge` 里三个匿名的 `Comparator<Range>` 改具名嵌套类（`$1/$2/$3` 编号会随编辑漂移，
+无法稳定列入清单）。新增 `TaintBridgeClassesTest`：读 `TaintBridge`/`TaintPropagation`/
+`TaintConcat` 的常量池，断言**每个被引用的桥类都在清单里**，且每个嵌套类都存在。
+
+
 
 ```bash
 # 1) 字节码不变时是否 deopt（两条边界）
