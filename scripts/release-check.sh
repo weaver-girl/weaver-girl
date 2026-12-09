@@ -35,7 +35,7 @@ for module_dir in $modules; do
   done
 done
 
-agent_jar="$(find weaver-girl-agent/target -maxdepth 1 -type f -name 'weaver-girl-agent-*.jar' ! -name '*sources*' ! -name '*javadoc*' | head -1)"
+agent_jar="$(find weaver-girl-agent/target -maxdepth 1 -type f -name 'weaver-girl-agent-*.jar' ! -name '*sources*' ! -name '*javadoc*' ! -name '*attach-cli*' ! -name 'original-*' | head -1)"
 [[ -n "$agent_jar" ]] || { echo "FAIL: agent jar missing" >&2; exit 1; }
 # Capture output first: under `pipefail`, `unzip ... | grep -q` can report SIGPIPE (141) when
 # grep exits on the first match while unzip is still writing.

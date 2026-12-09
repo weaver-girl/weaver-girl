@@ -72,7 +72,7 @@ jobs:
           RUN_JAVAC: ${{ steps.runjdk.outputs.path }}/bin/javac
         run: |
           set -e
-          AGENT_JAR=$(ls weaver-girl-agent/target/weaver-girl-agent-*.jar | grep -vE 'sources|javadoc' | head -1)
+          AGENT_JAR=$(ls weaver-girl-agent/target/weaver-girl-agent-*.jar | grep -vE 'sources|javadoc|attach-cli|original' | head -1)
           test -n "$AGENT_JAR"
           # Compile the bare target to 1.8 bytecode so it loads on every matrix JDK.
           "$RUN_JAVAC" -source 8 -target 8 scripts/bare-target/MinimalApp.java
@@ -198,7 +198,7 @@ jobs:
       - name: Attach agent; verify interception is actually firing
         run: |
           set -e
-          AGENT_JAR=$(ls weaver-girl-agent/target/weaver-girl-agent-*.jar | grep -vE 'sources|javadoc' | head -1)
+          AGENT_JAR=$(ls weaver-girl-agent/target/weaver-girl-agent-*.jar | grep -vE 'sources|javadoc|attach-cli|original' | head -1)
           test -n "$AGENT_JAR"
           CP="weaver-girl-sample/target/classes:weaver-girl-sample/target/sample-libs/*"
           # The sample's own config turns on the annotation scan and the YAML interceptors;
