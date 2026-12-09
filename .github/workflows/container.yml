@@ -82,7 +82,7 @@ jobs:
             ghcr.io/weaver-girl/weaver-girl-agent:latest
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
 
       - name: Package and push the chart
         run: |
