@@ -4,6 +4,38 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## 1.1.0 — the IAST integration gaps closed (2026-12-10)
+
+open-iast（产品侧 IAST）接入本底座时提交了六条缺口（`open-iast-java-agent/docs/weaver-girl-requirements.md`），
+三条阻断级（R1/R2/R3）。本次全部修掉，并用真实场景钉住：
+
+- **R1 — 定义路径的 `byNamePattern` 不织入。** 根因有两个：(a) `LiteralEdges` 的快速预筛把
+  `execute|executeQuery|...` 的公共前后缀算成整串，误拒了每一个真正的名字；(b) 定义路径只拿类头、
+  没有方法表，正则/签名/注解匹配建不出 plan。修法：`LiteralEdges` 按顶层 `|` 拆分支取字面量边的
+  交集；新增 `ClassFileMetadata.methodsOf()` 从 `.class` 读方法表（不定义类），planner 据此逐方法建 plan；
+  `MethodMatcher.matchesSignature(name, String[])` 让签名匹配也能在定义路径按名字比较。
+- **R2 — `CallSiteSensor` 织入产生 `VerifyError`。** 所有 weaver 的 `getCommonSuperClass` 恒返回
+  `Object`，把 `Throwable` 及其子类这类**相关类型**汇成 `Object`，后续对窄类型方法的 invoke 触发
+  `Bad type on operand stack`。修法：`ClassFileMetadata.commonSuperType()` 读类文件头算精确公共父类
+  （读不到才回退 `Object`），26 个 weaver 全部改路由。H2 `DbException.<clinit>` 复现后通过。
+- **R3 — JDBC 插件对 H2 接口汇不命中。** 是 R1 的同一链条：修 R1 后 `JdbcPluginTest` 22/22 通过；新增
+  `JdbcPluginH2EndToEndTest` 用真实 H2 驱动、install 后才加载，`executeQuery`/`prepareStatement` 都出
+  SQL finding。
+- **R4 — 注册后 sensor 对已加载类不织入。** `SinkSensorHooks` 加 revision 计数，`isStale()` 纳入它；
+  `DefaultPluginContext` 发布 sensor 后走已发布的 reload 回调重织。
+- **R5 — 观测在异常/`<clinit>` 路径上的重入。** `TaintBridge.emitValue` 派发 observer 时加
+  `DISPATCH_DEPTH` 线程级重入闸：observer 内部触及 sink 的嵌套观测被丢弃，顺序 finding 不受影响。
+- **R6 — self 引擎未记录 `getWovenClasses()`。** `SelfTransformer.wovenClasses()` 暴露，
+  `WeaverTransformer.getWovenClasses()` 合并两引擎。
+
+顺带修掉同一族的字段钩子缺陷：`SelfWeaveHooks.fieldEnter/fieldExit` 在 `dispatchExit` 已归还并
+`clear()` 之后才读替换值，导致 getter 的 onGet、setter 的 setWriteValue/skipWrite 全部被静默丢弃
+（`SelfWeaveFieldHooksTest` 钉住）。`SelfTransformer` 的 catch-all 也改为把真实 planner 失败
+上报给 failure listener，而不是静默吞掉。
+
+覆盖率：`weaver-girl-weave` 从 0.625 补到 0.71（新增 `IntroductionWeaver`/`NativeHookRegistry`/
+`MethodWeaver.Plan`/`ClassFileMetadata` 等测试），quality-gate 的 branch floor 恢复通过。
+
 ## Unreleased — the first request no longer recompiles the taint helpers (2026-12-08)
 
 Measured on a live JVM (`-Xlog:deoptimization=debug`, first request three seconds after a

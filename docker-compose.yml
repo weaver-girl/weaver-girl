@@ -17,7 +17,7 @@ services:
       # inside a container is unreachable from the node); the application image only names its jar.
       - APP_JAR=/opt/app/sample-app.jar
     volumes:
-      - ./weaver-girl-sample/target/weaver-girl-sample-1.0.0-SNAPSHOT.jar:/opt/app/sample-app.jar:ro
+      - ./weaver-girl-sample/target/weaver-girl-sample-1.1.0.jar:/opt/app/sample-app.jar:ro
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:9400:9400"

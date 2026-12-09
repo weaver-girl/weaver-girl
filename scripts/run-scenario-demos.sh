@@ -26,11 +26,11 @@ cd "$REPO"
 MVNW="${MVNW:-./mvnw}"
 GATE_SKIPS="-Djacoco.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true"
 
-AGENT_JAR="weaver-girl-agent/target/weaver-girl-agent-1.0.0-SNAPSHOT.jar"
-SAMPLE_JAR="weaver-girl-sample/target/weaver-girl-sample-1.0.0-SNAPSHOT.jar"
-API_JAR="weaver-girl-api/target/weaver-girl-api-1.0.0-SNAPSHOT.jar"
-REDACTION_JAR="weaver-girl-sample/target/weaver-girl-sample-1.0.0-SNAPSHOT-redaction-plugin.jar"
-RESILIENCE_JAR="weaver-girl-sample/target/weaver-girl-sample-1.0.0-SNAPSHOT-resilience-plugin.jar"
+AGENT_JAR="weaver-girl-agent/target/weaver-girl-agent-1.1.0.jar"
+SAMPLE_JAR="weaver-girl-sample/target/weaver-girl-sample-1.1.0.jar"
+API_JAR="weaver-girl-api/target/weaver-girl-api-1.1.0.jar"
+REDACTION_JAR="weaver-girl-sample/target/weaver-girl-sample-1.1.0-redaction-plugin.jar"
+RESILIENCE_JAR="weaver-girl-sample/target/weaver-girl-sample-1.1.0-resilience-plugin.jar"
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   echo "Building agent, api and the scenario demos..."

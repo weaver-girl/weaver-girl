@@ -15,7 +15,7 @@ built on top. If you want a complete APM platform today, use SkyWalking or
 OpenTelemetry plus a backend. If you are building your own product on a stable
 hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
 
-> **Status:** 1.0.0 is released on GitHub. The Maven Central deployment is prepared but not
+> **Status:** 1.1.0 is the current release (1.0.0 was the first). The Maven Central deployment is prepared but not
 > live: the release workflow's `maven-central` job was skipped because the `CENTRAL_*` secrets
 > are not configured yet. Until it is, resolve the artifacts from JitPack (below).
 > Versioning and compatibility are documented in
@@ -29,7 +29,7 @@ hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
 <dependency>
   <groupId>io.github.cc11001100</groupId>
   <artifactId>weaver-girl-api</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 ```
 
@@ -46,18 +46,18 @@ hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
   <dependency>
     <groupId>com.github.weaver-girl.weaver-girl</groupId>
     <artifactId>weaver-girl-api</artifactId>
-    <version>v1.0.0</version>   <!-- or main-SNAPSHOT to follow main -->
+    <version>v1.1.0</version>   <!-- or main-SNAPSHOT to follow main -->
   </dependency>
 </dependencies>
 ```
 
-Both were verified against `v1.0.0`; [`docs/publishing.md`](docs/publishing.md) records the
+Both were verified against `v1.0.0` and `v1.1.0`; [`docs/publishing.md`](docs/publishing.md) records the
 measurements, and why GitHub Packages is not one of the options.
 
 > **Trust difference:** JitPack is a *convenience*, not the trust root. Its jars carry no GPG
 > signature and only SHA-1/MD5 checksums (JitPack: "artifact signing is not yet available"), and
 > its content is byte-identical to the signed GitHub Release only in the classes — the difference
-> is who vouches for it. For production, take `weaver-girl-agent-1.0.0-dist.zip` from the signed
+> is who vouches for it. For production, take `weaver-girl-agent-1.1.0-dist.zip` from the signed
 > Release and verify the `.asc` with `docs/release-signing-key.asc`; use JitPack for quick
 > builds. Never treat `main-SNAPSHOT` or a commit hash as a supported release; see `SECURITY.md`.
 > Measured details in [`docs/publishing.md`](docs/publishing.md).
@@ -71,7 +71,7 @@ mvn clean package -DskipTests
 
 # 2. Attach to any Java application. Run from the repository or use the release
 #    distribution (agent jar + plugins/ directory unpacked side by side).
-java -javaagent:weaver-girl-agent/target/weaver-girl-agent-1.0.0-SNAPSHOT.jar -jar your-app.jar
+java -javaagent:weaver-girl-agent/target/weaver-girl-agent-1.1.0.jar -jar your-app.jar
 
 # That's it — 126 built-in instrumentation plugins auto-discover and intercept:
 # Servlet, Spring, JDBC, Redis, Kafka, gRPC, MongoDB, HttpClient, Dubbo, MyBatis,

@@ -8,6 +8,7 @@ commands at the bottom; update this file when a change moves a number materially
 | Module | Instruction | Branch | Line |
 | --- | ---: | ---: | ---: |
 | `weaver-girl-api` | 92.9% | 76.8% | 91.5% |
+| `weaver-girl-weave` | 86.0% | 70.1% | 84.2% |
 | `weaver-girl-core` | 92.6% | 79.4% | 90.7% |
 | `weaver-girl-annotation-runtime` | 90.2% | 79.3% | 86.8% |
 
