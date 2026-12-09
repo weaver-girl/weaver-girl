@@ -23,6 +23,12 @@ public class CallArgsHost {
     return new StringBuilder(value);
   }
 
+  /** A call with every primitive type as an argument, so every box branch runs. */
+  public String primitives(int i, long l, float f, double d, boolean z, byte b, char c,
+      short s) {
+    return String.valueOf(i) + l + f + d + z + b + c + s;
+  }
+
   /** A lambda creation site: its dynamic argument is the captured value. */
   public java.util.function.Supplier<String> lambdaSite(String value) {
     return () -> value;

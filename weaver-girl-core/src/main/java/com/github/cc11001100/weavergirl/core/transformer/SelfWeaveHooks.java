@@ -340,11 +340,19 @@ public final class SelfWeaveHooks {
       Object writeValue = arguments.length > 0 ? arguments[0] : null;
       FieldInvocation invocation =
           FieldAdvice.dispatchEnter(targetClass, field, target, writeValue);
-      if (invocation != null && invocation.isWriteSkipped()) {
-        // The hook refused the write: keep the original slot value in the engine's array so the
-        // write-back leaves the method as it was.
-        if (arguments.length > 0) {
-          arguments[0] = writeValue;
+      if (invocation != null && arguments.length > 0) {
+        // The write-back reads this array, so whatever the interceptor decided must land here
+        // BEFORE dispatchEnter releases the invocation back to the pool (release clears it). This
+        // is the setter counterpart of the discard fixed in fieldExit: an override or a rejected
+        // write was computed by dispatchEnter and then silently thrown away by the write-back
+        // putting the original value back.
+        if (invocation.isWriteOverridden()) {
+          arguments[0] = invocation.getWriteValue();
+        } else if (invocation.isWriteSkipped()) {
+          // A rejected write must leave the field as it was. The array finishes in the parameter
+          // slot, and the setter's subsequent putfield stores it, so the array element has to hold
+          // the field's current value. For a getter there are no arguments and the loop is skipped.
+          arguments[0] = FieldAdvice.readFieldValue(field, target);
         }
       }
       return invocation;
@@ -371,8 +379,13 @@ public final class SelfWeaveHooks {
       }
       FieldInvocation invocation = (FieldInvocation) carried;
       Field field = FieldAdvice.resolveFieldForAccessor(targetClass, methodName);
+      // Capture the replacement BEFORE dispatchExit: that method releases the invocation back to
+      // the pool, and release() clears it. Reading getReturnValue() afterwards reads the cleared
+      // instance (fields null), so a getter's onGet replacement was computed by dispatch, then
+      // discarded here, and the woven method returned the original value.
+      Object override = invocation.isReturnOverridden() ? invocation.getReturnValue() : null;
       FieldAdvice.dispatchExit(invocation, targetClass, field, returned, null);
-      return invocation.getReturnValue() == null ? returned : invocation.getReturnValue();
+      return override == null ? returned : override;
     } catch (Throwable failure) {
       return returned;
     }

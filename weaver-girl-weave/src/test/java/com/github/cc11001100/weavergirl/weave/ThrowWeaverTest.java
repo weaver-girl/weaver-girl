@@ -120,6 +120,55 @@ class ThrowWeaverTest {
   }
 
   @Test
+  void anAthrowingMethodWithNoLineNumberStillReports() throws Exception {
+    // Strip the line table so the throw site has currentLine == -1; the weaver must still emit a
+    // hook call (pushInt(-1) -> ICONST_M1) rather than skip it.
+    byte[] stripped = stripDebug(classBytes(appfixture.ThrowHost.class));
+    appfixture.ThrowHooks.events.setLength(0);
+    Class<?> woven =
+        load("appfixture.ThrowHost",
+            ThrowWeaver.weave(stripped, Collections.singletonList(
+                new ThrowWeaver.Plan("escapes", null,
+                    appfixture.ThrowHooks.class.getName().replace('.', '/'),
+                    "thrown"))));
+    Object instance = woven.getDeclaredConstructor().newInstance();
+    try {
+      woven.getMethod("escapes", int.class).invoke(instance, -1);
+      fail("the method still throws");
+    } catch (java.lang.reflect.InvocationTargetException expected) {
+      assertEquals(IllegalStateException.class, expected.getCause().getClass());
+    }
+    assertFalse(appfixture.ThrowHooks.events.toString().isEmpty(),
+        "a throw with no line number is still reported: " + appfixture.ThrowHooks.events);
+  }
+
+  @Test
+  void aPlanWithAWrongNameOrDescriptorSelectsNoMethod() throws IOException {
+    // The selects() predicate must reject both a different name and a different descriptor, or a
+    // throw site on the wrong method would be reported.
+    byte[] original = classBytes(appfixture.ThrowHost.class);
+    byte[] wrongName =
+        ThrowWeaver.weave(original, Collections.singletonList(
+            new ThrowWeaver.Plan("nothing", null,
+                appfixture.ThrowHooks.class.getName().replace('.', '/'), "thrown")));
+    assertArrayEquals(original, wrongName, "a plan naming no method selects nothing");
+    byte[] wrongDescriptor =
+        ThrowWeaver.weave(original, Collections.singletonList(
+            new ThrowWeaver.Plan("escapes", "(J)V",
+                appfixture.ThrowHooks.class.getName().replace('.', '/'), "thrown")));
+    assertArrayEquals(original, wrongDescriptor,
+        "a plan whose descriptor does not match selects nothing");
+  }
+
+  private static byte[] stripDebug(byte[] classFile) {
+    org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(classFile);
+    org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(reader, 0);
+    reader.accept(writer,
+        org.objectweb.asm.ClassReader.SKIP_DEBUG | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+    return writer.toByteArray();
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.ThrowHost.class);
     assertArrayEquals(original, ThrowWeaver.weave(original, Collections.emptyList()));

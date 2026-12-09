@@ -233,6 +233,29 @@ public class DefaultPluginContext implements PluginContext {
     InstructionProbeHooks.setProbes(instructionProbes.toArray(new InstructionProbe[0]));
   }
 
+  /**
+   * Asks the agent's transformer to revisit the already-loaded classes a sensor targets.
+   *
+   * <p>A sensor is woven by an instruction-level weaver the engine registers at install time. A
+   * sensor registered while the engine runs would otherwise never get a weaver, and an already-
+   * loaded class it wants would keep no check until something else forced a retransform (R4). The
+   * published reload callback reinstalls the engine and retransforms the classes whose plan grew;
+   * when no callback is installed (a test double, or a host without an agent), the sensor set's
+   * revision still makes the next reload see the change, so this fallback stays silent.
+   */
+  private static void requestReWeaveForSensors() {
+    Runnable retransform = com.github.cc11001100.weavergirl.core.InterceptorHolder.getRetransformHook();
+    if (retransform == null) {
+      return;
+    }
+    try {
+      retransform.run();
+    } catch (Throwable ignored) {
+      // A sensor registration must never fail because the re-weave could not run; the revision
+      // still marks the engine stale for the next reload.
+    }
+  }
+
   private final List<SinkSensor> sinkSensors = new CopyOnWriteArrayList<>();
   private final List<CallSiteSensor> callSiteSensors = new CopyOnWriteArrayList<>();
 
@@ -247,6 +270,7 @@ public class DefaultPluginContext implements PluginContext {
 
   private void publishSinkSensors() {
     SinkSensorHooks.setSensors(sinkSensors.toArray(new SinkSensor[0]));
+    requestReWeaveForSensors();
   }
 
   @Override
@@ -260,6 +284,7 @@ public class DefaultPluginContext implements PluginContext {
 
   private void publishCallSiteSensors() {
     SinkSensorHooks.setCallSiteSensors(callSiteSensors.toArray(new CallSiteSensor[0]));
+    requestReWeaveForSensors();
   }
 
   private final List<ClassDependencyListener> classDependencyListeners =

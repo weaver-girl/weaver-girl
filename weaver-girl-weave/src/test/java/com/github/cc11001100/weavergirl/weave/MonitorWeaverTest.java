@@ -109,6 +109,40 @@ class MonitorWeaverTest {
   }
 
   @Test
+  void everyReturnShapeSurvivesTheUnwrap() throws Exception {
+    // A synchronized method returning a long, float, double, void or an object must keep its
+    // value: the unwrap stores the return in a fresh local and reloads it with the matching
+    // load/store opcode, so a wrong opcode would corrupt a wide value or drop a reference.
+    appfixture.MonitorHooks.events.setLength(0);
+    Class<?> hostType =
+        load("appfixture.MonitorShapesHost", weaveShapes("MonitorShapesHost"));
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    assertEquals(42L, (long) hostType.getMethod("longValue", long.class).invoke(instance, 41L));
+    assertEquals(2.5f, (float) hostType.getMethod("floatValue", float.class).invoke(instance, 1.5f));
+    assertEquals(3.5d, (double) hostType.getMethod("doubleValue", double.class).invoke(instance, 2.5d));
+    hostType.getMethod("voidValue").invoke(instance);
+    assertEquals("x", hostType.getMethod("objectValue", Object.class).invoke(instance, "x"));
+    assertEquals(10L, (long) hostType.getMethod("staticLong", long.class).invoke(null, 5L));
+    assertTrue(appfixture.MonitorHooks.events.toString().contains("X"),
+        "the exit hook must run for every shape: " + appfixture.MonitorHooks.events);
+  }
+
+  private static byte[] weaveShapes(String simpleName) throws Exception {
+    return MonitorWeaver.weave(
+        classBytes(Class.forName("appfixture." + simpleName, false,
+            MonitorWeaverTest.class.getClassLoader())),
+        Collections.singletonList(
+            new MonitorWeaver.Plan(
+                null,
+                null,
+                appfixture.MonitorHooks.class.getName().replace('.', '/'),
+                "beforeEnter",
+                "afterExit",
+                true)));
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.MonitorHost.class);
     assertArrayEquals(original, MonitorWeaver.weave(original, Collections.emptyList()));

@@ -21,12 +21,34 @@ public final class SinkSensorHooks {
   private static volatile CallSiteSensor[] callSiteSensors = new CallSiteSensor[0];
 
   /**
+   * Bumped every time the sensor set changes.
+   *
+   * <p>A sensor is woven by an instruction-level weaver the engine registers at install time. A
+   * sensor registered <em>after</em> the engine installed would otherwise never get its weaver,
+   * and an already-loaded class it wants would keep no check. The engine records the revision it
+   * last wired and treats a differing revision as "the installed chain is stale" — the same
+   * answer a changed interceptor set gives — so the reload path reinstalls and re-weaves.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong revision =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * The sensor-set revision, a monotonic counter.
+   *
+   * @return the current revision
+   */
+  public static long revision() {
+    return revision.get();
+  }
+
+  /**
    * Replaces the registered sensors.
    *
    * @param next the sensors, or null for none
    */
   public static void setSensors(SinkSensor[] next) {
     sensors = next == null ? new SinkSensor[0] : next.clone();
+    revision.incrementAndGet();
   }
 
   /**
@@ -45,6 +67,7 @@ public final class SinkSensorHooks {
    */
   public static void setCallSiteSensors(CallSiteSensor[] next) {
     callSiteSensors = next == null ? new CallSiteSensor[0] : next.clone();
+    revision.incrementAndGet();
   }
 
   /**

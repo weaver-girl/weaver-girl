@@ -385,6 +385,53 @@ public class MethodMatcher {
   }
 
   /**
+   * Tests whether the given method name and parameter type names match this matcher.
+   *
+   * <p>This is the definition-path twin of {@link #matches(String, Class[])}: while a class is mid
+   * definition its parameter types are only names read from the class file, and loading them to
+   * call the reflective overload is exactly what the definition path must not do (it would start a
+   * second class definition). The parameter types are given in the same spelling as {@code
+   * Class#getName()}, so the comparison is identical to the reflective overload for a class, and
+   * uses the JVM descriptor form for an array — the spelling {@code Class#getName()} returns.
+   *
+   * <p>Only {@link MatchType#SIGNATURE} and {@link MatchType#CONSTRUCTOR} have parameter types in
+   * their pattern. Every other matcher ignores the parameter list, so a signature matcher that this
+   * cannot decide falls back to the name comparison rather than assuming a match.
+   *
+   * @param methodName the method name
+   * @param parameterTypeNames the parameter types' names, in order; never null
+   * @return true when the signature matches
+   * @since 1.0.0
+   */
+  public boolean matchesSignature(String methodName, String[] parameterTypeNames) {
+    if (matchType != MatchType.SIGNATURE && matchType != MatchType.CONSTRUCTOR) {
+      return matches(methodName);
+    }
+    int parenIdx = pattern.indexOf('(');
+    if (parenIdx < 0) {
+      return pattern.equals(methodName);
+    }
+    String patternName = pattern.substring(0, parenIdx);
+    if (!patternName.equals(methodName)) {
+      return false;
+    }
+    String patternParams = pattern.substring(parenIdx + 1, pattern.length() - 1);
+    if (patternParams.isEmpty()) {
+      return parameterTypeNames == null || parameterTypeNames.length == 0;
+    }
+    String[] expectedTypes = patternParams.split(",");
+    if (parameterTypeNames == null || parameterTypeNames.length != expectedTypes.length) {
+      return false;
+    }
+    for (int i = 0; i < expectedTypes.length; i++) {
+      if (!expectedTypes[i].trim().equals(parameterTypeNames[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Tests whether the given method name and parameter types match this matcher.
    *
    * <p>For {@link MatchType#SIGNATURE}, both the method name and parameter types are checked.

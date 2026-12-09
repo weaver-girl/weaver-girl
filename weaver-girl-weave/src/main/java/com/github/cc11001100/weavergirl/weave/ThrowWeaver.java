@@ -84,10 +84,11 @@ public final class ThrowWeaver {
         new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
           @Override
           protected String getCommonSuperClass(String typeA, String typeB) {
-            if (typeA.equals(typeB)) {
-              return typeA;
-            }
-            return "java/lang/Object";
+            // Read the hierarchy from class files, never load: a related pair (a Throwable and its
+            // subclass) merged to Object is rejected by the verifier where the code relies on the
+            // narrower type, and a class being defined cannot be looked up at all.
+            return ClassFileMetadata.commonSuperType(
+                typeA, typeB, Thread.currentThread().getContextClassLoader());
           }
         };
     // Pre-read each method's local count: the scratch slot for the threw exception must sit past

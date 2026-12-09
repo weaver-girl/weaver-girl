@@ -86,12 +86,10 @@ public final class IntroductionWeaver {
         new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
           @Override
           protected String getCommonSuperClass(String typeA, String typeB) {
-            if (typeA.equals(typeB)) {
-              return typeA;
-            }
-            // Never load the classes being rewritten: a coarse common supertype is always a valid
-            // frame and the verifier only rejects one that is too narrow.
-            return "java/lang/Object";
+            // Never load the classes being rewritten: ClassFileMetadata reads the hierarchy from
+            // the class files instead, which keeps related types precise without defining anything.
+            return ClassFileMetadata.commonSuperType(
+                typeA, typeB, Thread.currentThread().getContextClassLoader());
           }
         };
     Adapter adapter = new Adapter(writer, plans);

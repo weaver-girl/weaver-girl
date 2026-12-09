@@ -121,6 +121,14 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * <p>The registry is asked for the header-matchable definitions; the rest of the selection
    * (method matcher, mode, hooks) is identical to {@link #computePlans}'s tail, so the two paths
    * cannot drift.
+   *
+   * <p>A pattern-style method matcher ({@code byNamePattern}, a return type, an annotation, an
+   * argument annotation) needs the class's <em>methods</em>, not just its name, and on this path
+   * the type is not loaded. {@link com.github.cc11001100.weavergirl.weave.ClassFileMetadata}
+   * reads the method table from the class file without defining the class, so such a matcher can
+   * be decided on the definition path too. Without it, a class loaded while the agent is up — which
+   * is when a plugin's targets are usually first seen — would keep no plan for a name regex until
+   * some later retransform, and that report is exactly what R1 describes.
    */
   private List<MethodWeaver.Plan> computePlansFromHeader(
       String dottedName, String superName, String[] interfaces, ClassLoader loader) {
@@ -134,7 +142,38 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     } else {
       definitions = registry.getInterceptorsForClass(dottedName);
     }
-    return emitPlans(dottedName, null, definitions, true);
+    // Read the method table once for every definition that needs it. The class file is on the
+    // loader's class path at this point; a class whose bytes are not readable yields an empty
+    // list, which makes such definitions fall back to the name-only path's "not planned yet"
+    // answer rather than weaving something the matcher did not select.
+    List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo> methods =
+        methodsForDefinitions(definitions, dottedName, loader);
+    return emitPlans(dottedName, null, methods, definitions, true);
+  }
+
+  /** Loads the method table from the class file, only when at least one definition needs it. */
+  private List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo>
+      methodsForDefinitions(
+          List<InterceptorDefinition> definitions, String dottedName, ClassLoader loader) {
+    for (int i = 0; i < definitions.size(); i++) {
+      MethodMatcher matcher = definitions.get(i).getPointcut().getMethodMatcher();
+      if (needsMethodTable(matcher)) {
+        return com.github.cc11001100.weavergirl.weave.ClassFileMetadata.methodsOf(
+            dottedName.replace('.', '/'), loader);
+      }
+    }
+    return java.util.Collections.emptyList();
+  }
+
+  /**
+   * Whether the class file's method table is worth reading for this definition.
+   *
+   * <p>Only the matchers {@link #canDecideFromTable} actually consumes need it; every other matcher
+   * (an exact name, a field accessor, a catch pointcut) is decided from the name or by a class-wide
+   * wildcard and must not pay for a class-file read it will not use.
+   */
+  private static boolean needsMethodTable(MethodMatcher matcher) {
+    return canDecideFromTable(matcher);
   }
 
   /** Whether a class name is excluded by the operator's configuration. */
@@ -183,12 +222,13 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    */
   private List<MethodWeaver.Plan> emitPlans(
       String dottedName, Class<?> loaded, List<InterceptorDefinition> definitions) {
-    return emitPlans(dottedName, loaded, definitions, false);
+    return emitPlans(dottedName, loaded, null, definitions, false);
   }
 
   private List<MethodWeaver.Plan> emitPlans(
       String dottedName,
       Class<?> loaded,
+      List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo> table,
       List<InterceptorDefinition> definitions,
       boolean fromHeader) {
     if (definitions == null || definitions.isEmpty()) {
@@ -202,8 +242,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       // while the class is being defined. A matcher that needs the loaded type (interface,
       // superclass, annotation) is never answered by loading that type here: on the definition
       // path the class is mid-definition and a Class.forName on it fails with "duplicate class
-      // definition". Such a definition is selected when the class is retransformed after it loads;
-      // the loaded branch below covers that path.
+      // definition". The header path lets the registry decide a SUPER_CLASS/INTERFACE matcher from
+      // the class file, and an ANNOTATION matcher on the definition path is decided from the method
+      // table read out of the class file below.
       if (!classMatcher.matches(dottedName)) {
         if (loaded == null || !classMatcher.matches(loaded)) {
           // The header path already let the registry decide a SUPER_CLASS/INTERFACE matcher from
@@ -234,17 +275,35 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         continue;
       }
       // A matcher that can select several methods (a name pattern, a return type, parameter types)
-      // is decided against the class's real method list. On the definition path there is no list
-      // yet, so a field accessor matcher emits a wildcard plan instead: the hook derives the field
-      // from the accessor's name, and a method that is not an accessor simply resolves no field and
-      // does nothing. That keeps byFieldGet/byFieldSet working for classes woven as they load,
-      // which is exactly when a plugin's targets are usually first seen.
+      // is decided against the class's real method list. On the definition path that list comes
+      // from the class file (the table passed in), so a name regex, a signature or a method
+      // annotation still emits exact per-method plans instead of a class-wide wildcard.
       if (loaded != null) {
         appendMatchingMethods(plans, loaded, methodMatcher, mode, definition);
-      } else if (mode == MethodWeaver.Mode.FIELD_ACCESSOR) {
+      } else if (!table.isEmpty() && canDecideFromTable(methodMatcher)) {
+        appendMatchingTableMethods(plans, table, methodMatcher, mode, definition);
+      } else if (mode == MethodWeaver.Mode.FIELD_ACCESSOR
+          && !Boolean.getBoolean("weavergirl.weave.fieldAccess")) {
         // A field accessor is decided from the accessor's name at runtime; weaving the whole class
         // and letting the hook resolve (or not resolve) a field is how a byFieldGet matcher reaches
         // a class that is still being defined.
+        //
+        // Only when the instruction-level field weaver is OFF. With it ON the transformer adds a
+        // class-level plan that rewrites every getfield/putfield and dispatches through
+        // FieldAccessWeaver; a second per-method FIELD_ACCESSOR wildcard would then compete for
+        // the same methods, and since one method carries one plan, a co-resident catch pointcut
+        // on the same class would lose its handler to the field one. The engine leaves field
+        // routing to exactly one of the two paths.
+        plans.add(
+            new MethodWeaver.Plan(null, null, HOOK_OWNER, mode, hookNamesFor(mode, false)));
+      } else if (mode == MethodWeaver.Mode.CATCH) {
+        // A catch pointcut selects "a method that throws", and the throwing method is not known
+        // until the class is woven — the same reason the field accessor gets a wildcard. A class
+        // loaded while the agent is up (which is when a plugin's targets are usually first seen)
+        // would otherwise get no catch weave at all: the definition is registered, the try range
+        // never appears, and every catch target reads as "missed" although the advice is fine.
+        // At runtime the catch hook resolves which exception type left the method and dispatches;
+        // a method that does not throw simply calls the hook and finds nothing to report.
         plans.add(
             new MethodWeaver.Plan(null, null, HOOK_OWNER, mode, hookNamesFor(mode, false)));
       }
@@ -267,7 +326,14 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     java.util.Map<String, MethodWeaver.Plan> byMethod = new java.util.HashMap<>();
     List<MethodWeaver.Plan> result = new java.util.ArrayList<>(plans.size());
     for (MethodWeaver.Plan plan : plans) {
-      String key = String.valueOf(plan.methodName()) + '|' + String.valueOf(plan.methodDescriptor());
+      // Named plans of different modes still compose (an argument rewrite followed by a
+      // before/after), so their key stays name+descriptor. A wildcard plan carries no name (it
+      // stands for "every method that fits"); folding two of them by the shared "null|null" key
+      // silently dropped the second, so a class with both a field pointcut and a catch pointcut
+      // lost the catch handler entirely. For those the mode is part of the identity, which keeps
+      // the two wildcards distinct without disturbing the named-plan composition below.
+      String key = String.valueOf(plan.methodName()) + '|' + String.valueOf(plan.methodDescriptor())
+          + (plan.methodName() == null ? "|" + plan.mode() : "");
       MethodWeaver.Plan existing = byMethod.get(key);
       if (existing == null) {
         byMethod.put(key, plan);
@@ -387,7 +453,134 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     return matcher.matches(method.getName(), method.getParameterTypes());
   }
 
+  /**
+   * Emits one plan per method of the class-file method table that the matcher selects.
+   *
+   * <p>This is the definition-path twin of {@link #appendMatchingMethods(Class, …)}: it decides
+   * a name regex, a signature, a method annotation or an argument annotation from the class file
+   * alone, so a class loaded after install gets its per-method plans at definition time instead of
+   * a class-wide wildcard (or, worse, no plan at all). Synthetic and bridge methods are skipped,
+   * matching the loaded path.
+   */
+  private void appendMatchingTableMethods(
+      List<MethodWeaver.Plan> plans,
+      List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo> table,
+      MethodMatcher matcher,
+      MethodWeaver.Mode mode,
+      InterceptorDefinition definition) {
+    for (int m = 0; m < table.size(); m++) {
+      com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo method = table.get(m);
+      int access = method.access();
+      if ((access & SYNTHETIC) != 0 || (access & BRIDGE) != 0) {
+        continue;
+      }
+      try {
+        if (matchesMethodInTable(matcher, method)
+            && matchesTableReturnType(method, definition)) {
+          plans.add(
+              new MethodWeaver.Plan(
+                  method.name(),
+                  method.descriptor(),
+                  HOOK_OWNER,
+                  mode,
+                  hookNamesFor(mode)));
+        }
+      } catch (Throwable unmatchable) {
+        // A matcher that cannot decide does not select the method.
+      }
+    }
+  }
+
+  /** The synthetic and bridge flags, from the class file's access word. */
+  private static final int SYNTHETIC = 0x1000;
+  private static final int BRIDGE = 0x0040;
+
+  /**
+   * Whether a matcher can be decided from the method table read out of the class file.
+   *
+   * <p>{@code ANY} is deliberately excluded: its class-wide wildcard is guarded by the engine
+   * (generated types and {@code main} are not woven by a wildcard), and turning it into a list of
+   * exact plans would bypass that guard. {@code ARGS} needs the parameter types' own annotations,
+   * which the table does not carry.
+   */
+  private static boolean canDecideFromTable(MethodMatcher matcher) {
+    switch (matcher.getMatchType()) {
+      case NAME_PATTERN:
+      case SIGNATURE:
+      case ANNOTATION:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** Whether a matcher selects a method from the class-file table. */
+  private boolean matchesMethodInTable(
+      MethodMatcher matcher, com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo method) {
+    switch (matcher.getMatchType()) {
+      case ANNOTATION:
+        if (matcher.getPattern() == null) {
+          return false;
+        }
+        String[] annotations = method.annotationNames();
+        for (int i = 0; i < annotations.length; i++) {
+          if (annotations[i] != null && annotations[i].equals(matcher.getPattern())) {
+            return true;
+          }
+        }
+        return false;
+      case ARGS:
+        // @args needs the parameter types' own annotations, which a parameter type name does not
+        // carry. It falls through to the loaded path.
+        return false;
+      case SIGNATURE:
+        // The pattern carries a method name and a comma-separated list of parameter type names,
+        // compared here against the class file's descriptor directly. The reflective entry point
+        // reads Class.getName() on each type, which the definition path cannot supply.
+        String[] parameterTypeNames = method.parameterTypeNames();
+        return matcher.matchesSignature(method.name(), parameterTypeNames);
+      case CONSTRUCTOR:
+        // Constructors are in the method table as "<init>"; a signature-carrying constructor
+        // matcher decides from the descriptor, and a bare one selects every "<init>".
+        return matcher.matchesSignature(method.name(), method.parameterTypeNames());
+      default:
+        return matcher.matches(method.name());
+    }
+  }
+
   /** Whether the method or its declaring class carries the annotation, by name. */
+  /**
+   * Whether the method's declared return type (read from the class file) satisfies an execution
+   * expression that names one.
+   *
+   * <p>The definition-path twin of {@link #matchesDeclaredReturnType(Method, InterceptorDefinition)}:
+   * the return type is in the class file's descriptor, so this needs no loaded type.
+   */
+  private boolean matchesTableReturnType(
+      com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo method,
+      InterceptorDefinition definition) {
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression expression =
+        definition.getPointcut().getExpression();
+    if (expression == null) {
+      return true;
+    }
+    String declared = expression.getReturnType();
+    if (declared == null || declared.isEmpty() || "*".equals(declared)) {
+      return true;
+    }
+    org.objectweb.asm.Type returnType = method.returnType();
+    String actual = returnType.getSort() == org.objectweb.asm.Type.ARRAY
+        ? returnType.getDescriptor().replace('/', '.')
+        : returnType.getClassName();
+    if (declared.equals(actual)) {
+      return true;
+    }
+    if (declared.endsWith("*")) {
+      return actual.startsWith(declared.substring(0, declared.length() - 1));
+    }
+    return false;
+  }
+
   private boolean hasAnnotationNamed(java.lang.reflect.Method method, String annotationName) {
     if (annotationName == null) {
       return false;

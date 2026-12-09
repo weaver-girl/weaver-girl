@@ -875,6 +875,10 @@ public class WeaverTransformer {
                 noteTransformFailure(failedClassName.replace('/', '.'), failure),
             introductionRegistry);
     installedGeneration = registryGeneration();
+    // The revision installed before the retransform scan below: a sensor registered while the
+    // engine is up is exactly what must make a later isStale() answer true (R4), and the scan
+    // already sees the sensors present at install time.
+    installedSensorRevision = SinkSensorHooks.revision();
     // Native methods cannot be woven (no bytecode), so a definition that selects one is served by
     // the native bridge instead: it replaces the method's bound entry and dispatches into the same
     // interceptor protocol. The bridge reports itself unsupported on a platform/JVM where that is
@@ -915,6 +919,16 @@ public class WeaverTransformer {
 
   /** The probe currently wired into the engine, so a re-register replaces its weavers. */
   private volatile com.github.cc11001100.weavergirl.api.probe.InstructionProbe wiredProbe;
+
+  /**
+   * The sensor-set revision this engine last installed its weavers for.
+   *
+   * <p>A SinkSensor/CallSiteSensor registered after install changes no interceptor definition, so
+   * the registry generation does not move and {@link #isStale()} would answer "nothing changed" —
+   * leaving the sensor with no weaver and an already-loaded target with no check. Tracking the
+   * revision makes a late registration look like what it is: a stale installed chain.
+   */
+  private volatile long installedSensorRevision = -1;
 
   /** The native hook layer, when this platform supports it. */
   private volatile com.github.cc11001100.weavergirl.weave.nativehook.NativeHookActivator
@@ -1122,7 +1136,8 @@ public class WeaverTransformer {
    * @return true when the installed matcher set is stale
    */
   public boolean isStale() {
-    return registryGeneration() != installedGeneration;
+    return registryGeneration() != installedGeneration
+        || SinkSensorHooks.revision() != installedSensorRevision;
   }
 
   /**
@@ -1680,7 +1695,19 @@ public class WeaverTransformer {
    * @return an immutable snapshot of the woven class names, never null
    */
   public java.util.Set<String> getWovenClasses() {
-    return java.util.Collections.unmodifiableSet(new java.util.HashSet<>(wovenClasses));
+    java.util.Set<String> result = new java.util.HashSet<>(wovenClasses);
+    // The self-designed engine keeps its own record (a class is defined by exactly one engine);
+    // the listener that fills the field above only runs on the agent-builder path, so without this
+    // the engine's classes would read as "visited but not woven" and SinkEndToEndTest-shaped
+    // harnesses would see an empty set (R6).
+    com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
+    if (engine != null) {
+      java.util.Set<String> engineWoven = engine.wovenClasses();
+      for (String internalName : engineWoven) {
+        result.add(internalName.replace('/', '.'));
+      }
+    }
+    return java.util.Collections.unmodifiableSet(result);
   }
 
   /**

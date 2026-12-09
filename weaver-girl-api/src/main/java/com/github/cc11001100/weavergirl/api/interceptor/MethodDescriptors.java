@@ -51,7 +51,13 @@ public final class MethodDescriptors {
     }
     Method found = find(owner, name, descriptor);
     if (found != null && CACHE.size() < MAX_ENTRIES) {
-      CACHE.putIfAbsent(key, found);
+      // A concurrent resolve for the same key may have already cached a Method; either instance
+      // describes the same method, so the loser keeping its own result is correct. Read the
+      // return so the intent is explicit (a bare putIfAbsent trips SpotBugs' RV check).
+      Method raceWinner = CACHE.putIfAbsent(key, found);
+      if (raceWinner != null) {
+        found = raceWinner;
+      }
     }
     return found;
   }

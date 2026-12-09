@@ -338,6 +338,69 @@ class MethodMatcherTest {
     @interface MarkerAnnotation {}
   }
 
+  @Test
+  void byNamePattern_withAlternationMatchesEveryAlternative() {
+    // A top-level alternation fixes no single prefix or suffix: the fast filter must not reject a
+    // name that matches one branch only. This is the R1/JDBC shape
+    // ("execute|executeQuery|executeUpdate|executeBatch").
+    MethodMatcher m =
+        MethodMatcher.byNamePattern("execute|executeQuery|executeUpdate|executeBatch");
+    assertTrue(m.matches("execute"));
+    assertTrue(m.matches("executeQuery"));
+    assertTrue(m.matches("executeUpdate"));
+    assertTrue(m.matches("executeBatch"));
+    assertFalse(m.matches("exec"));
+    assertFalse(m.matches("executeFoo"));
+  }
+
+  @Test
+  void byNamePattern_commonPrefixAcrossAlternativesIsStillRequired() {
+    MethodMatcher m = MethodMatcher.byNamePattern("prepareStatement|prepareCall");
+    assertTrue(m.matches("prepareStatement"));
+    assertTrue(m.matches("prepareCall"));
+    assertFalse(m.matches("createStatement"));
+  }
+
+  @Test
+  void byNamePattern_quantifiedCharacterIsNotRequired() {
+    // "get*" is any number of 't's after "ge", so "ge" itself matches; the fast filter must not
+    // insist on the trailing 't'.
+    MethodMatcher m = MethodMatcher.byNamePattern("get*");
+    assertTrue(m.matches("ge"));
+    assertTrue(m.matches("gett"));
+    assertFalse(m.matches("gae"));
+  }
+
+  @Test
+  void byNamePattern_optionalCharacterStopsTheLiteralRun() {
+    MethodMatcher m = MethodMatcher.byNamePattern("ab?c");
+    assertTrue(m.matches("ac"));
+    assertTrue(m.matches("abc"));
+    assertFalse(m.matches("abd"));
+  }
+
+  @Test
+  void matchesSignature_comparesParameterTypeNames() {
+    MethodMatcher m = MethodMatcher.bySignature("process", "java.lang.String,int");
+    assertTrue(m.matchesSignature("process", new String[] {"java.lang.String", "int"}));
+    assertFalse(m.matchesSignature("process", new String[] {"java.lang.String"}));
+    assertFalse(m.matchesSignature("run", new String[] {"java.lang.String", "int"}));
+  }
+
+  @Test
+  void matchesSignature_emptyPatternMatchesNoArgMethods() {
+    MethodMatcher c = MethodMatcher.byConstructor("");
+    assertTrue(c.matchesSignature("<init>", new String[0]));
+    assertFalse(c.matchesSignature("<init>", new String[] {"java.lang.String"}));
+  }
+
+  @Test
+  void matchesSignature_nonSignatureMatcherDelegatesToNameMatch() {
+    MethodMatcher m = MethodMatcher.byName("process");
+    assertTrue(m.matchesSignature("process", new String[] {"anything"}));
+    assertFalse(m.matchesSignature("other", new String[0]));
+  }
+
   /**
    * The literal-edge fast path is only a rejection filter: every name the regex would accept must
    * still be accepted, whatever shape the pattern has. A false rejection would silently drop a

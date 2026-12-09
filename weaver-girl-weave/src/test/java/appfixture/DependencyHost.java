@@ -30,4 +30,12 @@ public class DependencyHost extends RuntimeException {
   public boolean isList(Object value) {
     return value instanceof List;
   }
+
+  /** An array-typed field: the descriptor form goes through the array branch of the collector. */
+  public int[] counts = new int[3];
+
+  /** Two calls to the same owner: the second is a dedupe hit, not a second dependency. */
+  public String twice(String a) {
+    return new StringBuffer(a).toString() + a.length();
+  }
 }

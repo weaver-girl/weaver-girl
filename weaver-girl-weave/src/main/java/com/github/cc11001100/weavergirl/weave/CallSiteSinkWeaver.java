@@ -4,7 +4,6 @@ import java.util.List;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -188,10 +187,13 @@ public final class CallSiteSinkWeaver {
         new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
           @Override
           protected String getCommonSuperClass(String typeA, String typeB) {
-            if (typeA.equals(typeB)) {
-              return typeA;
-            }
-            return "java/lang/Object";
+            // Never return Object for two related types: a frame that merges a Throwable and its
+            // subclass into Object is rejected when the next instruction invokes a method that
+            // declares the narrower type (the reported VerifyError in DbException.<clinit>).
+            // SafeHierarchy reads class-file headers instead of loading anything, so it is safe
+            // while the JVM is defining the class.
+            return ClassFileMetadata.commonSuperType(
+                typeA, typeB, Thread.currentThread().getContextClassLoader());
           }
         };
     // Pre-read each method's local count so parked arguments start past every body local.

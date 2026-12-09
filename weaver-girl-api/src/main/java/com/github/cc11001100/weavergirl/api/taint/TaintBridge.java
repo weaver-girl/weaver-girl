@@ -92,6 +92,18 @@ public final class TaintBridge {
 
   /** Nesting counter for value rendering: a toString sink reached from a render must not recurse. */
   private static final ThreadLocal<int[]> RENDER_DEPTH = new ThreadLocal<int[]>();
+
+  /**
+   * Nesting counter for observer dispatch.
+   *
+   * <p>An observer is product code, and an IAST observer does real work on the reporting thread.
+   * That work can be a sink itself: rendering the finding, parsing the payload, emitting it into a
+   * SQL syntax-error path that the JDBC probe observes, and around again. A nested observation that
+   * came from the same thread's dispatch reports nothing — the outer dispatch has the flow — which
+   * stops that recursion without suppressing a genuine sequential finding (the depth returns to
+   * zero before the next call site runs).
+   */
+  private static final ThreadLocal<int[]> DISPATCH_DEPTH = new ThreadLocal<int[]>();
   /** Frames for command-sink advice. Nested exec/start stay inside the outer frame until exit. */
   private static final ThreadLocal<ArrayDeque<Boolean>> EXEC_FRAMES =
       new ThreadLocal<ArrayDeque<Boolean>>();
@@ -1136,13 +1148,29 @@ public final class TaintBridge {
           scope.reported.clear();
         }
       }
-      for (int i = 0; i < OBSERVERS.size(); i++) {
-        try {
-          OBSERVERS.get(i)
-              .onFinding(slice.source, sinkKind, argument, slice.start, slice.end);
-        } catch (Throwable ignored) {
-          // A subscriber must not break the sink hook.
+      // A dispatch already running on this thread means the observer's own work reached a sink.
+      // Reporting it would recurse (an IAST observer's reporting path can itself touch a woven
+      // sink); the outer call has the flow and reports it.
+      int[] dispatchDepth = DISPATCH_DEPTH.get();
+      if (dispatchDepth != null && dispatchDepth[0] > 0) {
+        continue;
+      }
+      if (dispatchDepth == null) {
+        dispatchDepth = new int[] {0};
+        DISPATCH_DEPTH.set(dispatchDepth);
+      }
+      dispatchDepth[0]++;
+      try {
+        for (int i = 0; i < OBSERVERS.size(); i++) {
+          try {
+            OBSERVERS.get(i)
+                .onFinding(slice.source, sinkKind, argument, slice.start, slice.end);
+          } catch (Throwable ignored) {
+            // A subscriber must not break the sink hook.
+          }
         }
+      } finally {
+        dispatchDepth[0]--;
       }
     }
   }

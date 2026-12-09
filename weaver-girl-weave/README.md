@@ -70,7 +70,18 @@ long work(long v) {
 ### 4. 栈帧重算不能加载被织入的类
 
 `ClassWriter.COMPUTE_FRAMES` 默认会尝试解析类的继承层次来计算公共父类。织入时这些类可能
-还没加载、或加载会触发初始化。覆写 `getCommonSuperClass` 恒返回 `java/lang/Object`：粗但永远合法。
+还没加载、或加载会触发初始化。
+
+**初版**覆写 `getCommonSuperClass` 恒返回 `java/lang/Object`，理由是"粗但永远合法"。这个理由
+错了一半：只有当两个类型**确实无关**时 `Object` 才是它们的最小公共父类；当它们**有关**（一个
+`Throwable` 和它的子类、一个 `String` 和它的 `CharSequence` 接口），汇成 `Object` 会让后续
+对窄类型方法的 `invoke` 触发 `Bad type on operand stack`——正是 H2 的 `DbException.<clinit>`
+在 `CallSiteSensor` 织入后报的 `VerifyError`。
+
+现在统一走 `ClassFileMetadata.commonSuperType`：从 class 文件头（loader 解析 `.class`，绝不
+`Class.forName`）读继承链，得到精确的公共父类；读不到的类才回退 `Object`（永远合法）。所有
+`*Weaver`（26 个）的 `getCommonSuperClass` 都指向它，`ClassFileMetadataTest` 钉住了"相关类型
+保持窄、无关类型回退 Object"。
 
 ### 5. 绝不能改写 JDK 和自身
 
@@ -196,6 +207,26 @@ double/引用各有对应返回指令），返回一个 Throwable 则用它替�
 
 修复后：`weaver-girl-weave` 22 项测试全绿；core 在默认路径下 1521 项全绿；引擎路径的剩余差距
 集中在 class matcher 的反射形态与签名匹配（见上表「默认关闭」一段）。
+
+### 定义路径的方法表（R1：`byNamePattern` / 签名 / 注解也织入"晚加载"类）
+
+`SelfTransformer` 在定义路径只把类文件头（super/interface）交给 planner，没有方法表。结果：一个
+在 install **之后**才加载的类，遇到 `MethodMatcher.byNamePattern("execute.*")` 时 planner 建不出
+计划（只有 `byName` 精确名能建），于是方法体从不织入——产品的 `methodPattern` 规则、底座 JDBC
+插件的 `execute|executeQuery|...` 全部静默失效，且无日志。
+
+修法：`ClassFileMetadata.methodsOf(internalName, loader)` 从 `.class` **读方法表**（名字、描述符、
+访问位、方法注解），不定义类。planner 的 `computePlansFromHeader` 只要至少一个定义需要方法表
+（`NAME_PATTERN`/`SIGNATURE`/`ANNOTATION`）就读一次，按真实方法逐个建 plan，而不是整类通配。
+`MethodMatcher.matchesSignature(name, String[])` 让签名匹配也能在定义路径上按名字比较（不加载
+参数类型）。`LateLoadedNamePatternWeavingTest` 钉住：晚加载类的两个 `work.*` 方法有 hook，
+`idle()` 字节不变。
+
+同一轮还有一个**更隐蔽**的根因：`LiteralEdges`（`byNamePattern` 的快速预筛）把
+`execute|executeQuery|...` 的"公共前缀/后缀"算成了整串，于是每个真正的名字都被 `startsWith`
+误拒。修法是按顶层 `|` 拆分支、逐分支取字面量边、再取交集；量词（`*`/`?`/`+`）按语义处理。
+`MethodMatcherTest.theLiteralEdgeFilterNeverRejectsANameTheRegexAccepts` 用 46×57 的交叉表钉住
+"预筛绝不改变正则结论"。这一条同时修好了 `JdbcPluginTest` 与 H2 真实驱动上的 SQL 汇。
 
 ### 引擎路径的第二轮（76 → 29 项失败）
 

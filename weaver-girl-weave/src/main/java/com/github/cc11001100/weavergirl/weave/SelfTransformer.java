@@ -504,6 +504,20 @@ public final class SelfTransformer implements ClassFileTransformer {
   }
 
   /**
+   * The classes this transformer actually redefined, by internal name.
+   *
+   * <p>The caller (a diagnostics view or a test harness) needs to tell "this class was visited and
+   * no plan selected it" from "this class was woven". The static record is process-wide and survives
+   * an engine reinstall, which is what a reload needs; a caller that wants this engine's own work
+   * filters the set by the names it submitted.
+   *
+   * @return a snapshot of the internal names, never null
+   */
+  public java.util.Set<String> wovenClasses() {
+    return new java.util.HashSet<>(WOVEN_CLASSES.keySet());
+  }
+
+  /**
    * Creates the transformer.
    *
    * @param planner decides which methods to weave in a class
@@ -793,7 +807,10 @@ public final class SelfTransformer implements ClassFileTransformer {
       return woven == classfileBuffer ? null : woven;
     } catch (Throwable failure) {
       // A transformer must never throw: the JVM treats it as fatal for this class. Returning null
-      // leaves the class exactly as it was, which is the only acceptable outcome here.
+      // leaves the class exactly as it was, which is the only acceptable outcome here. The failure
+      // is reported through the listener too: a planner that throws is exactly the case a product's
+      // diagnostics needs to see, and swallowing it silently made a broken pointcut invisible.
+      reportFailure(className, failure);
       return null;
     }
   }

@@ -443,39 +443,14 @@ public final class MethodWeaver {
         new ClassWriter(reader, ClassWriter.COMPUTE_FRAMES) {
           @Override
           protected String getCommonSuperClass(String typeA, String typeB) {
-            // A weaving agent must not load (and so must not initialize) the classes it rewrites,
-            // so the hierarchy is not resolved through Class.forName. Object is a valid common
-            // supertype for any two references: a frame that names it is coarser than the truth but
-            // never narrower than the value on the stack, which is what the verifier rejects.
-            if (typeA.equals(typeB)) {
-              return typeA;
-            }
-            // Resolve the hierarchy when the classes are already loaded (the common case, and the
-            // only way to get a precise frame); fall back to Object when they are not, which is
-            // what a class still being defined requires.
-            try {
-              ClassLoader loader = Thread.currentThread().getContextClassLoader();
-              if (loader == null) {
-                loader = MethodWeaver.class.getClassLoader();
-              }
-              Class<?> classA = Class.forName(typeA.replace('/', '.'), false, loader);
-              Class<?> classB = Class.forName(typeB.replace('/', '.'), false, loader);
-              if (classA.isAssignableFrom(classB)) {
-                return typeA;
-              }
-              if (classB.isAssignableFrom(classA)) {
-                return typeB;
-              }
-              do {
-                classA = classA.getSuperclass();
-                if (classA == null) {
-                  return "java/lang/Object";
-                }
-              } while (!classA.isAssignableFrom(classB));
-              return classA.getName().replace('.', '/');
-            } catch (Throwable unresolvable) {
-              return "java/lang/Object";
-            }
+            // Never load the classes being rewritten (a class mid-definition cannot be looked up
+            // without "attempted duplicate class definition"), but do not over-collapse either: a
+            // pair the verifier expects to stay narrow (a Throwable and its subclass) merged to
+            // Object is a Bad-type-on-operand-stack at the next invoke. ClassFileMetadata reads
+            // the hierarchy from the class files, which is precise for anything on the class path
+            // and safely Object for anything it cannot read.
+            return ClassFileMetadata.commonSuperType(
+                typeA, typeB, Thread.currentThread().getContextClassLoader());
           }
         };
     // Pre-read each method's local count: the engine's own locals must sit past every slot the
@@ -732,6 +707,7 @@ public final class MethodWeaver {
       this.methodName = methodName;
       this.classInternalName = classInternalName;
       this.isConstructor = "<init>".equals(methodName);
+      this.isTypeInitializer = "<clinit>".equals(methodName);
       this.thisType = classInternalName;
       // Locals are allocated past EVERY slot the original body already uses, not just past the
       // parameters: a body with its own wide locals (a long held in two slots, a loop counter)
@@ -824,10 +800,46 @@ public final class MethodWeaver {
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V", false);
       }
       // Write the array back into the parameter slots, unboxing each element.
-      localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
-      for (int i = 0; i < count; i++) {
+      emitArgumentArrayWriteBack(argumentArraySlot);
+    }
+
+    /**
+     * Reads every element of the boxed argument array at {@code arraySlot} back into the method's
+     * parameter slots, unboxing each. Shared by the two sequences that call the enter hook with an
+     * {@code Object[]}: the argument rewrite at visitCode and the field accessor's deferred enter.
+     *
+     * <p>The array slot is a parameter because the two sequences keep it in the same local
+     * ({@link #argumentArraySlot}), but the write-back itself must not depend on that being so.
+     */
+    private void emitArgumentArrayWriteBack(int arraySlot) {
+      Type[] argumentTypes = Type.getArgumentTypes(descriptor);
+      int localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
+      for (int i = 0; i < argumentTypes.length; i++) {
         Type argumentType = argumentTypes[i];
-        super.visitVarInsn(Opcodes.ALOAD, argumentArraySlot);
+        super.visitVarInsn(Opcodes.ALOAD, arraySlot);
+        super.visitIntInsn(Opcodes.BIPUSH, i);
+        super.visitInsn(Opcodes.AALOAD);
+        unbox(argumentType);
+        super.visitVarInsn(argumentType.getOpcode(Opcodes.ISTORE), localSlot);
+        localSlot += argumentType.getSize();
+      }
+    }
+
+    /**
+     * The field accessor's deferred enter, called from {@link #enterOnce} on the constructor path.
+     *
+     * <p>What runs here is the tail half of {@link #emitArgumentRewrite}: the boxed argument array
+     * has been built by {@link #pushArgumentsArray} and handed to the hook together with the
+     * receiver; this phase reads it back into the parameter slots so a hook that changed the write
+     * value is honoured. A getter has no arguments, so for it the loop is empty and this is a
+     * no-op, which is correct.
+     */
+    private void emitFieldAccessorRewriteBack(int arraySlot) {
+      Type[] argumentTypes = Type.getArgumentTypes(descriptor);
+      int localSlot = ((access & Opcodes.ACC_STATIC) != 0) ? 0 : 1;
+      for (int i = 0; i < argumentTypes.length; i++) {
+        Type argumentType = argumentTypes[i];
+        super.visitVarInsn(Opcodes.ALOAD, arraySlot);
         super.visitIntInsn(Opcodes.BIPUSH, i);
         super.visitInsn(Opcodes.AALOAD);
         unbox(argumentType);
@@ -926,6 +938,11 @@ public final class MethodWeaver {
      */
     private boolean isConstructor;
 
+    /** Whether the method is a class initializer. Neither {@code <init>} nor {@code <clinit>} can
+     * sit inside a try/catch: the verifier rejects a handler that starts before super() has run
+     * ({@code uninitializedThis}), and a class initializer has no frame to guard. */
+    private boolean isTypeInitializer;
+
     @Override
     public void visitCode() {
       // The enter hook goes at visitCode, which is the one point guaranteed to precede the whole
@@ -951,7 +968,19 @@ public final class MethodWeaver {
       }
       if (active().mode() == Mode.CATCH) {
         // The catch protocol only observes the exceptional exit; the enter call would be an extra
-        // hook the caller never asked for. The try range still needs its start label.
+        // hook the caller never asked for.
+        //
+        // A constructor or class initializer is skipped entirely: the verifier refuses a handler
+        // that begins before super() has run ("Current frame's flags are not assignable to stack
+        // map frame's", uninitializedThis), and a class initializer body cannot be guarded at all.
+        // A catch pointcut is about "a method threw"; the constructor that assigns fields and the
+        // static block that fills statics are not where an application failure is observed. The
+        // plan is still present, so the class is woven and every ordinary method gets the handler.
+        if (isConstructor || isTypeInitializer) {
+          entered = false;
+          return;
+        }
+        // The try range still needs its start label.
         entered = true;
         super.visitLabel(tryStart);
         return;
@@ -1026,6 +1055,34 @@ public final class MethodWeaver {
         super.visitMethodInsn(
             Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
             "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", false);
+      } else if (active().mode() == Mode.FIELD_ACCESSOR) {
+        // The field accessor's enter is the five-argument carry protocol, not the no-argument one.
+        // It normally runs from emitArgumentRewrite at visitCode, but a constructor has to defer
+        // it until after super(): that path lands here through the constructor-awaiting hook, and
+        // falling through to the else branch would emit a no-arguments call to a five-parameter
+        // method (NoSuchMethodError the first time the accessor runs).
+        //
+        // pushArgumentsArray builds a fresh Object[] — but it leaves it on the stack, so store it
+        // in the slot the write-back reads from (the same local emitArgumentRewrite uses). Doing
+        // that here rather than at visitCode is the point: a constructor cannot pass `this` before
+        // super(), so the whole enter is deferred to this path.
+        pushArgumentsArray();
+        super.visitVarInsn(Opcodes.ASTORE, argumentArraySlot);
+        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+        super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+        super.visitLdcInsn(descriptor);
+        super.visitVarInsn(Opcodes.ALOAD, argumentArraySlot);
+        if ((access & Opcodes.ACC_STATIC) == 0) {
+          super.visitVarInsn(Opcodes.ALOAD, 0);
+        } else {
+          super.visitInsn(Opcodes.ACONST_NULL);
+        }
+        super.visitMethodInsn(
+            Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;"
+                + "Ljava/lang/Object;)Ljava/lang/Object;", false);
+        super.visitVarInsn(Opcodes.ASTORE, carrySlot);
+        emitFieldAccessorRewriteBack(argumentArraySlot);
       } else {
         super.visitMethodInsn(
             Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter, noArgVoid(), false);

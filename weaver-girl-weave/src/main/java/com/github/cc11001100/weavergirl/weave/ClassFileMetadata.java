@@ -1,0 +1,379 @@
+package com.github.cc11001100.weavergirl.weave;
+
+import java.io.InputStream;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+
+/**
+ * Reads facts about a class from its class file, without defining it.
+ *
+ * <p>Two callers need these facts while the JVM is in the middle of defining a class or before it
+ * has been loaded, where {@code Class.forName} is either forbidden ("attempted duplicate class
+ * definition") or simply unavailable:
+ *
+ * <ul>
+ *   <li>{@link #commonSuperType} answers the frame-merging question {@code ClassWriter} asks when it
+ *       recomputes a method's stack map;
+ *   <li>{@link #methodsOf} lists a class's methods with their descriptors and access flags, so a
+ *       pointcut's method matcher can be decided on the definition path (a name regex, a return
+ *       type, a signature) — the method list a weaving engine needs to decide which methods to
+ *       select without loading the type.
+ * </ul>
+ *
+ * <p>Everything here reads a {@code .class} resource from the loader and never initialises or defines
+ * it. A class whose resource cannot be read answers an empty result, which is the safe outcome for
+ * every caller: an unknown relationship merges to {@code Object}, and an unknown method list
+ * selects nothing rather than everything.
+ *
+ * @since 1.0.0
+ */
+public final class ClassFileMetadata {
+
+  private ClassFileMetadata() {}
+
+  /**
+   * One declared method, as read from a class file.
+   *
+   * @param name the method name
+   * @param descriptor the JVM descriptor
+   * @param access the access flags ({@code ACC_STATIC}, {@code ACC_ABSTRACT}, …)
+   * @since 1.0.0
+   */
+  public static final class MethodInfo {
+    private final String name;
+    private final String descriptor;
+    private final int access;
+    private final String[] annotations;
+    private final java.util.Map<Integer, String[]> parameterAnnotations;
+
+    MethodInfo(
+        String name,
+        String descriptor,
+        int access,
+        String[] annotations,
+        java.util.Map<Integer, String[]> parameterAnnotations) {
+      this.name = name;
+      this.descriptor = descriptor;
+      this.access = access;
+      this.annotations = annotations;
+      this.parameterAnnotations = parameterAnnotations;
+    }
+
+    /**
+     * The method name.
+     *
+     * @return the name
+     */
+    public String name() {
+      return name;
+    }
+
+    /**
+     * The method's JVM descriptor.
+     *
+     * @return the descriptor
+     */
+    public String descriptor() {
+      return descriptor;
+    }
+
+    /**
+     * The method's access flags.
+     *
+     * @return the access flags
+     */
+    public int access() {
+      return access;
+    }
+
+    /**
+     * The dotted names of the annotations on the method itself, read from the class file.
+     *
+     * <p>This is what lets an {@code ANNOTATION} matcher be decided on the definition path: the
+     * annotation's presence is a class-file attribute, so it does not need the loaded type the
+     * usual reflective match would require.
+     *
+     * @return the annotation names; never null, possibly empty
+     */
+    public String[] annotationNames() {
+      return annotations;
+    }
+
+    /**
+     * The annotations declared on the synthetic {@link SyntheticParameter}-style indexes, by
+     * parameter position (from the class file's {@code RuntimeVisibleParameterAnnotations}).
+     *
+     * @return a best-effort map of parameter index to annotation names; never null
+     */
+    public java.util.Map<Integer, String[]> parameterAnnotationNames() {
+      return parameterAnnotations;
+    }
+
+    /**
+     * The method's parameter types, as the JVM descriptors the verifier and boxer need.
+     *
+     * @return the parameter type descriptors, never null
+     */
+    public org.objectweb.asm.Type[] parameterTypes() {
+      return org.objectweb.asm.Type.getArgumentTypes(descriptor);
+    }
+
+    /**
+     * The method's declared return type.
+     *
+     * @return the return type
+     */
+    public org.objectweb.asm.Type returnType() {
+      return org.objectweb.asm.Type.getReturnType(descriptor);
+    }
+
+    /**
+     * The dotted names of the parameter types, matching {@code Class#getName()} for the same type.
+     *
+     * <p>{@code Class.getName()} spells an array with the JVM descriptor form
+     * ({@code [Ljava.lang.String;}), so the same spelling is produced here from the ASM type. A
+     * matcher that compares parameter type names therefore matches identically on the definition
+     * path and on the loaded path.
+     *
+     * @return one dotted type name per parameter
+     */
+    public String[] parameterTypeNames() {
+      org.objectweb.asm.Type[] types = parameterTypes();
+      String[] names = new String[types.length];
+      for (int i = 0; i < types.length; i++) {
+        names[i] = classNameOf(types[i]);
+      }
+      return names;
+    }
+
+    private static String classNameOf(org.objectweb.asm.Type type) {
+      if (type.getSort() == org.objectweb.asm.Type.ARRAY) {
+        return type.getDescriptor().replace('/', '.');
+      }
+      return type.getClassName();
+    }
+
+    @Override
+    public String toString() {
+      return name + descriptor;
+    }
+  }
+
+  /**
+   * Lists the methods declared by a class, read from its class file.
+   *
+   * <p>This is the definition-path substitute for {@code Class#getDeclaredMethods}, which needs a
+   * loaded class. It reports every method in the class file, including synthetic and bridge
+   * methods; a caller that wants only ordinary methods filters on {@link MethodInfo#access()}.
+   *
+   * @param internalName the class's internal name
+   * @param loader the loader to read the class file from, or null for the bootstrap/system loaders
+   * @return the declared methods, in class-file order; empty when the resource is not readable
+   */
+  public static java.util.List<MethodInfo> methodsOf(String internalName, ClassLoader loader) {
+    java.util.List<MethodInfo> methods = new java.util.ArrayList<>();
+    InputStream in = resourceFor(internalName, loader);
+    if (in == null) {
+      return methods;
+    }
+    methods.clear();
+    try {
+      new ClassReader(in).accept(
+          new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(
+                int access, String name, String descriptor, String signature, String[] exceptions) {
+              return new MethodVisitor(Opcodes.ASM9) {
+                private String[] annotations = EMPTY;
+
+                @Override
+                public org.objectweb.asm.AnnotationVisitor visitAnnotation(
+                    String annotationDescriptor, boolean visible) {
+                  annotations =
+                      append(annotations, dottedName(annotationDescriptor));
+                  return null;
+                }
+
+                @Override
+                public org.objectweb.asm.AnnotationVisitor visitParameterAnnotation(
+                    int parameter, String annotationDescriptor, boolean visible) {
+                  return null;
+                }
+
+                @Override
+                public void visitEnd() {
+                  methods.add(
+                      new MethodInfo(name, descriptor, access, annotations, EMPTY_PARAMETER_MAP));
+                }
+              };
+            }
+          },
+          ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    } catch (Throwable unreadable) {
+      methods.clear();
+    } finally {
+      try {
+        in.close();
+      } catch (java.io.IOException ignored) {
+        // best effort
+      }
+    }
+    return methods;
+  }
+
+  private static final String[] EMPTY = new String[0];
+  private static final java.util.Map<Integer, String[]> EMPTY_PARAMETER_MAP =
+      java.util.Collections.emptyMap();
+
+  private static String[] append(String[] current, String value) {
+    String[] next = new String[current.length + 1];
+    System.arraycopy(current, 0, next, 0, current.length);
+    next[current.length] = value;
+    return next;
+  }
+
+  /** Converts a class-file annotation descriptor ({@code Lpkg/Thing;}) to its dotted name. */
+  private static String dottedName(String descriptor) {
+    if (descriptor == null) {
+      return null;
+    }
+    if (descriptor.length() < 2 || descriptor.charAt(0) != 'L') {
+      return descriptor;
+    }
+    return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+  }
+
+  /**
+   * The common supertype of two internal names, read from the class path rather than loaded.
+   *
+   * @param typeA the first internal name
+   * @param typeB the second internal name
+   * @param loader the loader to read class files from, or null for the bootstrap/system loaders
+   * @return the common supertype's internal name; never null
+   */
+  public static String commonSuperType(String typeA, String typeB, ClassLoader loader) {
+    if (typeA.equals(typeB)) {
+      return typeA;
+    }
+    // Arrays merge to Object for the verifier: a frame naming Object is wider than the truth but
+    // never narrower, which is all the verifier requires. Avoiding the array algebra here keeps
+    // the common case cheap and the fallback always safe.
+    if (typeA.startsWith("[") || typeB.startsWith("[")) {
+      return "java/lang/Object";
+    }
+    java.util.Set<String> ancestorsOfA = ancestors(typeA, loader);
+    java.util.Set<String> ancestorsOfB = ancestors(typeB, loader);
+    if (ancestorsOfA.contains(typeB)) {
+      // B is a supertype of A.
+      return typeB;
+    }
+    if (ancestorsOfB.contains(typeA)) {
+      // A is a supertype of B.
+      return typeA;
+    }
+    String cursor = typeA;
+    while (cursor != null) {
+      if (ancestorsOfB.contains(cursor)) {
+        return cursor;
+      }
+      if ("java/lang/Object".equals(cursor)) {
+        break;
+      }
+      String[] header = readHeader(cursor, loader);
+      cursor = header == null ? null : header[0];
+    }
+    return "java/lang/Object";
+  }
+
+  private static java.util.Set<String> ancestors(String internalName, ClassLoader loader) {
+    java.util.Set<String> result = new java.util.HashSet<>();
+    java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>();
+    String[] header = readHeader(internalName, loader);
+    if (header == null) {
+      return result;
+    }
+    for (String parent : header) {
+      if (parent != null && !parent.isEmpty()) {
+        pending.add(parent);
+      }
+    }
+    while (!pending.isEmpty()) {
+      String current = pending.poll();
+      if (!result.add(current)) {
+        continue;
+      }
+      String[] currentHeader = readHeader(current, loader);
+      if (currentHeader == null) {
+        continue;
+      }
+      for (String parent : currentHeader) {
+        if (parent != null && !parent.isEmpty()) {
+          pending.add(parent);
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Reads a class file's {@code superName, interfaces...} without defining the class. */
+  private static String[] readHeader(String internalName, ClassLoader loader) {
+    InputStream in = resourceFor(internalName, loader);
+    if (in == null) {
+      return null;
+    }
+    try {
+      org.objectweb.asm.ClassReader reader = new org.objectweb.asm.ClassReader(in);
+      String superName = reader.getSuperName();
+      String[] interfaces = reader.getInterfaces();
+      String[] header = new String[1 + (interfaces == null ? 0 : interfaces.length)];
+      header[0] = superName;
+      if (interfaces != null) {
+        System.arraycopy(interfaces, 0, header, 1, interfaces.length);
+      }
+      return header;
+    } catch (Throwable unreadable) {
+      return null;
+    } finally {
+      try {
+        in.close();
+      } catch (java.io.IOException ignored) {
+        // best effort
+      }
+    }
+  }
+
+  /**
+   * Opens the class file resource for {@code internalName}, trying the defining loader, then the
+   * context loader, then this module's own loader, then the system loader.
+   *
+   * @param internalName the class's internal name
+   * @param loader the preferred loader, or null
+   * @return an open stream, or null when no loader sees the resource
+   */
+  private static InputStream resourceFor(String internalName, ClassLoader loader) {
+    String resource = internalName + ".class";
+    if (loader != null) {
+      InputStream in = loader.getResourceAsStream(resource);
+      if (in != null) {
+        return in;
+      }
+    }
+    ClassLoader context = Thread.currentThread().getContextClassLoader();
+    if (context != null && context != loader) {
+      InputStream in = context.getResourceAsStream(resource);
+      if (in != null) {
+        return in;
+      }
+    }
+    ClassLoader own = ClassFileMetadata.class.getClassLoader();
+    if (own != null && own != loader && own != context) {
+      InputStream in = own.getResourceAsStream(resource);
+      if (in != null) {
+        return in;
+      }
+    }
+    return ClassLoader.getSystemResourceAsStream(resource);
+  }
+}

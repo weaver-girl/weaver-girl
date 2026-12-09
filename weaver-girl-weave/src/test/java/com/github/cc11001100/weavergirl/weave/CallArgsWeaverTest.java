@@ -189,6 +189,36 @@ class CallArgsWeaverTest {
   }
 
   @Test
+  void aCallWithEveryPrimitiveArgumentBoxesEachOne() throws Exception {
+    appfixture.CallArgsHooks.events.setLength(0);
+    Class<?> host =
+        load(
+            "appfixture.CallArgsHost",
+            CallArgsWeaver.weave(
+                classBytes(appfixture.CallArgsHost.class),
+                Collections.singletonList(
+                    new CallArgsWeaver.Target("primitives", null)),
+                Collections.<CallArgsWeaver.Plan>singletonList(
+                    new CallArgsWeaver.Plan(
+                        "java/lang/String",
+                        "valueOf",
+                        null,
+                        appfixture.CallArgsHooks.class.getName().replace('.', '/'),
+                        "call"))));
+    // (Plan ctor) (singletonList) (weave) (load)
+    Object instance = host.getDeclaredConstructor().newInstance();
+    String result =
+        (String)
+            host.getMethod(
+                    "primitives", int.class, long.class, float.class, double.class, boolean.class,
+                    byte.class, char.class, short.class)
+                .invoke(instance, 1, 2L, 3f, 4d, true, (byte) 5, 'c', (short) 6);
+    assertNotNull(result);
+    assertFalse(appfixture.CallArgsHooks.events.toString().isEmpty(),
+        "the primitive call site must be reported");
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.CallArgsHost.class);
     assertArrayEquals(

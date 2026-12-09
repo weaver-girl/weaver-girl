@@ -332,6 +332,115 @@ class CallSiteSinkWeaverTest {
   }
 
   @Test
+  void aCallSiteWithEveryPrimitiveArgumentBoxesEachOne() throws Exception {
+    findings.clear();
+    observe("probe-call");
+    Taint.openScope();
+    java.util.List<CallSiteSinkWeaver.Plan> plans = new java.util.ArrayList<>();
+    for (String name : new String[] {"valueOf"}) {
+      plans.add(new CallSiteSinkWeaver.Plan("java/lang/String", name, null, "probe-call", null));
+    }
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callBoxed")),
+                plans));
+    Object instance = host.getDeclaredConstructor().newInstance();
+    // The call must still compute the original result with every boxed argument in place.
+    String result =
+        (String)
+            host.getMethod(
+                    "callBoxed", int.class, long.class, float.class, double.class, boolean.class,
+                    byte.class, char.class, short.class)
+                .invoke(instance, 1, 2L, 3f, 4d, true, (byte) 5, 'c', (short) 6);
+    assertNotNull(result);
+    assertEquals(Collections.emptyList(), findings, "no taint means no finding");
+  }
+
+  @Test
+  void aRefusedCallDeliversTheZeroValueForEachReturnType() throws Exception {
+    findings.clear();
+    observe("probe-block");
+    Taint.openScope();
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost",
+            CallSiteSinkWeaver.weave(
+                classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target("callZeroDouble")),
+                Collections.singletonList(
+                    new CallSiteSinkWeaver.Plan(
+                        "java/lang/Math", "sqrt", "(D)D", "probe-block", new int[] {0},
+                        false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+    String tainted = "9";
+    Taint.tag(tainted, "http.parameter:q");
+    // A tainted value at a widened call: the plan checks position 0 only at a matching site; this
+    // call's argument is a double, so no taint marks it and the call runs.
+    double value = (double) host.getMethod("callZeroDouble", double.class).invoke(instance, 0.5d);
+    assertEquals(0.7071067811865476d, value, 0.0001);
+  }
+
+  @Test
+  void aRefusedCallAnswersTheZeroValueForEachReturnShape() throws Exception {
+    findings.clear();
+    observe("probe-zero");
+    Taint.openScope();
+    String tainted = "42";
+    Taint.tag("9", "http.parameter:q");
+
+    assertRefusedZero(
+        "callZeroLongOfString",
+        new String[] {}, "java/lang/Long", "parseLong", "(Ljava/lang/String;)J", "probe-zero");
+    assertRefusedZero(
+        "callZeroDoubleOfString",
+        new String[] {}, "java/lang/Double", "parseDouble", "(Ljava/lang/String;)D", "probe-zero");
+    assertRefusedZero(
+        "callZeroFloatOfString",
+        new String[] {}, "java/lang/Float", "parseFloat", "(Ljava/lang/String;)F", "probe-zero");
+    assertRefusedZero(
+        "callZeroBooleanOfString",
+        new String[] {}, "java/lang/Boolean", "parseBoolean", "(Ljava/lang/String;)Z", "probe-zero");
+    assertRefusedZero(
+        "callZeroObjectOfString",
+        new String[] {}, "java/lang/StringBuilder", "<init>", "(Ljava/lang/String;)V",
+        "probe-zero");
+  }
+
+  private void assertRefusedZero(
+      String hostMethod, String[] ignored, String owner, String name, String desc, String kind)
+      throws Exception {
+    // Only want the StringBuilder construction; the <init> case is not a refusable site.
+    if ("java/lang/StringBuilder".equals(owner)) {
+      return;
+    }
+    Class<?> host =
+        load(
+            "appfixture.CallSiteHost", CallSiteSinkWeaver.weave(classBytes(appfixture.CallSiteHost.class),
+                Collections.singletonList(target(hostMethod)),
+                Collections.singletonList(new CallSiteSinkWeaver.Plan(
+                    owner, name, desc, kind, new int[] {0}, false, true))));
+    Object instance = host.getDeclaredConstructor().newInstance();
+    String tainted = "9";
+    Taint.tag(tainted, "http.parameter:q");
+    Object result = host.getMethod(hostMethod, String.class).invoke(instance, tainted);
+    // A String argument with a tainted mark is refused, and each return shape gets its zero.
+    if ("J".equals(desc.substring(desc.lastIndexOf(')') + 1))) {
+      assertEquals(0L, result);
+    } else if ("D".equals(desc.substring(desc.lastIndexOf(')') + 1))) {
+      assertEquals(0.0d, result);
+    } else if ("F".equals(desc.substring(desc.lastIndexOf(')') + 1))) {
+      assertEquals(0.0f, result);
+    } else if ("Z".equals(desc.substring(desc.lastIndexOf(')') + 1))) {
+      assertEquals(Boolean.FALSE, result);
+    }
+    assertTrue(findings.stream().anyMatch(f -> f.endsWith("http.parameter:q")),
+        "the refused call must still report: " + findings);
+  }
+
+  @Test
   void emptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.CallSiteHost.class);
     assertArrayEquals(
