@@ -598,6 +598,11 @@ class InterceptAdviceTest {
     // return snapshot is through the durable registry that onMethodExit publishes to alongside
     // setReturnSnapshot.
     com.github.cc11001100.weavergirl.api.interceptor.ReturnVersion.clear();
+    // Recording is opt-in: a snapshot is only written once a consumer has asked for one
+    // (latestSnapshot flips snapshotObserved). Reading the key once before entering primes that,
+    // so this test does not depend on a prior test in the fork having asked already.
+    String methodKey = SampleClass.class.getName() + ".greet";
+    com.github.cc11001100.weavergirl.api.interceptor.ReturnVersion.latestSnapshot(methodKey);
     Method method = SampleClass.class.getMethod("greet");
     MethodInvocation invocation =
         new MethodInvocation(SampleClass.class, "greet", new SampleClass(), new Object[0]);
@@ -606,7 +611,6 @@ class InterceptAdviceTest {
         invocation, SampleClass.class, new SampleClass(), new Object[0], null, "hello",
         "greet", "()Ljava/lang/String;");
 
-    String methodKey = SampleClass.class.getName() + ".greet";
     com.github.cc11001100.weavergirl.api.interceptor.ReturnSnapshot snapshot =
         com.github.cc11001100.weavergirl.api.interceptor.ReturnVersion.latestSnapshot(methodKey);
     assertNotNull(snapshot, "onMethodExit must publish the snapshot to the durable registry");
