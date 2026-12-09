@@ -109,6 +109,12 @@ class InstructionProbeWiringTest {
         int opcode,
         Object first,
         Object second) {
+      // jacoco instruments the fixture too, adding a synthetic `$jacocoInit` method full of
+      // branches. That is test-runner noise, never a target the probe is asked about, so it is
+      // dropped here rather than allowed to fail "only the requested family was woven".
+      if ("$jacocoInit".equals(methodName)) {
+        return;
+      }
       events.add(event + ":" + methodName + ":" + opcode + ":" + first + ":" + second);
     }
   }

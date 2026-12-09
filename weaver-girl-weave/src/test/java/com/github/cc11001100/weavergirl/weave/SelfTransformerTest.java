@@ -56,8 +56,18 @@ class SelfTransformerTest {
   }
 
   private static byte[] classBytes(Class<?> type) throws IOException {
-    String resource = type.getName().replace('.', '/') + ".class";
-    try (InputStream in = type.getClassLoader().getResourceAsStream(resource)) {
+    return readResourceBytes(type.getName().replace('.', '/') + ".class");
+  }
+
+  /**
+   * Reads a class file by resource name, never referencing its {@code Class} literal.
+   *
+   * <p>A {@code Foo.class} literal loads the class; with a transformer already registered the JVM
+   * then calls that transformer on the real load, which a call-counting test would see as an extra
+   * invocation. A resource read does not load the class.
+   */
+  private static byte[] readResourceBytes(String resource) throws IOException {
+    try (InputStream in = SelfTransformerTest.class.getClassLoader().getResourceAsStream(resource)) {
       assertNotNull(in, "test class bytes must be on the test classpath: " + resource);
       java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
       byte[] buffer = new byte[4096];
@@ -181,6 +191,12 @@ class SelfTransformerTest {
     // The generic instruction-level extension point: a weaver that matched no method plan still
     // rewrites the class, and the transform reports the new bytes (not null) so a retransform would
     // take effect.
+    //
+    // Read the bytes BEFORE install: a `appfixture.ArrayHost.class` literal loads the class, which
+    // with a transformer already registered makes the JVM call transform once, and the explicit
+    // transform() below a second time — the counter then reads 2 through no fault of the weaver.
+    // Reading through a resource name avoids loading the class at all.
+    byte[] original = readResourceBytes("appfixture/ArrayHost.class");
     Instrumentation instrumentation = ByteBuddyAgent.install();
     java.util.concurrent.atomic.AtomicInteger applications = new java.util.concurrent.atomic.AtomicInteger();
     SelfTransformer transformer = new SelfTransformer((n, l) -> null, instrumentation);
@@ -203,7 +219,6 @@ class SelfTransformerTest {
         });
     transformer.install();
     try {
-      byte[] original = classBytes(appfixture.ArrayHost.class);
       byte[] result =
           transformer.transform(
               null, "appfixture/ArrayHost", null, null, original);
