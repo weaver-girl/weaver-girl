@@ -24,11 +24,20 @@ package com.github.cc11001100.weavergirl.api.probe;
  * woven method. They must be fast and must not throw: a probe that throws is skipped, exactly as a
  * faulty interceptor callback is, so a probe can never change the application's behaviour.
  *
- * <p><b>Reach (1.0.0).</b> Every declared family is wired: arithmetic, conversion, branch, switch,
- * allocation (including the constructed instance), array access, monitor, constant, local, catch,
- * throw and invokedynamic. {@code MONITOR} covers {@code synchronized} <em>blocks</em>; a
- * {@code synchronized} <em>method</em> has no monitor instruction and needs the structural
- * {@code MonitorWeaver} flag rewrite, which is a definition-path-only shape change.
+ * <p>That model — a method's own instructions plus the call sites and constants inside it — is
+ * {@code process} instrumentation: it observes what executes, and it can never deflect one call.
+ * A call that must be decided before it runs, or a value that must be handed back changed, is
+ * the product layer's job ({@code PluginContext#registerCallSiteSensor} for a sink check,
+ * a method hook for an around advice), not a probe's.
+ *
+ * <p><b>Reach (1.1.0).</b> Every declared {@link #events()} family is wired: arithmetic,
+ * conversion, branch, switch, allocation (including the constructed instance), array access,
+ * monitor, string constant, local, catch, throw and invokedynamic. {@code MONITOR} covers
+ * {@code synchronized} <em>blocks</em>; a {@code synchronized} <em>method</em> has no monitor
+ * instruction and needs the structural {@code MonitorWeaver} flag rewrite, which is a
+ * definition-path-only shape change. The {@link #reads()} families are the code-structure pass: it
+ * runs once per class on the definition path, reports compile-time facts, and inserts nothing into
+ * the method body.
  *
  * @since 1.0.0
  */
@@ -63,7 +72,92 @@ public interface InstructionProbe {
     /** An {@code athrow}, with the throwable. */
     THROW,
     /** An {@code invokedynamic} site: its bootstrap and the site's dynamic arguments. */
-    INVOKEDYNAMIC
+    INVOKEDYNAMIC,
+
+    /**
+     * A source line the method reaches, once per distinct line: {@code first} is the line number.
+     * The class file's {@code LineNumberTable} supplies it, so a class compiled without debug
+     * information reports nothing.
+     *
+     * @since 1.1.0
+     */
+    LINE,
+    /**
+     * A loop's back-edge: the method re-enters a block it has already passed. {@code opcode} is a
+     * per-method back-edge site index. A method that reports no {@code LOOP} cannot iterate.
+     *
+     * @since 1.1.0
+     */
+    LOOP,
+    /**
+     * An {@code instanceof} or {@code checkcast}: {@code first} is the checked or cast value, and
+     * {@code second} the target type's internal name. For {@code instanceof}, {@code opcode} is the
+     * result the JVM computed (1 or 0).
+     *
+     * @since 1.1.0
+     */
+    TYPE_CHECK,
+    /**
+     * An {@code ldc} of a {@code Class} or {@code MethodType} constant: {@code second} is that
+     * constant's JVM descriptor ({@code Ljava/lang/String;} for a class, {@code ()V} for a method
+     * type).
+     *
+     * @since 1.1.0
+     */
+    CLASS_CONSTANT,
+    /**
+     * An {@code iconst}/{@code bipush}/{@code sipush}/{@code ldc} numeric literal: {@code opcode}
+     * is the instruction that loaded it and {@code second} the boxed value. The opcode is kept
+     * because it says how the literal was encoded ({@code iconst_0} for 0 versus a pooled
+     * {@code ldc} for 100000).
+     *
+     * @since 1.1.0
+     */
+    NUMERIC_CONSTANT,
+    /**
+     * An {@code ldc} of a {@code MethodHandle} or {@code ConstantDynamic}: {@code first} is
+     * {@code kind|owner#name} for a handle (the tag in {@code opcode}) or the constant's name for a
+     * {@code condy}, and {@code second} is the descriptor.
+     *
+     * @since 1.1.0
+     */
+    DYNAMIC_CONSTANT,
+    /**
+     * A call site's arguments, captured at the caller: {@code first} is the callee as
+     * {@code owner#name}, {@code second} is the {@code Object[]} of boxed arguments, and
+     * {@code opcode} is the invocation's opcode (−1 for an {@code invokedynamic} site). This is
+     * the only way a JDK method's arguments are visible without weaving {@code java.*}.
+     *
+     * @since 1.1.0
+     */
+    CALL_ARGS,
+    /**
+     * A call site's return value, captured at the caller: {@code first} is the callee as
+     * {@code owner#name}, {@code second} the boxed return value ({@code null} for {@code void}),
+     * {@code opcode} the invocation's opcode. With {@code CALL_ARGS} this is a complete data-flow
+     * edge through a JDK call.
+     *
+     * @since 1.1.0
+     */
+    CALL_RETURN,
+    /**
+     * A call site that threw out of the callee: {@code first} is the callee as
+     * {@code owner#name}, {@code second} the {@code Throwable} it left with, {@code opcode} the
+     * invocation's opcode.
+     *
+     * <p>This is jvm-sandbox's {@code CALL_THROWS}. Without it a call site's failure path was
+     * invisible, so a trace could say "this method made that call" but never "and that call
+     * failed" — which is exactly what an error-attribution rule needs. The callee itself is
+     * usually a JDK or library method that cannot be woven, so the caller is the only place the
+     * throwable is reachable.
+     *
+     * <p>Like the other call-site families this is woven only when a probe also asks for it, and
+     * the hook is emitted as a try/catch around the invocation, so a call that returns normally
+     * costs one extra frame entry and no callback.
+     *
+     * @since 1.1.0
+     */
+    CALL_THROW
   }
 
   /**
@@ -85,16 +179,21 @@ public interface InstructionProbe {
   /**
    * Called for each selected event.
    *
-   * <p>{@code className} and {@code methodName} are populated for the families whose weaver already
-   * carries them (arithmetic, conversion, branch, local, constant); for the value-only families they
-   * are null and the location comes from the {@link #wants} matcher.
+   * <p>{@code methodName} is populated for the families whose weaver carries it: arithmetic,
+   * conversion, branch, local, constant, line, loop, class constant, numeric constant, dynamic
+   * constant. It is null for the value-only families (allocation, array access, monitor, catch,
+   * throw, type check, call arguments, call return). {@code className} is always null — a woven
+   * instruction never carries it; use the {@link #wants} matcher for the class.
    *
    * @param event the event family
-   * @param className the class that emitted the event, or null when the weaver does not pass it
+   * @param className always null; the class is known from {@code wants}
    * @param methodName the method that emitted the event, or null for a value-only family
-   * @param opcode the JVM opcode (a branch/switch site index, a line number, or a slot index)
-   * @param first the first value (a branch's taken flag, a key, a source, an object, a throwable)
-   * @param second the second value (a converted value, an element, a catch type, a descriptor)
+   * @param opcode the JVM opcode (a branch/switch site index, a line number, a slot index, or an
+   *     {@code instanceof} result)
+   * @param first the first value (a branch's taken flag, a key, a source, an object, a throwable,
+   *     a line number, a callee as {@code owner#name}, a boxed argument array)
+   * @param second the second value (a converted value, an element, a catch type, a descriptor, a
+   *     target type, a boxed return value)
    */
   void onEvent(
       Event event, String className, String methodName, int opcode, Object first, Object second);

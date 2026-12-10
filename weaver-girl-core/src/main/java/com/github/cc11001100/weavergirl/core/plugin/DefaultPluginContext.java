@@ -228,9 +228,31 @@ public class DefaultPluginContext implements PluginContext {
     publishProbes();
   }
 
-  /** Re-publishes the probe set so the woven hook always sees the current one. */
+  /**
+   * Re-publishes the probe set so the woven hook always sees the current one.
+   *
+   * <p>A probe is woven by instruction weavers the engine registers at install time, and those
+   * weavers come from the probe's own {@code events()} array. Registering a probe while the engine
+   * runs therefore has to reach the engine, exactly as a sensor registration does (R4): without it
+   * the probe receives nothing until some other change happens to force a reinstall, which is
+   * silent and looks like "the probe never fires".
+   */
   private void publishProbes() {
     InstructionProbeHooks.setProbes(instructionProbes.toArray(new InstructionProbe[0]));
+    requestReWeaveForProbes();
+  }
+
+  /** Asks the agent's transformer to install the new probe's weavers and revisit its classes. */
+  private static void requestReWeaveForProbes() {
+    Runnable retransform = com.github.cc11001100.weavergirl.core.InterceptorHolder.getRetransformHook();
+    if (retransform == null) {
+      return;
+    }
+    try {
+      retransform.run();
+    } catch (Throwable ignored) {
+      // A probe registration must never fail because the re-weave could not run.
+    }
   }
 
   /**

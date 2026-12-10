@@ -18,7 +18,7 @@ Two layers are distinguished, because they are built differently and fail differ
 | RETURN (normal exit) | `RETURN` | same, exit hook on every RETURN | in-JVM |
 | THROWS (escaping exception) | `THROWS` | same, throwable hook on the method handler | in-JVM |
 | LINE (source line reached) | `LINE` | `LineWeaver` | in-JVM |
-| CALL_BEFORE / CALL_RETURN / CALL_THROWS | `CALL_*` | `CallWeaver` (`Style.FULL` adds callee name + elapsed ns) | in-JVM |
+| CALL_BEFORE / CALL_RETURN / CALL_THROWS | `CALL_*` | `CallWeaver` (`Style.FULL` adds callee name + elapsed ns), and `CallArgsWeaver` / `CallReturnWeaver` / `CALL_THROW` for the plugin-facing probes | in-JVM |
 | CALL-SITE ARGUMENTS | (no direct equivalent) | `CallArgsWeaver` — boxes the caller's stack operands and reports them before the invocation, so a JDK sink's arguments are visible without weaving the JDK; an explicit `<init>` plan also captures constructor arguments (`new File(userInput)`), and an `invokedynamic` site's dynamic arguments (lambda captures, concat operands) are reported the same way | weaver-girl only |
 | CALL-SITE RETURN VALUE | (no direct equivalent) | `CallReturnWeaver` — boxes and reports what the callee returned, at the caller; with the arguments this is a full data-flow edge through a JDK call | weaver-girl only |
 | THROW-SITE (each `athrow`, caught or not) | (no direct equivalent; Greys `throw`) | `ThrowWeaver` — fixes a real gap: a throw caught inside the same method was invisible to the entry/exit protocol | in-JVM |
@@ -52,6 +52,31 @@ engine-internal until this round. A plugin now reaches them through two small in
   array access, monitor, string constant, local slot, catch-handler entry, `athrow`, and
   `invokedynamic` sites. Only the families a probe declares are woven, and only into the classes its
   `wants` matcher accepts.
+
+  Since 1.1.0 the eight remaining instruction weavers are reachable through the same interface,
+  as new `Event` constants: `LINE` (source line per method), `LOOP` (back-edge), `TYPE_CHECK`
+  (`instanceof`/`checkcast`), `CLASS_CONSTANT` (`ldc` of a `Class`/`MethodType`),
+  `NUMERIC_CONSTANT` (literal plus the opcode that encoded it), `DYNAMIC_CONSTANT`
+  (`MethodHandle`/`ConstantDynamic`), `CALL_ARGS` (a call site's arguments at the caller),
+  `CALL_RETURN` (its return value) and `CALL_THROW` (the throwable it left with — jvm-sandbox's
+  `CALL_THROWS`, which the base had no event for). Before this round the first eight were
+  engine-only: a product could hook a branch but never learn the line it ran on, or see a method's
+  outgoing call but not its arguments.
+
+  Two semantics worth stating:
+
+  - `CALL_THROW` reports a throw that **escapes** every caller handler covering that call. A
+    `try` the caller wrote itself owns its throw; rewriting its exception table to observe it
+    would make the caller's own `catch` dead code, so the report stops at that boundary. A throw
+    the caller handles is already visible as the caller's own `CATCH`.
+  - The engine excludes its own injections from the call-site families: the boxing an instruction
+    weaver emits (`Integer.valueOf`) and any call whose owner is inside the agent namespace are
+    not application call sites. Without that, a wildcard call-site plan reports every intercepted
+    instruction as three extra "calls".
+
+  `LineWeaver` gained the `(String,int)` hook form so a line arrives with its method. The
+  call-site families report per callee and cannot be narrowed by a plan, so their cost is bounded
+  by the probe's `wants` matcher rather than by a descriptor.
 - **`ClassDependencyListener`** (`PluginContext#registerClassDependencyListener`) — the class-level
   dependency set of every transformed class, computed from the class file without loading it.
 

@@ -9,5 +9,11 @@ public final class CallReturnHooks {
         .append(';');
   }
 
+  public static void thrown(
+      String owner, String name, String descriptor, Throwable thrown) {
+    events.append(owner.replace('/', '.')).append('.').append(name).append("!").append(thrown)
+        .append(';');
+  }
+
   private CallReturnHooks() {}
 }

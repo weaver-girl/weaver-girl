@@ -46,4 +46,14 @@
         <Method name="publishSiteCache"/>
         <Bug pattern="ES_COMPARING_PARAMETER_STRING_WITH_EQ"/>
     </Match>
+
+    <!-- String.intern() returns the canonical pool instance. The advice compares the receiver and
+         the return value by identity on purpose: when they are the same object, the receiver was
+         already interned and there is no origin to record. An equals() check would be wrong here —
+         it could match a distinct but equal string and record an origin against an instance the
+         pool does not return. -->
+    <Match>
+        <Class name="com.github.cc11001100.weavergirl.core.taint.TaintAdvice$StringInternAdvice"/>
+        <Bug pattern="ES_COMPARING_PARAMETER_STRING_WITH_EQ"/>
+    </Match>
 </FindBugsFilter>

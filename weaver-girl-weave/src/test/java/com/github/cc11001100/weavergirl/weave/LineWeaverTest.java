@@ -106,6 +106,31 @@ class LineWeaverTest {
   }
 
   @Test
+  void aPlanThatAsksForTheMethodNameReportsWhichMethodEachLineBelongsTo() throws Exception {
+    appfixture.LineMethodHooks.events.setLength(0);
+    byte[] original = classBytes(appfixture.LineHost.class);
+    byte[] woven =
+        LineWeaver.weave(
+            original,
+            Collections.singletonList(
+                new LineWeaver.Plan(
+                    null,
+                    null,
+                    appfixture.LineMethodHooks.class.getName().replace('.', '/'),
+                    "line",
+                    true)));
+    Class<?> hostType = load("appfixture.LineHost", woven);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    hostType.getMethod("branch", int.class).invoke(instance, 5);
+    hostType.getMethod("loop", int.class).invoke(instance, 2);
+    String reports = appfixture.LineMethodHooks.events.toString();
+    assertTrue(
+        reports.contains("branch:") && reports.contains("loop:"),
+        "each line must carry the method it belongs to: " + reports);
+  }
+
+  @Test
   void anEmptyPlanReturnsTheOriginalBytes() throws IOException {
     byte[] original = classBytes(appfixture.LineHost.class);
     assertArrayEquals(original, LineWeaver.weave(original, Collections.emptyList()));

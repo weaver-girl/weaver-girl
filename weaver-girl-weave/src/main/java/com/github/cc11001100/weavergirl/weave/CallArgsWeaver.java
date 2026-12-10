@@ -130,6 +130,39 @@ public final class CallArgsWeaver {
     }
   }
 
+
+  /**
+   * Whether a call is one the engine itself emitted rather than one the application wrote.
+   *
+   * <p>Two shapes. First, the boxing/unboxing an instruction weaver emits when it reports a value;
+   * a wildcard call-site plan would otherwise report every intercepted instruction as three extra
+   * "application calls". Second, any call whose owner is inside the agent's own namespace: the
+   * extra weavers chain, so the second weaver to run sees the first one's emitted hook invocation,
+   * and a probe must never be told the application called the agent.
+   *
+   * @param owner the callee's internal name
+   * @param name the callee's method name
+   * @return true when the call belongs to the instrumentation, not the application
+   */
+  static boolean isEngineEmittedCall(String owner, String name) {
+    if (owner == null) {
+      return false;
+    }
+    if (owner.startsWith("com/github/cc11001100/weavergirl/")) {
+      return true;
+    }
+    boolean wrapper =
+        "java/lang/Integer".equals(owner)
+            || "java/lang/Long".equals(owner)
+            || "java/lang/Float".equals(owner)
+            || "java/lang/Double".equals(owner)
+            || "java/lang/Boolean".equals(owner)
+            || "java/lang/Byte".equals(owner)
+            || "java/lang/Short".equals(owner)
+            || "java/lang/Character".equals(owner);
+    return wrapper && ("valueOf".equals(name) || (name != null && name.endsWith("Value")));
+  }
+
   private CallArgsWeaver() {}
 
   /**
@@ -232,10 +265,22 @@ public final class CallArgsWeaver {
           }
           boolean isConstructor =
               opcode == Opcodes.INVOKESPECIAL && "<init>".equals(callee);
+          if (isEngineEmittedCall(owner, callee)) {
+            // The engine's own boxing is not an application call site.
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+            return;
+          }
           Plan plan = null;
           for (int i = 0; i < plans.size(); i++) {
-            if (plans.get(i).selects(owner, callee, calleeDesc)) {
-              plan = plans.get(i);
+            Plan candidate = plans.get(i);
+            // Never report a call the weaver itself emits: the hook landing point is the
+            // engine's, not the application's. A wildcard plan would otherwise report every
+            // other probe's hook invocation.
+            if (candidate.hookOwner != null && candidate.hookOwner.equals(owner)) {
+              continue;
+            }
+            if (candidate.selects(owner, callee, calleeDesc)) {
+              plan = candidate;
               break;
             }
           }

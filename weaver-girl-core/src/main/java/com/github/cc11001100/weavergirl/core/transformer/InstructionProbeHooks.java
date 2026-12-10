@@ -11,11 +11,13 @@ import com.github.cc11001100.weavergirl.api.probe.InstructionProbe;
  * descriptor its weaver emits — a mismatched descriptor is a {@code NoSuchMethodError} at the first
  * woven call.
  *
- * <p>Class and method are not passed by the weaver: pushing them would need extra stack shuffling
- * in every weaver, and the weaver is already the trusted layer that decided <em>which</em> method it
- * entered. A consumer that needs the location reads it from the probe's own context (a matcher in
- * {@link InstructionProbe#wants}) or from the call stack. Event values are what only the instruction
- * knows, and those are passed.
+ * <p>The class is not passed by any weaver, and the method only by the families whose weaver
+ * already carries it: pushing them would need extra stack shuffling in every weaver, and the
+ * weaver is already the trusted layer that decided <em>which</em> class and method it entered. A
+ * consumer that needs the exact location reads it from the probe's own context (the matcher in
+ * {@link InstructionProbe#wants}) — the probe's {@code className} argument is therefore always
+ * null, and a family that reports a method name is listed in {@link InstructionProbe#onEvent}'s
+ * contract.
  *
  * <p>Public because the woven code resolves it from the application's class loader.
  *
@@ -29,12 +31,30 @@ public final class InstructionProbeHooks {
   private static volatile InstructionProbe[] probes = new InstructionProbe[0];
 
   /**
+   * Bumped on every {@link #setProbes}. The engine compares it with the revision it installed
+   * against: a probe registered after the engine started has to make the installed chain look
+   * stale, otherwise its weavers are never added and the probe silently receives nothing.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong REVISION =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
    * Replaces the registered probes.
    *
    * @param next the probes to dispatch to, or null for none
    */
   public static void setProbes(InstructionProbe[] next) {
     probes = next == null ? new InstructionProbe[0] : next.clone();
+    REVISION.incrementAndGet();
+  }
+
+  /**
+   * The number of probe-set changes since the JVM started.
+   *
+   * @return a monotonically increasing revision
+   */
+  public static long revision() {
+    return REVISION.get();
   }
 
   /**
@@ -172,6 +192,150 @@ public final class InstructionProbeHooks {
         InstructionProbe.Event.INVOKEDYNAMIC, null, null, 0, bootstrapOwner + "#" + bootstrapName,
         name + descriptor);
   }
+
+  // --- The families added in 1.1.0. Their weavers are the ones the engine already shipped
+  // (LineWeaver, LoopWeaver, TypeCheckWeaver, ClassConstantWeaver, NumericConstantWeaver,
+  // DynamicConstantWeaver, CallArgsWeaver, CallReturnWeaver); before this round a plugin had no
+  // way to reach them, so a probe could see a branch but not the line it ran on.
+
+  // --- line: (String method, int line) from LineWeaver ---
+
+  /** A source line reached, with the method it belongs to. */
+  public static void line(String method, int line) {
+    dispatch(InstructionProbe.Event.LINE, null, method, line, Integer.valueOf(line), null);
+  }
+
+  // --- loop: (String method, int site) from LoopWeaver ---
+
+  /** A loop back-edge. */
+  public static void loop(String method, int site) {
+    dispatch(InstructionProbe.Event.LOOP, null, method, site, Integer.valueOf(site), null);
+  }
+
+  // --- type check: (Object value, int result, String type) from TypeCheckWeaver ---
+
+  /** An {@code instanceof}, with its result (1/0) and target type. */
+  public static void instanceOf(Object value, int result, String type) {
+    dispatch(
+        InstructionProbe.Event.TYPE_CHECK, null, null, result, value, type.replace('/', '.'));
+  }
+
+  /** A {@code checkcast}, with the value and target type. */
+  public static void cast(Object value, String type) {
+    dispatch(InstructionProbe.Event.TYPE_CHECK, null, null, -1, value, type.replace('/', '.'));
+  }
+
+  // --- class constant: (String method, String typeDescriptor) from ClassConstantWeaver ---
+
+  /** A {@code Class} or {@code MethodType} constant. */
+  public static void classConstant(String method, String descriptor) {
+    dispatch(InstructionProbe.Event.CLASS_CONSTANT, null, method, 0, descriptor, null);
+  }
+
+  // --- numeric constant: (String method, int opcode, Object value) from NumericConstantWeaver ---
+
+  /** A numeric literal, with the opcode that encoded it. */
+  public static void numericConstant(String method, int opcode, Object value) {
+    dispatch(InstructionProbe.Event.NUMERIC_CONSTANT, null, method, opcode, value, null);
+  }
+
+  // --- dynamic constant: (String method, String owner, String name, String desc, int tag) ---
+
+  /** A {@code MethodHandle} constant: the target and its reference-kind tag. */
+  public static void methodHandle(
+      String method, String owner, String name, String descriptor, int tag) {
+    dispatch(
+        InstructionProbe.Event.DYNAMIC_CONSTANT,
+        null,
+        method,
+        tag,
+        owner.replace('/', '.') + "#" + name,
+        descriptor);
+  }
+
+  // --- dynamic constant: (method, name, desc, bootstrapOwner, bootstrapName, argCount) ---
+
+  /**
+   * A {@code ConstantDynamic}: the constant's name and descriptor, and its bootstrap.
+   *
+   * <p>The bootstrap argument count arrives as a string from the weaver, so it is parsed back to
+   * an int here. A count that does not parse is reported as −1 rather than throwing: this runs
+   * inside woven code and a probe must never be able to break the application.
+   */
+  public static void dynamicConstant(
+      String method,
+      String name,
+      String descriptor,
+      String bootstrapOwner,
+      String bootstrapName,
+      String argumentCount) {
+    int count;
+    try {
+      count = Integer.parseInt(argumentCount);
+    } catch (RuntimeException unparsable) {
+      count = -1;
+    }
+    dispatch(
+        InstructionProbe.Event.DYNAMIC_CONSTANT,
+        null,
+        method,
+        count,
+        bootstrapOwner.replace('/', '.') + "#" + bootstrapName,
+        name + descriptor);
+  }
+
+  // --- call arguments: (String owner, String name, String desc, Object[] args) ---
+
+  /** A call site's arguments, at the caller. */
+  public static void callArgs(String owner, String name, String descriptor, Object[] arguments) {
+    dispatch(
+        InstructionProbe.Event.CALL_ARGS,
+        null,
+        null,
+        0,
+        owner.replace('/', '.') + "#" + name,
+        arguments == null ? EMPTY_ARGUMENTS : arguments);
+  }
+
+  // --- call return: (String owner, String name, String desc, Object value) ---
+
+  /** A call site's return value, at the caller. */
+  public static void callReturn(String owner, String name, String descriptor, Object value) {
+    dispatch(
+        InstructionProbe.Event.CALL_RETURN,
+        null,
+        null,
+        0,
+        owner.replace('/', '.') + "#" + name,
+        value);
+  }
+
+  /**
+   * The return landing point a throw-only plan needs.
+   *
+   * <p>{@code CallReturnWeaver} emits its return hook unconditionally; a plan that only wants the
+   * throw path still has to point that hook somewhere, and somewhere that reports nothing. This
+   * is the descriptor of {@link #callReturn} with no dispatch.
+   */
+  public static void callReturnIgnored(
+      String owner, String name, String descriptor, Object value) {
+    // Deliberately empty: the plan asked for the throw path, not the return value.
+  }
+
+  /** A call site that threw out of the callee, at the caller. */
+  public static void callThrow(
+      String owner, String name, String descriptor, Throwable thrown) {
+    dispatch(
+        InstructionProbe.Event.CALL_THROW,
+        null,
+        null,
+        0,
+        owner.replace('/', '.') + "#" + name,
+        thrown);
+  }
+
+  /** The shared empty argument array a {@code callArgs} dispatch uses for a no-argument call. */
+  private static final Object[] EMPTY_ARGUMENTS = new Object[0];
 
   /** Dispatches one event to every probe that asked for it. */
   private static void dispatch(

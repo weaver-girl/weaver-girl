@@ -351,33 +351,41 @@ public class WeaverTransformer {
     final com.github.cc11001100.weavergirl.weave.SelfTransformer engine = selfTransformer;
     final com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes =
         InstructionProbeHooks.probes();
-    final com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe =
-        probes.length == 0 ? null : probes[probes.length - 1];
+    final long revision = InstructionProbeHooks.revision();
     final boolean listenersPresent =
         ClassDependencyHooks.listeners().length > 0
             || SinkSensorHooks.sensors().length > 0
             || SinkSensorHooks.callSiteSensors().length > 0;
-    if (engine != null && probe == wiredProbe && !listenersPresent) {
+    if (engine != null && revision == installedProbeRevision && !listenersPresent) {
       return;
     }
-    wiredProbe = probe;
+    installedProbeRevision = revision;
     if (engine == null) {
       return;
     }
     final String hookOwner = InstructionProbeHooks.class.getName().replace('.', '/');
+    // The union of every registered probe's families. Only the last probe used to be read, so a
+    // product that registered two probes — one for branches, one for lines — silently got only the
+    // second probe's weavers. A weaver shared by any probe is woven once and the hook dispatches to
+    // each probe that asked for that family.
     final java.util.Set<com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event> wanted =
         new java.util.HashSet<>();
-    if (probe != null) {
-      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared = probe.events();
+    for (com.github.cc11001100.weavergirl.api.probe.InstructionProbe registered : probes) {
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared =
+          registered.events();
       if (declared != null) {
         java.util.Collections.addAll(wanted, declared);
       }
     }
+    // The per-class acceptance still asks each probe individually; a class is woven when any
+    // registered probe accepts it — see `acceptsAny` below.
+    final java.util.function.Predicate<String> acceptsAny =
+        (internalName) -> acceptsAnyProbe(probes, internalName);
 
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ARITHMETIC)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.ArithmeticWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -388,7 +396,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CONVERSION)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.ConversionWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -399,7 +407,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.BRANCH)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.BranchWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -410,7 +418,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.SWITCH)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.SwitchWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -421,7 +429,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ALLOCATION)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.AllocationWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -432,7 +440,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.ARRAY_ACCESS)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.ArrayAccessWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -443,7 +451,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.MONITOR)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.MonitorWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -454,7 +462,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CONSTANT)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.ConstantWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -465,7 +473,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.LOCAL)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.LocalWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -476,7 +484,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CATCH)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.CatchWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -487,12 +495,139 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.THROW)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.ThrowWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
                           new com.github.cc11001100.weavergirl.weave.ThrowWeaver.Plan(
                               null, null, hookOwner, "thrown")))
+                  : classFile);
+    }
+    // 1.1.0: the eight weavers that were engine-only. Each already existed and was tested; none
+    // had a plugin-facing path, so a probe could see a branch but not the line it ran on, a
+    // method's calls but not their arguments. They share the same extra-weaver extension point.
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.LINE)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.LineWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.LineWeaver.Plan(
+                              null, null, hookOwner, "line", true)))
+                  : classFile);
+    }
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.LOOP)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.LoopWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.LoopWeaver.Plan(
+                              null, null, hookOwner, "loop")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.TYPE_CHECK)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.TypeCheckWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.TypeCheckWeaver.Plan(
+                              null, null, hookOwner, "instanceOf", "cast")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CLASS_CONSTANT)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.ClassConstantWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.ClassConstantWeaver.Plan(
+                              null, null, hookOwner, "classConstant")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.NUMERIC_CONSTANT)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.NumericConstantWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.NumericConstantWeaver.Plan(
+                              null, null, hookOwner, "numericConstant")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.DYNAMIC_CONSTANT)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.DynamicConstantWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.DynamicConstantWeaver.Plan(
+                              null, null, hookOwner, "methodHandle", "dynamicConstant")))
+                  : classFile);
+    }
+    // A call site is reported per callee, so the probe's matcher cannot narrow it: the target is
+    // every method the probe accepts and the plan matches any callee. A probe that wants this
+    // should say so through its `wants` matcher, which is the only lever it has.
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_ARGS)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.CallArgsWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Target(
+                              null, null)),
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan(
+                              null, null, null, hookOwner, "callArgs")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_RETURN)) {
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.CallReturnWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Target(
+                              null, null)),
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
+                              null, null, null, hookOwner, "callReturn",
+                              // The throw report rides on the same weaver: the wrapper that
+                              // parks the return value is the wrapper that observes the throw.
+                              wanted.contains(
+                                  com.github.cc11001100.weavergirl.api.probe.InstructionProbe
+                                      .Event.CALL_THROW) ? "callThrow" : null)))
+                  : classFile);
+    } else if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_THROW)) {
+      // A probe that wants only the throw path still needs the same wrapper; its return hook is
+      // a no-op landing point, so no CALL_RETURN event is produced.
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.CallReturnWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Target(
+                              null, null)),
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
+                              null, null, null, hookOwner, "callReturnIgnored", "callThrow")))
                   : classFile);
     }
     final com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener[] listeners =
@@ -565,7 +700,7 @@ public class WeaverTransformer {
     if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.INVOKEDYNAMIC)) {
       engine.addExtraWeaver(
           (internalName, loader, loaded, classFile) ->
-              accepts(probe, internalName)
+              acceptsAny.test(internalName)
                   ? com.github.cc11001100.weavergirl.weave.IndifiedCallWeaver.weave(
                       classFile,
                       java.util.Collections.singletonList(
@@ -669,9 +804,12 @@ public class WeaverTransformer {
         for (int a = 0; a < indexes.length; a++) {
           indexes[a] = arguments.get(a);
         }
+        // The argument list is flattened into the key explicitly. Concatenating the array directly
+        // would append its identity hash, so two sites with the same arguments would key differently
+        // and the de-duplication below would never fire.
         String key =
-            site.methodName() + '|' + site.sinkKind() + '|' + indexes + '|' + returnValue + '|'
-                + receiver + '|' + rejectOnHit;
+            site.methodName() + '|' + site.sinkKind() + '|' + java.util.Arrays.toString(indexes)
+                + '|' + returnValue + '|' + receiver + '|' + rejectOnHit;
         if (!seen.add(key)) {
           continue;
         }
@@ -737,15 +875,26 @@ public class WeaverTransformer {
   }
 
 
-  /** Whether a probe accepts a class, resolved through the probe's own matcher. */
-  private static boolean accepts(
-      com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe, String internalName) {
-    try {
-      return probe.wants(internalName.replace('/', '.'));
-    } catch (Throwable ignored) {
-      // A probe that cannot decide must not stop the transform; decline the class.
-      return false;
+  /**
+   * Whether any registered probe accepts a class, resolved through each probe's own matcher.
+   *
+   * <p>The family weave is the union across probes, so acceptance has to be the union too: a class
+   * accepted only by the probe that asked for {@code LINE} must still be woven for that family,
+   * even when another probe registered later would decline it.
+   */
+  private static boolean acceptsAnyProbe(
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes, String internalName) {
+    String dotted = internalName.replace('/', '.');
+    for (int i = 0; i < probes.length; i++) {
+      try {
+        if (probes[i].wants(dotted)) {
+          return true;
+        }
+      } catch (Throwable ignored) {
+        // A probe that cannot decide must not stop the transform; skip it.
+      }
     }
+    return false;
   }
 
   private void installFieldAccessRewriter(
@@ -917,8 +1066,8 @@ public class WeaverTransformer {
   /** The engine instance when the self-designed path is active, otherwise null. */
   private volatile com.github.cc11001100.weavergirl.weave.SelfTransformer selfTransformer;
 
-  /** The probe currently wired into the engine, so a re-register replaces its weavers. */
-  private volatile com.github.cc11001100.weavergirl.api.probe.InstructionProbe wiredProbe;
+  /** The probe-set revision the current chain was installed against. */
+  private volatile long installedProbeRevision = -1;
 
   /**
    * The sensor-set revision this engine last installed its weavers for.
@@ -1137,7 +1286,8 @@ public class WeaverTransformer {
    */
   public boolean isStale() {
     return registryGeneration() != installedGeneration
-        || SinkSensorHooks.revision() != installedSensorRevision;
+        || SinkSensorHooks.revision() != installedSensorRevision
+        || InstructionProbeHooks.revision() != installedProbeRevision;
   }
 
   /**

@@ -153,6 +153,16 @@ public final class AgentClassLoader extends URLClassLoader {
     // pertarget/perthis state: the advice stores a per-instance context here. A second copy on the
     // application loader would hold different entries, so the binding would silently vanish.
     set.add("com.github.cc11001100.weavergirl.core.PerInstanceStore");
+    // The instruction-level landing points. The engine weaves an invokestatic whose owner is one of
+    // these, and that call resolves through the APPLICATION loader — while a plugin registers its
+    // probe through the isolated loader's copy. Two copies means the plugin's registration lands in
+    // an array the woven call never reads, and the probe silently receives nothing. They live in
+    // core.transformer, which also holds the planner classes and must stay isolated, so each is
+    // listed individually rather than by package prefix.
+    set.add("com.github.cc11001100.weavergirl.core.transformer.InstructionProbeHooks");
+    set.add("com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks");
+    set.add("com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks");
+    set.add("com.github.cc11001100.weavergirl.core.transformer.FieldAccessHooks");
     PARENT_FIRST_CLASSES = Collections.unmodifiableSet(set);
   }
 

@@ -4,6 +4,43 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — the whole instruction vocabulary reaches a plugin (2026-12-11)
+
+引擎有 19 个指令级 weaver，但插件层只能触达 12 个。其余 8 个（行号、回边、类型检查、类/数值/动态常量、
+调用点参数/返回值）此前只能由引擎内部使用，所以产品能看到一个分支，却看不到它跑在第几行；
+能看到一次调用，却看不到它的参数。本轮把这条链路打通，并补上了 jvm-sandbox 的 `CALL_THROWS`：
+
+- **8 个新 `Event` 常量**（`LINE`/`LOOP`/`TYPE_CHECK`/`CLASS_CONSTANT`/`NUMERIC_CONSTANT`/
+  `DYNAMIC_CONSTANT`/`CALL_ARGS`/`CALL_RETURN`）+ **`CALL_THROW`**，全部经同一个
+  `SelfTransformer.addExtraWeaver` 织入，标注 `@since 1.1.0`。`LineWeaver` 增加 `(String,int)`
+  钩子形态，让行号带上方法名（单一个行号只说在哪个类，不说在哪个方法）。
+- **`CALL_THROW` 的边界是"逃逸调用方自己的 handler"**。异常表按声明顺序探查，调用方编译期写下的
+  `catch` 必然先于我们追加的条目，除非把我们的条目前移 —— 那会让调用方自己的 `catch` 变成死代码。
+  所以报告止步于该边界；调用方自己处理的 throw 已经通过它自己的 `CATCH` 事件可见。
+- **引擎自身注入的调用不再算应用调用点**。指令级 weaver 为上报值而发射的装箱（`Integer.valueOf`）
+  以及任何 owner 属于 agent 命名空间的调用都被排除；否则一个 wildcard 调用点计划会把每条被织入的
+  指令报成三次"应用调用"（真实进程实测确认）。
+- **三个真实缺陷**（都由真实进程端到端验证暴露）：
+  1. `InstructionProbeHooks`/`SinkSensorHooks`/`ClassDependencyHooks`/`FieldAccessHooks` 不在
+     `AgentClassLoader` 的 parent-first 清单里 —— 插件在隔离 loader 里注册，woven 调用按应用
+     loader 解析到第二份副本，探针**永远收不到任何事件**。已列入 parent-first 精确类集合，
+     并新增 `AdviceBridgeClosureTest` 守卫。
+  2. `DefaultPluginContext.publishProbes()` 只替换数组、不触发重装，引擎启动后注册的探针
+     静默失效（与 sensor 的 R4 同类）。已接上重织回调；`InstructionProbeHooks.revision()` 纳入
+     `isStale()`。
+  3. `installInstructionProbes` 只读**最后一个**探针的 `events()`，多个探针各要不同 family 时只有
+     最后一个生效。已改为取所有已注册探针的 family 并集，类接受判定也改为"任一探针接受"。
+
+顺带修掉两个既存缺陷（`verify` 在 HEAD 上本来就红）：
+`sinkPlansFor` 把 `int[]` 直接拼进去重 key（数组 `toString` 是身份哈希，去重永不生效）改为
+`Arrays.toString`；`TaintAdvice$StringInternAdvice` 的 `self == result` 是有意的身份比较，加 spotbugs
+排除并写明理由。
+
+验证：`weaver-girl-weave` 262 测试、`weaver-girl-core` 1582 测试、`weaver-girl-agent` 49 测试全绿；
+`mvn verify`（含 checkstyle/spotbugs/japicmp）通过。真实进程（Corretto 21，打包后的
+`weaver-girl-agent-1.1.0.jar` + 第三方探针插件）确认 10 个 family 全部到达插件，`CALL_THROW`
+只报逃逸的那次调用，方法内自 catch 的不报，事件流无引擎噪声。
+
 ## 1.1.0 — the IAST integration gaps closed (2026-12-10)
 
 open-iast（产品侧 IAST）接入本底座时提交了六条缺口（`open-iast-java-agent/docs/weaver-girl-requirements.md`），

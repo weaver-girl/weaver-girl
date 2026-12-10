@@ -21,4 +21,28 @@ public class CallReturnHost {
   public int untouched(String value) {
     return value.length();
   }
+
+  /** A call that throws: {@code parseInt} on a non-numeric string. */
+  public int parseIntThatThrows(String value) {
+    return Integer.parseInt(value);
+  }
+
+  /** A try around one call must not suppress reporting of a call outside its range. */
+  public int halfGuarded(String bad, String good) {
+    try {
+      Integer.parseInt(bad);
+    } catch (NumberFormatException ignored) {
+      // The caller handles this throw; the call below is outside the range.
+    }
+    return Integer.parseInt(good);
+  }
+
+  /** A call inside the caller's own try, whose handler therefore owns the throw. */
+  public String catchTheThrow(String value) {
+    try {
+      return String.valueOf(Integer.parseInt(value));
+    } catch (NumberFormatException expected) {
+      return "caught";
+    }
+  }
 }

@@ -63,6 +63,36 @@ class AdviceBridgeClosureTest {
             + "with a reason): " + violations);
   }
 
+  /**
+   * The instruction-level weavers emit one {@code invokestatic} whose owner is a landing point,
+   * and that call resolves through the target's loader. A plugin registers its probe through the
+   * isolated loader's copy of the same class. Two copies means the plugin's registration lands in
+   * an array the woven call never reads, and the probe silently receives nothing — the same
+   * failure the introduction store had, in the opposite direction.
+   *
+   * <p>This walks the weavers' emitted hook owners and asserts each is parent-first, so a future
+   * landing point cannot be added without deciding where it lives.
+   */
+  @Test
+  void everyInstructionHookLandingPointResolvesParentFirst() {
+    String[] landingPoints = {
+      "com.github.cc11001100.weavergirl.core.transformer.InstructionProbeHooks",
+      "com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks",
+      "com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks",
+      "com.github.cc11001100.weavergirl.core.transformer.FieldAccessHooks",
+    };
+    List<String> violations = new ArrayList<>();
+    for (String landingPoint : landingPoints) {
+      if (!AgentClassLoader.isParentFirst(landingPoint)) {
+        violations.add(landingPoint);
+      }
+    }
+    assertTrue(
+        violations.isEmpty(),
+        "a woven hook landing point must resolve parent-first, or the plugin's registration is "
+            + "lost to a second copy: " + violations);
+  }
+
   @Test
   void theMdcStateLivesInTheParentFirstApiFacade() throws Exception {
     // The advice reaches MDC through core.context.MdcInjector (parent-first), whose probe result

@@ -79,4 +79,52 @@ public class ProbeTarget {
   public String raspSink(String value) {
     return "ran:" + value.length();
   }
+
+  // --- the 1.1.0 families: line, loop, type check, constants, call sites ---
+
+  public int loops(int times) {
+    int total = 0;
+    for (int i = 0; i < times; i++) {
+      total += i;
+    }
+    return total;
+  }
+
+  public boolean isText(Object value) {
+    return value instanceof String;
+  }
+
+  public String castToText(Object value) {
+    return (String) value;
+  }
+
+  public Class<?> classLiteral() {
+    return String.class;
+  }
+
+  public int numericLiteral() {
+    return 42;
+  }
+
+  public int callWithArguments(String value) {
+    return value.length();
+  }
+
+  public String callWithReturn(String value) {
+    return String.valueOf(value);
+  }
+
+  /** A call whose throw escapes the method: there is no caller try/catch around it. */
+  public int callThatThrows(String value) {
+    return Integer.parseInt(value);
+  }
+
+  /** A call whose throw the method handles itself: no throw report is expected. */
+  public int callThatThrowsButIsCaught(String value) {
+    try {
+      return Integer.parseInt(value);
+    } catch (NumberFormatException expected) {
+      return -1;
+    }
+  }
 }

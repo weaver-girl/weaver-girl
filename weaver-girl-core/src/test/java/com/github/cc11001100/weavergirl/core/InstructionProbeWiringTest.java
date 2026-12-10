@@ -655,6 +655,158 @@ class InstructionProbeWiringTest {
         "the fixture's dependencies must be reported: " + reports.keySet());
   }
 
+  // --- the 1.1.0 families: the eight weavers that were engine-only until this round ---
+
+  @Test
+  void aSourceLineIsReportedWithItsMethod() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.LINE);
+
+    assertEquals("big", new ProbeTarget().classify(9));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("LINE:classify:")),
+        "a source line must reach the probe, with the method it belongs to: "
+            + put(probe.events));
+  }
+
+  @Test
+  void aLoopBackEdgeIsReported() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.LOOP);
+
+    assertEquals(45, new ProbeTarget().loops(10));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("LOOP:loops:")),
+        "a loop back-edge must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aTypeCheckIsReported() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.TYPE_CHECK);
+
+    assertTrue(new ProbeTarget().isText("x"));
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("TYPE_CHECK:") && e.contains("java.lang.String")),
+        "an instanceof must reach the probe with its target type: " + put(probe.events));
+  }
+
+  @Test
+  void aClassConstantIsReported() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CLASS_CONSTANT);
+
+    assertEquals(String.class, new ProbeTarget().classLiteral());
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CLASS_CONSTANT:classLiteral:")),
+        "a class literal must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aNumericConstantIsReportedWithItsOpcode() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.NUMERIC_CONSTANT);
+
+    assertEquals(42, new ProbeTarget().numericLiteral());
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("NUMERIC_CONSTANT:numericLiteral:") && e.contains(":42")),
+        "a numeric literal must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void callSiteArgumentsAreReported() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CALL_ARGS);
+
+    assertEquals(3, new ProbeTarget().callWithArguments("abc"));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("CALL_ARGS:null:")),
+        "a call site's arguments must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aCallSiteReturnValueIsReported() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CALL_RETURN);
+
+    assertEquals("xyz", new ProbeTarget().callWithReturn("xyz"));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("CALL_RETURN:null:")),
+        "a call site's return value must reach the probe: " + put(probe.events));
+  }
+
+  @Test
+  void aThrownCallIsReportedAtTheCaller() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.CALL_THROW);
+
+    try {
+      new ProbeTarget().callThatThrows("not-a-number");
+      fail("callThatThrows must throw");
+    } catch (NumberFormatException expected) {
+      // the throw is the point
+    }
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CALL_THROW:null:") && e.contains("NumberFormatException")),
+        "a call that threw must reach the probe at the caller: " + put(probe.events));
+  }
+
+  @Test
+  void aThrowTheMethodCatchesItselfIsNotReportedAsAnEscapedCallThrow() {
+    final RecordingProbe probe = installProbe(InstructionProbe.Event.CALL_THROW);
+
+    assertEquals(-1, new ProbeTarget().callThatThrowsButIsCaught("not-a-number"));
+    assertTrue(
+        probe.events.isEmpty(),
+        "a throw the woven method handles itself is its own CATCH, not an escaped CALL_THROW: "
+            + put(probe.events));
+  }
+
+  @Test
+  void aProbeThatAsksForNoneOfTheNewFamiliesWeavesNoneOfThem() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.BRANCH);
+
+    new ProbeTarget().loops(3);
+    new ProbeTarget().classLiteral();
+    assertTrue(
+        probe.events.stream().noneMatch(e -> e.startsWith("LOOP:") || e.startsWith("CLASS_CONSTANT:")),
+        "an unrequested family must not be woven: " + put(probe.events));
+  }
+
+  @Test
+  void aProbeRegisteredAfterInstallReachesAnAlreadyLoadedClass() {
+    // Install with no probe, so ProbeTarget is loaded and woven with none.
+    registry.register(
+        new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+            "late-probe-selector",
+            new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.byName(
+                    ProbeTarget.class.getName()),
+                com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("unused")),
+            new com.github.cc11001100.weavergirl.api.interceptor.Interceptor() {}));
+    InstructionProbeHooks.setProbes(null);
+    installedTransformer = new WeaverTransformer(registry);
+    installedTransformer.install(instrumentation, true);
+
+    // Now a plugin registers a probe, after the engine is installed. A liveness forwarding path
+    // must make the engine notice: without it the new family would never be woven.
+    RecordingProbe probe = new RecordingProbe(InstructionProbe.Event.LINE);
+    InterceptorHolder.setRetransformHook(installedTransformer::reinstallAndRetransform);
+    try {
+      com.github.cc11001100.weavergirl.core.plugin.DefaultPluginContext context =
+          new com.github.cc11001100.weavergirl.core.plugin.DefaultPluginContext(
+              registry,
+              Collections.<String, String>emptyMap(),
+              "late-probe",
+              instrumentation);
+      context.registerInstructionProbe(probe);
+    } finally {
+      InterceptorHolder.setRetransformHook(null);
+    }
+
+    assertEquals("big", new ProbeTarget().classify(9));
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.startsWith("LINE:classify:")),
+        "a probe registered after install must reach an already-loaded class: "
+            + put(probe.events));
+  }
+
   /** The body the generated base delegates to; {@code handle} returns its argument unchanged. */
   public static class LateSinkBaseHandler {
     public static String handle(String value) {

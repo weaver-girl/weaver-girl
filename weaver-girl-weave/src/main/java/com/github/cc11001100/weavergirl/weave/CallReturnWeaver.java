@@ -4,6 +4,7 @@ import java.util.List;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
@@ -36,6 +37,7 @@ public final class CallReturnWeaver {
    * @param hookName the hook called after the invocation, descriptor {@code
    *     (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V}: callee owner,
    *     name, descriptor, and the boxed return value (null for void)
+   * @param throwHook the hook called when the invocation throws instead, or null to omit
    */
   public static final class Plan {
     private final String calleeOwner;
@@ -43,9 +45,10 @@ public final class CallReturnWeaver {
     private final String calleeDescriptor;
     private final String hookOwner;
     private final String hookName;
+    private final String throwHook;
 
     /**
-     * Creates a plan.
+     * Creates a plan that reports only the return value.
      *
      * @param calleeOwner the callee owner, or null for any
      * @param calleeName the callee name, or null for any
@@ -59,11 +62,37 @@ public final class CallReturnWeaver {
         String calleeDescriptor,
         String hookOwner,
         String hookName) {
+      this(calleeOwner, calleeName, calleeDescriptor, hookOwner, hookName, null);
+    }
+
+    /**
+     * Creates a plan that also reports a throw out of the callee.
+     *
+     * <p>The throw hook is {@code (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;
+     * Ljava/lang/Throwable;)V}: callee owner, name, descriptor and the throwable. It is emitted as
+     * a try/catch around the invocation, so the normal path pays only a frame entry; the throwable
+     * is caught, reported and re-thrown unchanged.
+     *
+     * @param calleeOwner the callee owner, or null for any
+     * @param calleeName the callee name, or null for any
+     * @param calleeDescriptor the callee descriptor, or null for any
+     * @param hookOwner the hook holder's internal name
+     * @param hookName the hook name
+     * @param throwHook the throw hook name, or null
+     */
+    public Plan(
+        String calleeOwner,
+        String calleeName,
+        String calleeDescriptor,
+        String hookOwner,
+        String hookName,
+        String throwHook) {
       this.calleeOwner = calleeOwner;
       this.calleeName = calleeName;
       this.calleeDescriptor = calleeDescriptor;
       this.hookOwner = hookOwner;
       this.hookName = hookName;
+      this.throwHook = throwHook;
     }
 
     boolean selects(String owner, String name, String descriptor) {
@@ -104,6 +133,39 @@ public final class CallReturnWeaver {
       }
       return methodDescriptor == null || methodDescriptor.equals(descriptor);
     }
+  }
+
+
+  /**
+   * Whether a call is one the engine itself emitted rather than one the application wrote.
+   *
+   * <p>Two shapes. First, the boxing/unboxing an instruction weaver emits when it reports a value;
+   * a wildcard call-site plan would otherwise report every intercepted instruction as three extra
+   * "application calls". Second, any call whose owner is inside the agent's own namespace: the
+   * extra weavers chain, so the second weaver to run sees the first one's emitted hook invocation,
+   * and a probe must never be told the application called the agent.
+   *
+   * @param owner the callee's internal name
+   * @param name the callee's method name
+   * @return true when the call belongs to the instrumentation, not the application
+   */
+  static boolean isEngineEmittedCall(String owner, String name) {
+    if (owner == null) {
+      return false;
+    }
+    if (owner.startsWith("com/github/cc11001100/weavergirl/")) {
+      return true;
+    }
+    boolean wrapper =
+        "java/lang/Integer".equals(owner)
+            || "java/lang/Long".equals(owner)
+            || "java/lang/Float".equals(owner)
+            || "java/lang/Double".equals(owner)
+            || "java/lang/Boolean".equals(owner)
+            || "java/lang/Byte".equals(owner)
+            || "java/lang/Short".equals(owner)
+            || "java/lang/Character".equals(owner);
+    return wrapper && ("valueOf".equals(name) || (name != null && name.endsWith("Value")));
   }
 
   private CallReturnWeaver() {}
@@ -199,6 +261,53 @@ public final class CallReturnWeaver {
         /** True while emitting our own instructions, so the hook call is not itself reported. */
         private boolean emitting;
 
+        /**
+         * The caller's own exception table, and the rule for a call inside it.
+         *
+         * <p>A method's exception table is probed in declaration order, so a catch the compiler
+         * emitted for the caller (its own {@code try}) wins over any entry this weaver adds. An
+         * entry added during {@code visitMethodInsn} therefore never sees a throw the caller
+         * handles — but reordering our entry ahead of theirs would make the caller's handler dead
+         * code, which changes the program. So the hook reports a throw that <em>escapes</em> every
+         * caller handler covering that call, which is exactly the throw a trace needs to attribute
+         * to a failing call; one the caller handles is already visible as the caller's own CATCH.
+         *
+         * <p>The check is per call site, not per method: a method with a {@code try} around one
+         * statement must still report a throw from a call outside that {@code try}. The compiler
+         * emits the table before the code, so the ranges are known before any instruction.
+         */
+        /**
+         * How many of the caller's own exception ranges the current instruction is inside.
+         *
+         * <p>ASM visits labels in bytecode order, so entering a range's start label and leaving at
+         * its end label is an interval count: positive means the instruction is inside a
+         * {@code try} of the caller's own, whose handler would therefore catch a throw before the
+         * entry this weaver adds ever runs.
+         */
+        private int insideCallerTry;
+        private final java.util.Set<Label> rangeStarts = java.util.Collections.newSetFromMap(
+            new java.util.IdentityHashMap<Label, Boolean>());
+        private final java.util.Set<Label> rangeEnds = java.util.Collections.newSetFromMap(
+            new java.util.IdentityHashMap<Label, Boolean>());
+
+        @Override
+        public void visitTryCatchBlock(Label start, Label end, Label handler, String type) {
+          rangeStarts.add(start);
+          rangeEnds.add(end);
+          super.visitTryCatchBlock(start, end, handler, type);
+        }
+
+        @Override
+        public void visitLabel(Label label) {
+          if (rangeEnds.contains(label)) {
+            insideCallerTry--;
+          }
+          if (rangeStarts.contains(label)) {
+            insideCallerTry++;
+          }
+          super.visitLabel(label);
+        }
+
         @Override
         public void visitMethodInsn(
             int opcode, String owner, String callee, String calleeDesc, boolean isInterface) {
@@ -207,10 +316,19 @@ public final class CallReturnWeaver {
             super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
             return;
           }
+          if (isEngineEmittedCall(owner, callee)) {
+            // The engine's own boxing is not an application call site.
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+            return;
+          }
           Plan plan = null;
           for (int i = 0; i < plans.size(); i++) {
-            if (plans.get(i).selects(owner, callee, calleeDesc)) {
-              plan = plans.get(i);
+            Plan candidate = plans.get(i);
+            if (candidate.hookOwner != null && candidate.hookOwner.equals(owner)) {
+              continue;
+            }
+            if (candidate.selects(owner, callee, calleeDesc)) {
+              plan = candidate;
               break;
             }
           }
@@ -226,14 +344,68 @@ public final class CallReturnWeaver {
           }
         }
 
+        /**
+         * The first slot past the body's own locals, where the return value and the caught
+         * Throwable park. Resolved once the method's local count is known and kept here so
+         * {@link #visitMaxs}, which runs at the end, can declare the two extra slots.
+         */
+        private int parkedBase = -1;
+
+        private int parkedBase() {
+          if (parkedBase < 0) {
+            parkedBase =
+                maxLocals.containsKey(methodKey) ? maxLocals.get(methodKey) : fallbackBase;
+          }
+          return parkedBase;
+        }
+
+        @Override
+        public void visitMaxs(int maxStack, int maxLocals) {
+          // COMPUTE_FRAMES recomputes the frames but only the visitor-reported maxLocals, so the
+          // parked return value and throwable must be declared explicitly.
+          super.visitMaxs(maxStack, Math.max(maxLocals, parkedBase() + 2));
+        }
+
         /** Runs the call, parks its value, reports it, then restores the value. */
         private void emitReport(
             Plan plan, int opcode, String owner, String callee, String calleeDesc,
             boolean isInterface) {
-          super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+          int base = parkedBase();
           Type returnType = Type.getReturnType(calleeDesc);
-          int base = maxLocals.containsKey(methodKey) ? maxLocals.get(methodKey) : fallbackBase;
           boolean value = returnType.getSort() != Type.VOID;
+          if (plan.throwHook != null && insideCallerTry <= 0) {
+            // Wrap the invocation so a throw is reported before it propagates. The normal path
+            // costs one try/catch frame entry and one synthetic jump; only a throw runs a hook.
+            Label callStart = new Label();
+            Label callEnd = new Label();
+            Label handler = new Label();
+            Label resume = new Label();
+            super.visitLabel(callStart);
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+            super.visitLabel(callEnd);
+            super.visitJumpInsn(Opcodes.GOTO, resume);
+            super.visitTryCatchBlock(callStart, callEnd, handler, "java/lang/Throwable");
+            super.visitLabel(handler);
+            // The handler arrives with the Throwable on the stack; park it past the body locals,
+            // report it, and re-throw the same instance so the caller sees the original one.
+            int thrownSlot = base + 1;
+            super.visitVarInsn(Opcodes.ASTORE, thrownSlot);
+            super.visitLdcInsn(owner);
+            super.visitLdcInsn(callee);
+            super.visitLdcInsn(calleeDesc);
+            super.visitVarInsn(Opcodes.ALOAD, thrownSlot);
+            super.visitMethodInsn(
+                Opcodes.INVOKESTATIC,
+                plan.hookOwner,
+                plan.throwHook,
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V",
+                false);
+            super.visitVarInsn(Opcodes.ALOAD, thrownSlot);
+            super.visitInsn(Opcodes.ATHROW);
+            super.visitLabel(resume);
+          } else {
+            super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
+          }
           if (value) {
             super.visitVarInsn(storeOpcode(returnType), base);
           }
