@@ -165,4 +165,29 @@ class TaintValuePropagationTest {
     // The builder itself carries the mark; its toString is stamped by the advice, not by this call.
     assertTrue(Taint.isTainted(builder));
   }
+
+  @Test
+  void appendCharStampsTheWindowFromTheCharRegistry() {
+    // The per-character rebuild: charAt registers the code point, append(char) stamps the window.
+    String text = "abc";
+    Taint.tag(text, "http.parameter:q");
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      TaintPropagation.propagateCharCode(c, text);
+    }
+    StringBuilder rebuild = new StringBuilder();
+    int before = rebuild.length();
+    rebuild.append('a');
+    TaintPropagation.propagateAppendChar(rebuild, 'a', before);
+    assertTrue(Taint.isTainted(rebuild), "the appended char carries the read source");
+    assertEquals("http.parameter:q", TaintBridge.sources(rebuild).get(0));
+  }
+
+  @Test
+  void appendCharOfACleanValueStaysUntainted() {
+    StringBuilder builder = new StringBuilder();
+    // No charAt registration: the character never came from a request value.
+    TaintPropagation.propagateAppendChar(builder, 'z', 0);
+    assertFalse(Taint.isTainted(builder));
+  }
 }

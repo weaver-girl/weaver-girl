@@ -137,6 +137,67 @@ public final class TaintAdvice {
     }
   }
 
+  /**
+   * {@code String.charAt(int)}: record that the character read at {@code index} came from a
+   * tainted receiver. A {@code char} has no identity, so this registration is what lets a later
+   * {@code append(char)} (the per-character rebuild loop) find where the character came from.
+   */
+  public static class StringCharAtAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.Argument(0) int index,
+        @Advice.Return char result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateCharCode(result, self);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /** {@code StringBuilder/StringBuffer.append(char)}: stamp the one-char window from the registry. */
+  public static class StringBuilderAppendCharAdvice {
+    @Advice.OnMethodEnter
+    public static int enter(@Advice.This CharSequence builder) {
+      return TaintBridge.tryEnter() ? builder.length() : Integer.MIN_VALUE;
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This CharSequence builder,
+        @Advice.Argument(0) char appended,
+        @Advice.Enter int offset) {
+      if (thrown != null) {
+        TaintBridge.release(offset != Integer.MIN_VALUE);
+        return;
+      }
+      if (offset == Integer.MIN_VALUE) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateAppendChar(builder, appended, offset);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
   public static class StringBuilderAppendObjectAdvice {
     @Advice.OnMethodEnter
     public static int enter(@Advice.This CharSequence builder) {

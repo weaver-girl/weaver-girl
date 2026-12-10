@@ -869,6 +869,41 @@ public final class TaintPropagation {
     TaintBridge.addRanges(builder, out);
   }
 
+  /**
+   * {@code StringBuilder.append(char)} / {@code StringBuffer.append(char)}: the character is a
+   * primitive, and when it was registered as a request value the appended one-character window
+   * inherits its origin. A rebuild loop ({@code for (i) sb.append(s.charAt(i))}) is exactly this,
+   * and the value-level {@code append(String)} advice never sees it — the builder gets a bare char.
+   *
+   * @param builder the builder that received the character
+   * @param ch the appended character
+   * @param offset the builder length before the append (or {@code Integer.MIN_VALUE} when the
+   *     advice could not enter)
+   * @since 1.1.0
+   */
+  public static void propagateAppendChar(CharSequence builder, char ch, int offset) {
+    if (builder == null || offset < 0) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> ranges = TaintBridge.lookupNumber(ch);
+    if (ranges == null || ranges.isEmpty()) {
+      return;
+    }
+    int added = builder.length() - offset;
+    if (added <= 0) {
+      added = 1;
+      offset = Math.max(0, builder.length() - added);
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    for (int i = 0; i < ranges.size(); i++) {
+      String source = ranges.get(i).source;
+      if (source != null && !hasSource(out, source)) {
+        out.add(new TaintBridge.Range(offset, offset + added, source));
+      }
+    }
+    TaintBridge.addRanges(builder, out);
+  }
+
   private static void registerNumber(Object value, List<String> labels) {
     if (value instanceof Character) {
       TaintBridge.tagNumber(((Character) value).charValue(), labels);

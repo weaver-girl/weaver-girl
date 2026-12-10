@@ -93,6 +93,11 @@ public final class TaintTransformers {
                           .and(
                               takesArguments(
                                   int.class, int.class, char[].class, int.class))))
+          // charAt hands out a primitive; register the character's value so a later append(char)
+          // (the per-character rebuild) finds its origin. R7, 2026-12-10.
+          .visit(
+              Advice.to(TaintAdvice.StringCharAtAdvice.class)
+                  .on(named("charAt").and(takesArguments(int.class).and(ElementMatchers.returns(char.class)))))
           // Copy constructors: String(String|StringBuilder|StringBuffer|CharSequence) and
           // String(int[] codePoints). The result inherits the argument's flow.
           .visit(
@@ -357,6 +362,10 @@ public final class TaintTransformers {
           .visit(
               Advice.to(TaintAdvice.StringBuilderAppendObjectAdvice.class)
                   .on(named("append").and(takesArguments(Object.class))))
+          // append(char): the per-character rebuild path, reading the char registry charAt filled. R7.
+          .visit(
+              Advice.to(TaintAdvice.StringBuilderAppendCharAdvice.class)
+                  .on(named("append").and(takesArguments(char.class))))
           .visit(
               Advice.to(TaintAdvice.StringBuilderAppendArrayAdvice.class)
                   .on(named("append").and(takesArguments(char[].class))))
