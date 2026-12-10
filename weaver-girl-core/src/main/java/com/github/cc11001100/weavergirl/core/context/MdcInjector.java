@@ -66,6 +66,19 @@ public final class MdcInjector {
     private static MdcSnapshot none() {
       return new MdcSnapshot(new String[0], NONE_WRITTEN);
     }
+
+    /**
+     * Whether this injection wrote nothing, so {@link MdcInjector#restore} would be a no-op.
+     *
+     * <p>The advice uses this to decide whether the exit phase has anything to undo. A call that
+     * wrote no bridge key needs no snapshot carried across the target method, which is what lets a
+     * before-only hook skip the whole exit protocol.
+     *
+     * @return true when no MDC key was written by this injection
+     */
+    public boolean wroteNothing() {
+      return written == NONE_WRITTEN;
+    }
   }
 
   /**

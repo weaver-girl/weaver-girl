@@ -849,3 +849,74 @@ methodName | methodDescriptor | hookOwner | mode | hookNames(enter,exit,throwabl
 
 测试：`SelfTransformerPlanSignatureTest`（3 项：同计划不提交、计划增长要提交、无记录要提交）；
 全量 `weave + core + api` **2749 项、0 失败**。
+
+## 第十九轮：高频 Hook 点不再按名解析类（2026-12-10）
+
+### 问题
+
+被织入方法的 enter 钩子天然要回答"这次调用属于哪个类"，因为点切的运行时匹配（`matchRuntime`）
+以 `(类, 方法)` 为键。此前这个类身份是用**类名字符串**传进去的，钩子内部再 `Class.forName`
+把它解析回来：
+
+```java
+// 旧：每次调用都做一次类解析
+public static Object methodEnter(String className, ...) {
+  Class<?> targetClass = loadClass(className);   // SelfTransformer.wovenClass → 否则 Class.forName
+  return InterceptAdvice.enterOutOfLine(targetClass, ...);
+}
+```
+
+`loadClass` 先查织入表（未命中），再 `Thread.currentThread().getContextClassLoader()` 上
+`Class.forName`。本机实测单次 `Class.forName`（context loader）约 **165 ns**；在隔离/子优先
+加载器（插件、生成类）下还要更贵。对一个本身只有几十纳秒的 Hook 路径来说，这一项占了大头。
+
+### 做法：把类身份做成 `ldc` 常量
+
+织入的类可以把**自己**作为 `Class` 常量 `ldc` 出去（实测合法，`constant-pool Class` 指向自身、
+由定义该类的加载器解析），于是钩子签名从"名称字符串"换成"类常量"：
+
+```java
+// 新：类身份是编译期常量，钩子直接拿到
+public static Object methodEnter(Class<?> targetClass, String methodName, ...) { ... }
+```
+
+- `MethodWeaver.HookNames` 新增 `identity` 字段：`"name"`（默认，旧签名）或 `"class"`。
+  默认仍为 `name`，所以只提供名称签名的自定义 holder 完全不受影响（有测试钉住）。
+- 引擎对 **CARRY（普通方法）与 CATCH（异常出口）** 两种形态发射 class 常量；构造器与静态初始化
+  按次数不频，保持名称形态，把改动面压到最小。
+- `SelfWeaveHooks` 增加 `Class` 版的重载；`SelfWeavePlanner.hookNamesFor` 给这两种形态选 `class`。
+- 计划指纹 `Plan.signature()` 带上 `identity`：身份形态变了就是字节变了，`plansUnchangedFor`
+  会正确地重织，不会把旧字节当成"没变"。
+
+### 实测（`HookOverheadProbe`，同一探针内 A/B，直接接口调用，`2M` 次调用取最优）
+
+| 形态 | ns/call |
+|---|---:|
+| 未织入 | ~0 |
+| 织入、无定义命中 | 3–5 |
+| 名称身份 + `before` | **772** |
+| 类身份 + `before` | **67** |
+| 名称身份 + `before/after` | **813** |
+| 类身份 + `before/after` | **107** |
+| 类身份、定义存在但运行时匹配不到（`before-miss`） | 17 |
+
+同一份字节、同一个钩子，只差"类身份怎么传"：**772 → 67 ns/call（-91%）**。省掉的就是每次调用
+那次 `Class.forName`。命中回调本身的成本（`before` 约 60 ns、`after` 再加约 40 ns）不变。
+
+> 探针的两个坑（都修正了才拿到可信数字）：① 循环若把结果算成编译期常量，JIT 会把整个循环折叠掉，
+> 未织入行会报 0 ns 而 hooked 行照常计费——现在每轮把结果写进 `volatile` 字段；② 探针原先在测量前
+> 把 registry 清空，等于测"没有 hook 的钩子"——现在按场景注册、每个场景独立扇出。
+
+### 另一个顺带修掉的真 bug
+
+`SelfWeavePlanner.emitPlans` 的名称路径把方法表传的是 `null`，而后面对它做了 `table.isEmpty()`。
+一个 `byNamePattern` 方法匹配的切点在**类定义期**走到那一行时抛 `NullPointerException`，被引擎兜成
+"转换失败、类保持原样"——表现为"注册成功、钩子从不触发"的静默失效（`WildcardWeavingTest` 抓出：
+`NegativeArraySizeException: -1` 只是它在栈帧计算阶段的下游症状）。修法是把空表归一成
+`Collections.emptyList()`。
+
+### 回归
+
+- `MethodWeaverTest` 新增 3 项：class 形态把**织入类本身**交给 enter/exit、name 形态仍按名传递、
+  catch 形态把类常量交给 handler。
+- 全量：`weave` 261、`api`、`core` 1573、`agent` 48，**0 失败**。

@@ -420,6 +420,22 @@ public class InterceptAdvice {
       // Not skipped: keep the invocation alive across the target method. Exit reads it from this
       // carrier, so before-phase attachments stay on the invocation instead of being drained and
       // restored. The dispatch view travels too, so exit does not repeat the registry lookup.
+      //
+      // The one case that does not need a carrier is a method whose hooks only want `before`: no
+      // exit callback is registered (dispatch.anyExitCallbacks is false), no cflow frame was pushed,
+      // and the MDC bridge either was off for the whole call or wrote nothing to restore. Returning
+      // NOTHING there lets the woven exit tail take its original return straight through, so the
+      // common lightweight-observation shape stops paying for a boxed return, an Object[] the hook
+      // would allocate and throw away, and an exit call with nothing to deliver.
+      //
+      // Correctness hinges on MDC: inject() returns the shared EMPTY_SNAPSHOT when SLF4J is present
+      // but nothing was written, so "non-null" is not the test — "wrote nothing" is. A snapshot that
+      // did write must be carried so exit can restore it.
+      if (!dispatch.anyExitCallbacks
+          && !cflowEntered
+          && (mdc == null || mdc.wroteNothing())) {
+        return NOTHING;
+      }
       return new EnterState(
           invocation,
           mdc,

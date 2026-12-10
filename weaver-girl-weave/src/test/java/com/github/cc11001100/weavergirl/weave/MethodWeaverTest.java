@@ -23,6 +23,10 @@ class MethodWeaverTest {
     static int enters;
     static int exits;
     static int throwables;
+    /** The class constant a class-identity enter/exit/throwable received. */
+    static Class<?> identityClass;
+    /** The class name a name-identity enter/exit/throwable received. */
+    static String identityName;
 
     public static void hookEnter() {
       enters++;
@@ -40,6 +44,15 @@ class MethodWeaverTest {
     public static Object methodEnter(
         String c, String m, String d, Object target, Object[] args) {
       enters++;
+      identityName = c;
+      return null;
+    }
+
+    /** The class-identity enter: the engine emits this shape for a woven application method. */
+    public static Object methodEnter(
+        Class<?> c, String m, String d, Object target, Object[] args) {
+      enters++;
+      identityClass = c;
       return null;
     }
 
@@ -54,10 +67,36 @@ class MethodWeaverTest {
       return new Object[] {thrown, returned};
     }
 
+    /** The class-identity exit: same arity, the class constant in the name's position. */
+    public static Object[] methodExit(
+        Object carried, Class<?> c, Throwable thrown, Object returned, String m, String d) {
+      exits++;
+      identityClass = c;
+      return new Object[] {thrown, returned};
+    }
+
     public static Throwable methodThrowable(
         Object carried, Throwable thrown, String c, String m, String d) {
       throwables++;
       return thrown;
+    }
+
+    /** The class-identity throwable hook. */
+    public static Throwable methodThrowable(
+        Object carried, Throwable thrown, Class<?> c, String m, String d) {
+      throwables++;
+      identityClass = c;
+      return thrown;
+    }
+
+    /** The catch protocol's class-identity handler: {@code [throwable, value]}. */
+    static int catchCalls;
+
+    public static Object[] catchHook(
+        Class<?> c, String m, String d, Throwable thrown) {
+      catchCalls++;
+      identityClass = c;
+      return new Object[] {thrown, null};
     }
 
     /** The constructor / class-initializer pair: enter(className), exitOnly(carried). */
@@ -89,6 +128,9 @@ class MethodWeaverTest {
       enters = 0;
       exits = 0;
       throwables = 0;
+      identityClass = null;
+      identityName = null;
+      catchCalls = 0;
     }
   }
 
@@ -241,6 +283,96 @@ class MethodWeaverTest {
     assertEquals(2, Hooks.enters);
     assertEquals(1, Hooks.exits, "the successful call reaches exit; the throwing one does not");
     assertEquals(1, Hooks.throwables);
+  }
+
+  @Test
+  void theClassIdentityFormHandsTheHookTheWovenClassItself() throws Exception {
+    Hooks.reset();
+    byte[] bytes = classBytes(Target.class);
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            java.util.Collections.singletonList(
+                new MethodWeaver.Plan(
+                    "loop",
+                    null,
+                    Hooks.class.getName().replace('.', '/'),
+                    MethodWeaver.Mode.CARRY,
+                    new MethodWeaver.HookNames(
+                        "methodEnter", "methodExit", "methodThrowable",
+                        MethodWeaver.SKIP_CHECK, MethodWeaver.IDENTITY_CLASS))));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    wovenType.getMethod("loop", long.class).invoke(instance, 3L);
+
+    // The hook must receive the class the method actually runs in, as an ldc constant, not a name
+    // it has to resolve. The two are not interchangeable: a generated or isolated class has no
+    // name a class loader could resolve — and resolving it cost ~165 ns per call.
+    assertSame(wovenType, Hooks.identityClass, "the enter hook receives the woven class itself");
+    assertNull(Hooks.identityName, "the class-identity form never passes a name");
+    assertEquals(1, Hooks.enters);
+    assertEquals(1, Hooks.exits, "the class-identity exit hook is reached and receives the class");
+  }
+
+  @Test
+  void theNameIdentityFormStillResolvesFromItsName() throws Exception {
+    Hooks.reset();
+    byte[] bytes = classBytes(Target.class);
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            java.util.Collections.singletonList(
+                new MethodWeaver.Plan(
+                    "loop",
+                    null,
+                    Hooks.class.getName().replace('.', '/'),
+                    MethodWeaver.Mode.CARRY,
+                    new MethodWeaver.HookNames("methodEnter", "methodExit", "methodThrowable"))));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    wovenType.getMethod("loop", long.class).invoke(instance, 3L);
+
+    // A custom holder that only offers the name signatures keeps working unchanged: the default
+    // identity form must stay the name, so this is the compatibility half of the same switch.
+    assertEquals(originalName, Hooks.identityName, "the name form passes the internal name");
+    assertNull(Hooks.identityClass, "the name form passes no class");
+    assertEquals(1, Hooks.enters);
+    assertEquals(1, Hooks.exits);
+  }
+
+  @Test
+  void theCatchIdentityFormHandsTheHandlerTheWovenClass() throws Exception {
+    Hooks.reset();
+    byte[] bytes = classBytes(Target.class);
+    byte[] woven =
+        MethodWeaver.weave(
+            bytes,
+            java.util.Collections.singletonList(
+                new MethodWeaver.Plan(
+                    "boomOnNegative",
+                    null,
+                    Hooks.class.getName().replace('.', '/'),
+                    MethodWeaver.Mode.CATCH,
+                    new MethodWeaver.HookNames(
+                        "unusedEnter", "unusedExit", "catchHook",
+                        MethodWeaver.SKIP_CHECK, MethodWeaver.IDENTITY_CLASS))));
+    String originalName = MethodWeaverTest.class.getName().replace('.', '/') + "$Target";
+    Class<?> wovenType =
+        load(originalName.replace('/', '.'), renamed(woven, originalName, true));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    assertThrows(
+        java.lang.reflect.InvocationTargetException.class,
+        () -> wovenType.getMethod("boomOnNegative", int.class).invoke(instance, -1));
+
+    assertSame(wovenType, Hooks.identityClass, "the catch handler receives the woven class itself");
+    assertEquals(1, Hooks.catchCalls);
   }
 
   @Test

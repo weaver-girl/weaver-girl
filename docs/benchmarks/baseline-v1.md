@@ -216,3 +216,29 @@ target method. The picture that emerges for an APM/Hook base:
 Any benchmark exceeding `baseline × 1.5` fails the guard. The intent is to catch
 unintended slowdowns, not to gate on normal run-to-run noise — in-process runs do vary,
 so if a number drifts but stays under 1.5×, it is treated as acceptable.
+
+## 2026-12-10 — class identity replaces the per-call name lookup
+
+The woven hooks used to receive the declaring class as a **name** and resolve it with
+`Class.forName` on every call. The engine now emits the class itself as an `ldc` constant for the
+two shapes a request runs (an ordinary method's carry protocol and a catch handler); constructors
+and class initializers keep the name form.
+
+`HookOverheadProbe` (same probe, same bytes, same hook; direct interface calls, best of several
+2M-call segments):
+
+| Shape | ns/call |
+|---|---:|
+| unwoven | ~0 |
+| woven, no definition matches | 3–5 |
+| name identity + `before` | **772** |
+| class identity + `before` | **67** |
+| name identity + `before`/`after` | **813** |
+| class identity + `before`/`after` | **107** |
+| class identity, definition present but runtime-unmatched | 17 |
+
+The delta is the `Class.forName` the name form paid per call (~165 ns standalone on the context
+loader, more under a child-first/isolated loader). The hook callback itself is unchanged.
+
+The empty-dispatch floor is measured by `EmptyDispatchProbe`: a woven method whose call matches
+nothing costs **~13 ns/call**, against ~0 unwoven.

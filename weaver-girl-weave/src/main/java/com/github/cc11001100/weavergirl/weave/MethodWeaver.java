@@ -327,6 +327,7 @@ public final class MethodWeaver {
           .append(methodDescriptor).append('|')
           .append(hookOwner).append('|')
           .append(mode).append('|')
+          .append(hookNames.identity).append('|')
           .append(hookNames.enter).append(',').append(hookNames.exit).append(',')
           .append(hookNames.throwable).append(',').append(hookNames.skipCheck);
       if (then != null) {
@@ -392,18 +393,36 @@ public final class MethodWeaver {
     public final String skipCheck;
 
     /**
-     * Creates a hook-name trio with the default skip check.
+     * How the woven code tells the hook which class it is running in: {@link #IDENTITY_NAME} pushes
+     * the class's internal name as a {@code String}, {@link #IDENTITY_CLASS} pushes the class itself
+     * as a {@code Class} constant.
+     *
+     * <p>The name form costs the hook a class lookup on every call. A hook that needs the real
+     * class — every shape that dispatches a pointcut — had to resolve it from the name, and
+     * {@code Class.forName} through the thread context loader was measured at ~165 ns per call, a
+     * fifth of the whole hooked invocation. The {@code Class} form embeds the identity the hook
+     * needs as an {@code ldc} constant; the JVM resolves it once at link time, on whatever loader
+     * defined the woven class, which is the one the hook's dispatch must key on. That makes it
+     * both cheaper and correct for a generated or isolated class, which a name cannot address.
+     *
+     * <p>Default {@link #IDENTITY_NAME} so a custom holder that only offers the name signatures
+     * keeps working unchanged.
+     */
+    public final String identity;
+
+    /**
+     * Creates a hook-name trio with the default skip check and the name identity.
      *
      * @param enter the entry hook name
      * @param exit the exit hook name
      * @param throwable the throwable hook name
      */
     public HookNames(String enter, String exit, String throwable) {
-      this(enter, exit, throwable, MethodWeaver.SKIP_CHECK);
+      this(enter, exit, throwable, MethodWeaver.SKIP_CHECK, MethodWeaver.IDENTITY_NAME);
     }
 
     /**
-     * Creates a hook-name set with an explicit skip check.
+     * Creates a hook-name set with an explicit skip check and the name identity.
      *
      * @param enter the entry hook name
      * @param exit the exit hook name
@@ -411,12 +430,72 @@ public final class MethodWeaver {
      * @param skipCheck the hook that decides whether the enter result means "skip the body"
      */
     public HookNames(String enter, String exit, String throwable, String skipCheck) {
+      this(enter, exit, throwable, skipCheck, MethodWeaver.IDENTITY_NAME);
+    }
+
+    /**
+     * Creates a hook-name set with an explicit skip check and identity form.
+     *
+     * @param enter the entry hook name
+     * @param exit the exit hook name
+     * @param throwable the throwable hook name
+     * @param skipCheck the hook that decides whether the enter result means "skip the body"
+     * @param identity {@link #IDENTITY_NAME} or {@link #IDENTITY_CLASS}
+     */
+    public HookNames(
+        String enter, String exit, String throwable, String skipCheck, String identity) {
       this.enter = enter;
       this.exit = exit;
       this.throwable = throwable;
       this.skipCheck = skipCheck;
+      this.identity =
+          IDENTITY_CLASS.equals(identity) ? IDENTITY_CLASS : IDENTITY_NAME;
+    }
+
+    /** @return true when the woven code pushes the class name rather than the class */
+    public boolean identityIsName() {
+      return IDENTITY_NAME.equals(identity);
     }
   }
+
+  /** The identity form that pushes the class's internal name as a {@code String}. */
+  public static final String IDENTITY_NAME = "name";
+
+  /** The identity form that pushes the class itself as a {@code Class} constant. */
+  public static final String IDENTITY_CLASS = "class";
+
+  /** Descriptor of an enter hook whose first identity parameter is the class name. */
+  public static final String ENTER_BY_NAME =
+      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
+          + "[Ljava/lang/Object;)Ljava/lang/Object;";
+
+  /** Descriptor of the same enter hook with the class itself in place of its name. */
+  public static final String ENTER_BY_CLASS =
+      "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
+          + "[Ljava/lang/Object;)Ljava/lang/Object;";
+
+  /** Descriptor of the exit hook, name identity (the class name is the second parameter). */
+  public static final String EXIT_BY_NAME =
+      "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;Ljava/lang/Object;"
+          + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;";
+
+  /**
+   * Descriptor of the exit hook, class identity: the class constant replaces the class name in
+   * the same position, so the exit protocol and its hook keep one arity.
+   */
+  public static final String EXIT_BY_CLASS =
+      "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/Throwable;Ljava/lang/Object;"
+          + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;";
+
+  /** Descriptor of the throwable hook, name identity. */
+  public static final String THROWABLE_BY_NAME =
+      "(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/lang/String;Ljava/lang/String;"
+          + "Ljava/lang/String;)Ljava/lang/Throwable;";
+
+  /** Descriptor of the throwable hook, class identity (the class constant replaces the name). */
+  public static final String THROWABLE_BY_CLASS =
+      "(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/lang/Class;"
+          + "Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Throwable;";
 
   /** Diagnostics switch for inspecting the emitted stack map while developing the weaver. */
   private static final boolean DEBUG_FRAMES =
@@ -731,6 +810,36 @@ public final class MethodWeaver {
     /** Local holding the hook's {@code Object[]} of arguments in REWRITE_ARGUMENTS mode. */
     private int argumentArraySlot;
 
+    /**
+     * Whether this method's hooks receive the class itself rather than its name.
+     *
+     * <p>Only the two join-point shapes whose hook runs on every request use the class constant: the
+     * carry protocol (an ordinary method) and the catch protocol (the exceptional exit). A
+     * constructor and a class initializer keep the name form: they run once per object or class,
+     * so a per-call class lookup there is not on a hot path.
+     */
+    private boolean identityByClass() {
+      if (active().hookNames().identityIsName()) {
+        return false;
+      }
+      Mode mode = active().mode();
+      return mode == Mode.CARRY || mode == Mode.CATCH;
+    }
+
+    /**
+     * Pushes the identity of the class being woven, in the form the plan's {@link HookNames} asks
+     * for: its internal name as a {@code String}, or the class itself as an {@code ldc} constant.
+     */
+    private void pushIdentity() {
+      if (!identityByClass()) {
+        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      } else {
+        super.visitLdcInsn(
+            org.objectweb.asm.Type.getObjectType(
+                classInternalName == null ? "" : classInternalName));
+      }
+    }
+
     /** Pushes an {@code Object[]} of the method's arguments, boxed. */
     private void pushArgumentsArray() {
       Type[] argumentTypes = Type.getArgumentTypes(descriptor);
@@ -1010,8 +1119,7 @@ public final class MethodWeaver {
         pushArgumentsArray();
         super.visitMethodInsn(
             Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
-                + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
+            ENTER_BY_NAME, false);
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
       } else if (active().mode() == Mode.NO_THROWABLE) {
         // The static-initializer pair: enter(className), exit(carried). A class initializer has no
@@ -1023,9 +1131,11 @@ public final class MethodWeaver {
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
       } else if (active().mode() == Mode.CARRY) {
         // The enter hook returns the state exit needs and receives the method identity plus the
-        // receiver and arguments — the class is passed by name because a woven class cannot
-        // reference itself as a Class constant from its own bytecode.
-        super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+        // receiver and arguments. The identity is the class itself as a constant (an ldc of the
+        // class's own type is legal in its own bytecode, and the JVM links it on the loader that
+        // defined the class — the exact loader the dispatch must key on), or its name for a holder
+        // that only offers the name signatures.
+        pushIdentity();
         super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
         super.visitLdcInsn(descriptor);
         if ((access & Opcodes.ACC_STATIC) == 0) {
@@ -1036,8 +1146,7 @@ public final class MethodWeaver {
         pushArgumentsArray();
         super.visitMethodInsn(
             Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().enter,
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;"
-                + "[Ljava/lang/Object;)Ljava/lang/Object;", false);
+            identityByClass() ? ENTER_BY_CLASS : ENTER_BY_NAME, false);
         super.visitVarInsn(Opcodes.ASTORE, carrySlot);
         // skipOn: the hook's answer means "skip the body" only when it is a skip signal, not merely
         // non-null. A normal enter returns the carrier that exit needs, so testing for null would
@@ -1154,20 +1263,37 @@ public final class MethodWeaver {
             super.visitVarInsn(storeOpcode(opcode), slot);
           }
           super.visitVarInsn(Opcodes.ALOAD, carrySlot);
-          super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
-          super.visitInsn(Opcodes.ACONST_NULL);
-          if (slot >= 0) {
-            super.visitVarInsn(loadOpcode(opcode), slot);
-            box(Type.getReturnType(descriptor));
-          } else {
+          if (identityByClass()) {
+            // The class the enter hook received travels inside the carried state; exit receives
+            // the class constant again only to keep the arity the name form has.
+            pushIdentity();
             super.visitInsn(Opcodes.ACONST_NULL);
+            if (slot >= 0) {
+              super.visitVarInsn(loadOpcode(opcode), slot);
+              box(Type.getReturnType(descriptor));
+            } else {
+              super.visitInsn(Opcodes.ACONST_NULL);
+            }
+            super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+            super.visitLdcInsn(descriptor);
+            super.visitMethodInsn(
+                Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+                EXIT_BY_CLASS, false);
+          } else {
+            super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+            super.visitInsn(Opcodes.ACONST_NULL);
+            if (slot >= 0) {
+              super.visitVarInsn(loadOpcode(opcode), slot);
+              box(Type.getReturnType(descriptor));
+            } else {
+              super.visitInsn(Opcodes.ACONST_NULL);
+            }
+            super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
+            super.visitLdcInsn(descriptor);
+            super.visitMethodInsn(
+                Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+                EXIT_BY_NAME, false);
           }
-          super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
-          super.visitLdcInsn(descriptor);
-          super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
-              "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;Ljava/lang/Object;"
-                  + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;", false);
           // [0] throwable, [1] return value. An after hook may set a throwable on a call that
           // did not throw (@Timeout does exactly that); the caller must see it instead of the
           // overdue return value.
@@ -1195,15 +1321,16 @@ public final class MethodWeaver {
             slot = returnSlotBase + returnSlotCount++;
             super.visitVarInsn(storeOpcode(opcode), slot);
           }
-          super.visitVarInsn(Opcodes.ALOAD, carrySlot);
           if (isConstructor) {
-            // A constructor's after callbacks need the constructing class and the object itself;
-            // the invocation carries both, but the class name is what exit resolves it from.
+            // A constructor's after callbacks need the object itself. The exit receives the carried
+            // state and the declaring class, the same shape it had before the identity form.
+            super.visitVarInsn(Opcodes.ALOAD, carrySlot);
             super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
             super.visitMethodInsn(
                 Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
                 "(Ljava/lang/Object;Ljava/lang/String;)V", false);
           } else {
+            super.visitVarInsn(Opcodes.ALOAD, carrySlot);
             super.visitMethodInsn(
                 Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
                 "(Ljava/lang/Object;)V", false);
@@ -1295,14 +1422,18 @@ public final class MethodWeaver {
     private void emitCatchHandler() {
       // The hook needs the method it is catching for: dispatch keys off the pointcut, which
       // matches by class and method, so an exception alone cannot select an interceptor.
-      super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      pushIdentity();
       super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
       super.visitLdcInsn(descriptor);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       super.visitMethodInsn(
           Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable,
-          "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)"
-              + "[Ljava/lang/Object;", false);
+          identityByClass()
+              ? "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)"
+                  + "[Ljava/lang/Object;"
+              : "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)"
+                  + "[Ljava/lang/Object;",
+          false);
       // [0] throwable, [1] return value
       super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
       super.visitVarInsn(Opcodes.ALOAD, catchResultSlot);
@@ -1341,15 +1472,14 @@ public final class MethodWeaver {
     /** Runs the exit protocol for a skipped body, then returns what the hook asked for. */
     private void emitCarryExitAndReturn() {
       super.visitVarInsn(Opcodes.ALOAD, carrySlot);
-      super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      pushIdentity();
       super.visitInsn(Opcodes.ACONST_NULL);
       super.visitInsn(Opcodes.ACONST_NULL);
       super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
       super.visitLdcInsn(descriptor);
       super.visitMethodInsn(
           Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
-          "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;Ljava/lang/Object;"
-              + "Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;", false);
+          identityByClass() ? EXIT_BY_CLASS : EXIT_BY_NAME, false);
       super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
       Type returnType = Type.getReturnType(descriptor);
       if (returnType.getSort() == Type.VOID) {
@@ -1375,13 +1505,12 @@ public final class MethodWeaver {
     private void emitCarryThrowable() {
       super.visitVarInsn(Opcodes.ALOAD, carrySlot);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
-      super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
+      pushIdentity();
       super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
       super.visitLdcInsn(descriptor);
       super.visitMethodInsn(
           Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().throwable,
-          "(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/lang/String;Ljava/lang/String;"
-              + "Ljava/lang/String;)Ljava/lang/Throwable;", false);
+          identityByClass() ? THROWABLE_BY_CLASS : THROWABLE_BY_NAME, false);
       // The hook answers with the exception the caller must see: a retry interceptor replaces the
       // failure with its last attempt's, and a suppressing one answers null (nothing is thrown and
       // the method returns its default).
