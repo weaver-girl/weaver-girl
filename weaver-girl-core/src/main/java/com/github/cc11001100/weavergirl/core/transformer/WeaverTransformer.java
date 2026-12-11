@@ -370,9 +370,11 @@ public class WeaverTransformer {
     // each probe that asked for that family.
     final java.util.Set<com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event> wanted =
         new java.util.HashSet<>();
+    // The families come from the registration snapshot, so a probe whose events() throws is
+    // already contained at registration rather than taking this install down with it.
     for (com.github.cc11001100.weavergirl.api.probe.InstructionProbe registered : probes) {
       com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared =
-          registered.events();
+          InstructionProbeHooks.eventsOf(registered);
       if (declared != null) {
         java.util.Collections.addAll(wanted, declared);
       }
@@ -706,6 +708,21 @@ public class WeaverTransformer {
                       java.util.Collections.singletonList(
                           new com.github.cc11001100.weavergirl.weave.IndifiedCallWeaver.Plan(
                               null, null, hookOwner, "indy")))
+                  : classFile);
+    }
+    if (wanted.contains(
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.FIELD_ACCESS)) {
+      // Every field access in an accepted class is observed. The plan names no field, so the
+      // weaver attaches an observation to each getfield/putfield and the probe's `wants` matcher
+      // is the only narrowing (as with the call-site families).
+      engine.addExtraWeaver(
+          (internalName, loader, loaded, classFile) ->
+              acceptsAny.test(internalName)
+                  ? com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.weave(
+                      classFile,
+                      java.util.Collections.singletonList(
+                          new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
+                              (String) null, (String) null, hookOwner, null, null, "fieldAccess")))
                   : classFile);
     }
   }

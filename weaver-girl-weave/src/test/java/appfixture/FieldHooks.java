@@ -21,5 +21,28 @@ public final class FieldHooks {
     return stored;
   }
 
+  /**
+   * The read-only observer the FIELD_ACCESS probe family lands on. Records the opcode and the
+   * value, and answers nothing — an observation can never change what a field receives.
+   */
+  public static void observe(
+      Object target,
+      String owner,
+      String fieldName,
+      String descriptor,
+      int opcode,
+      Object value) {
+    events
+        .append("o:")
+        .append(opcode)
+        .append(':')
+        .append(owner)
+        .append('.')
+        .append(fieldName)
+        .append('=')
+        .append(value)
+        .append(';');
+  }
+
   private FieldHooks() {}
 }

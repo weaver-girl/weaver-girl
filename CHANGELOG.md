@@ -41,6 +41,30 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 `weaver-girl-agent-1.1.0.jar` + 第三方探针插件）确认 10 个 family 全部到达插件，`CALL_THROW`
 只报逃逸的那次调用，方法内自 catch 的不报，事件流无引擎噪声。
 
+## Unreleased — 多插件隔离与字段观察 (2026-12-12)
+
+上一轮把指令词汇全部接到插件，但**多插件同时注册时彼此覆盖**，且最后一个未暴露的
+`FieldAccessWeaver` 仍没有插件路径。本轮修掉这两类问题：
+
+- **多插件全局注册表互相覆盖（严重）。** `InstructionProbeHooks` / `SinkSensorHooks` /
+  `ClassDependencyHooks` 是进程级注册表（织入的 `invokestatic` 只能落在一处），但每个插件的
+  `DefaultPluginContext` 只发布**自己的列表**并整体替换全局数组。于是第二个插件一注册，第一个
+  插件的探针/传感器/监听器就被抹掉；任意插件卸载，其余插件的条目也一并消失，且无日志。
+  改为**按 owner 归属的增量注册/注销**：`register(owner, probe)` / `unregisterAll(owner)`
+  等，`setProbes/setSensors/setListeners` 保留为「宿主独占整套」的兼容入口（测试与嵌入方）。
+  `MultiPluginProbeRegistryTest`（6 测试）钉住：两插件并存、卸载其一不影响其余、`events()`
+  抛异常在注册时被容纳、快照可刷新。
+- **探针派发热路径每事件调用一次 `events()`。** `events()` 约定返回新数组，等于每条事件分配
+  一个数组；且异常不在 try 内，会逃逸进应用帧。改为**注册时快照事件族**（`Entry.events`），
+  派发只读快照、零分配；`WeaverTransformer.isStale()` 读同一份快照（`eventsOf`）。探针要换
+  事件族时重新注册即可刷新快照。
+- **`FieldAccessWeaver` 接上最后一个插件族 `Event.FIELD_ACCESS`。** 直接 `getfield`/`putfield`
+  （含静态形式）现在能到一个只读探针，报告字段身份、opcode 和值，且**永不替换**（替换仍是字段
+  拦截器的职责）。`FieldAccessWeaver` 新增可选 `observeHook` 与「owner/字段名皆可空」的选择，
+  一个 weave 可观察任意字段。读路径以「读两次」而非 DUP 处理 category-2 值。
+
+验证：`weaver-girl-weave` 267 测试、`weaver-girl-core` 1590 测试全绿（`-Djacoco/checkstyle/spotbugs.skip`）。
+
 ## 1.1.0 — the IAST integration gaps closed (2026-12-10)
 
 open-iast（产品侧 IAST）接入本底座时提交了六条缺口（`open-iast-java-agent/docs/weaver-girl-requirements.md`），

@@ -759,6 +759,23 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void aFieldAccessIsReportedThroughTheEnginePath() {
+    RecordingProbe probe = installProbe(InstructionProbe.Event.FIELD_ACCESS);
+
+    ProbeTarget target = new ProbeTarget();
+    target.writeField(9);
+    assertEquals(9, target.readField());
+
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("FIELD_ACCESS:null:")
+                && e.contains("ProbeTarget#fieldValue")
+                && e.endsWith(":9")),
+        "a direct field access must reach the probe without changing the value: "
+            + put(probe.events));
+  }
+
+  @Test
   void aProbeThatAsksForNoneOfTheNewFamiliesWeavesNoneOfThem() {
     RecordingProbe probe = installProbe(InstructionProbe.Event.BRANCH);
 

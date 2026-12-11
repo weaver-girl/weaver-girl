@@ -153,6 +153,59 @@ class FieldAccessWeaverTest {
   }
 
   @Test
+  void anObservedFieldReadIsReportedWithoutChangingTheValue() throws Exception {
+    appfixture.FieldHooks.events.setLength(0);
+    String holder = appfixture.FieldHooks.class.getName().replace('.', '/');
+    byte[] woven =
+        FieldAccessWeaver.weave(
+            classBytes(appfixture.FieldHost.class),
+            Collections.singletonList(
+                new FieldAccessWeaver.Plan(
+                    appfixture.FieldHost.class.getName().replace('.', '/'),
+                    "value",
+                    holder,
+                    null,
+                    null,
+                    "observe")));
+    Class<?> hostType = load("appfixture.FieldHost", woven);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+    java.lang.reflect.Field value = hostType.getDeclaredField("value");
+    value.setInt(instance, 5);
+
+    // The observation runs, the real value is untouched (not the hook's answer).
+    assertEquals(5, hostType.getMethod("read").invoke(instance), "a read reports but does not replace");
+    String events = appfixture.FieldHooks.events.toString();
+    assertTrue(events.contains("o:" + org.objectweb.asm.Opcodes.GETFIELD + ":"), events);
+    assertTrue(events.contains("=5;"), "the observed value must be the real value: " + events);
+  }
+
+  @Test
+  void anObservedFieldWriteSeesTheValueThatIsStored() throws Exception {
+    appfixture.FieldHooks.events.setLength(0);
+    String holder = appfixture.FieldHooks.class.getName().replace('.', '/');
+    byte[] woven =
+        FieldAccessWeaver.weave(
+            classBytes(appfixture.FieldHost.class),
+            Collections.singletonList(
+                new FieldAccessWeaver.Plan(
+                    appfixture.FieldHost.class.getName().replace('.', '/'),
+                    "value",
+                    holder,
+                    null,
+                    null,
+                    "observe")));
+    Class<?> hostType = load("appfixture.FieldHost", woven);
+    Object instance = hostType.getDeclaredConstructor().newInstance();
+
+    hostType.getMethod("write", int.class).invoke(instance, 17);
+    assertEquals(
+        17, hostType.getField("value").get(instance), "the write must still store the value");
+    String events = appfixture.FieldHooks.events.toString();
+    assertTrue(events.contains("o:" + org.objectweb.asm.Opcodes.PUTFIELD + ":"), events);
+    assertTrue(events.contains("value=17;"), "the observed write reports the stored value: " + events);
+  }
+
+  @Test
   void anUnrelatedFieldIsLeftAlone() throws Exception {
     byte[] original = classBytes(appfixture.FieldHost.class);
     byte[] woven =

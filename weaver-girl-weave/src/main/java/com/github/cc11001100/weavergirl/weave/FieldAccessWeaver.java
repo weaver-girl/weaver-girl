@@ -50,6 +50,11 @@ public final class FieldAccessWeaver {
       "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;"
           + "Ljava/lang/String;)Ljava/lang/Object;";
 
+  /** Read-only observer: (target, owner, name, descriptor, opcode, value) -> void. */
+  static final String OBSERVE_DESCRIPTOR =
+      "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+          + "ILjava/lang/Object;)V";
+
   /**
    * One field to route, and the hook methods to route it to.
    *
@@ -65,6 +70,8 @@ public final class FieldAccessWeaver {
     private final String hookOwner;
     private final String readHook;
     private final String writeHook;
+    /** A read-only observer, or null. Never replaces a value. */
+    private final String observeHook;
 
     /**
      * Creates a plan.
@@ -100,20 +107,59 @@ public final class FieldAccessWeaver {
         String hookOwner,
         String readHook,
         String writeHook) {
+      this(ownerInternalName, fieldName, hookOwner, readHook, writeHook, null);
+    }
+
+    /**
+     * Creates a plan that also reports each access to an additional read-only observer.
+     *
+     * <p>The observer is the plugin-facing path: a woven call to it reports the field's identity,
+     * the opcode and the value, and answers nothing, so it can never change what is stored. A
+     * plan with only {@code observeHook} set (both replacement hooks null) wraps each access with
+     * the observation and the plain field instruction — a pure instruction-level observation.
+     *
+     * @param ownerInternalName the declaring class's internal name, or null to select every field
+     *     matching {@code fieldName} regardless of owner (only with an {@code observeHook})
+     * @param fieldName the field name
+     * @param hookOwner the internal name of the class holding the hooks (may be null when only an
+     *     observer is used, in which case {@code observeOwner} carries the holder)
+     * @param readHook the read hook method name, or null for observation only
+     * @param writeHook the write hook method name, or null for observation only
+     * @param observeHook the read-only observer hook name, or null for none. Descriptor {@code
+     *     (Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)V}:
+     *     target (null for a static field), owner, name, descriptor, the JVM opcode, and the value
+     * @since 1.1.0
+     */
+    public Plan(
+        String ownerInternalName,
+        String fieldName,
+        String hookOwner,
+        String readHook,
+        String writeHook,
+        String observeHook) {
       this.ownerInternalName = ownerInternalName;
       this.fieldName = fieldName;
       this.hookOwner = hookOwner;
       this.readHook = readHook;
       this.writeHook = writeHook;
+      this.observeHook = observeHook;
     }
 
     /**
      * The internal name of the class declaring the field.
      *
-     * @return the owner's internal name
+     * @return the owner's internal name, or null when the plan selects any owner
      */
     public String ownerInternalName() {
       return ownerInternalName;
+    }
+
+    /** Whether this plan selects the named field (a null owner or null name selects any). */
+    boolean selects(String owner, String name) {
+      if (fieldName != null && !fieldName.equals(name)) {
+        return false;
+      }
+      return ownerInternalName == null || ownerInternalName.equals(owner);
     }
   }
 
@@ -197,6 +243,12 @@ public final class FieldAccessWeaver {
           }
           wovenAnything = true;
           Type fieldType = Type.getType(fieldDesc);
+          if (plan.observeHook != null) {
+            // Report the access without taking the value: the observation hook answers nothing, so
+            // it cannot change what a read yields or what a write stores.
+            emitObservation(plan, opcode, owner, fieldName, fieldDesc, fieldType);
+            return;
+          }
           switch (opcode) {
             case Opcodes.GETFIELD:
               // [receiver] -> [receiver, owner, name, descriptor] -> hook -> [boxedValue].
@@ -278,13 +330,80 @@ public final class FieldAccessWeaver {
           super.visitLdcInsn(fieldName);
           super.visitLdcInsn(fieldDesc);
         }
+
+        /**
+         * Reports one access to a read-only observer and then performs the access unchanged.
+         *
+         * <p>Shape, by opcode:
+         *
+         * <pre>
+         *   GETFIELD   [recv]            -> park recv, report(recv, opcode, [recv.field]), reload recv, getfield
+         *   PUTFIELD   [recv, value]     -> park both, report(recv, opcode, value), reload both, putfield
+         *   GETSTATIC  []                -> report(null, opcode, [static]), getstatic
+         *   PUTSTATIC  [value]           -> park value, report(null, opcode, value), reload value, putstatic
+         * </pre>
+         *
+         * <p>The read's value is pushed with the original instruction twice — once to report, once
+         * for the caller — so a wide value (long/double) is loaded twice rather than duplicated and
+         * a category-2 value is never DUP'd, which the verifier rejects.
+         */
+        private void emitObservation(
+            Plan plan,
+            int opcode,
+            String owner,
+            String fieldName,
+            String fieldDesc,
+            Type fieldType) {
+          boolean reads =
+              opcode == Opcodes.GETFIELD || opcode == Opcodes.GETSTATIC;
+          boolean isStatic =
+              opcode == Opcodes.GETSTATIC || opcode == Opcodes.PUTSTATIC;
+          if (!reads) {
+            // A write's stack tops out with the value above the receiver: park the value first.
+            super.visitVarInsn(fieldType.getOpcode(Opcodes.ISTORE), valueSlot);
+          }
+          if (!isStatic) {
+            // The receiver (this or the target object) is now on top: park it.
+            super.visitVarInsn(Opcodes.ASTORE, receiverSlot);
+          }
+          if (isStatic) {
+            super.visitInsn(Opcodes.ACONST_NULL);
+          } else {
+            super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
+          }
+          pushFieldIdentity(owner, fieldName, fieldDesc);
+          super.visitLdcInsn(opcode);
+          if (reads) {
+            // Re-perform the read to obtain the value the observation reports.
+            if (isStatic) {
+              super.visitFieldInsn(opcode, owner, fieldName, fieldDesc);
+            } else {
+              super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
+              super.visitFieldInsn(opcode, owner, fieldName, fieldDesc);
+            }
+            box(this, fieldType);
+          } else {
+            super.visitVarInsn(fieldType.getOpcode(Opcodes.ILOAD), valueSlot);
+            box(this, fieldType);
+          }
+          super.visitMethodInsn(
+              Opcodes.INVOKESTATIC, plan.hookOwner, plan.observeHook, OBSERVE_DESCRIPTOR, false);
+          // Perform the original access unchanged, from the values parked above.
+          if (!isStatic) {
+            super.visitVarInsn(Opcodes.ALOAD, receiverSlot);
+          }
+          if (!reads) {
+            super.visitVarInsn(fieldType.getOpcode(Opcodes.ILOAD), valueSlot);
+          }
+          super.visitFieldInsn(opcode, owner, fieldName, fieldDesc);
+        }
       };
     }
 
     private Plan planFor(String owner, String fieldName) {
       for (int i = 0; i < plans.size(); i++) {
         Plan plan = plans.get(i);
-        if (plan.ownerInternalName().equals(owner) && plan.fieldName.equals(fieldName)) {
+        if (plan.selects(owner, fieldName)) {
           return plan;
         }
       }

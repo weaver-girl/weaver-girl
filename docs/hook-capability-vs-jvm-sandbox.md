@@ -77,13 +77,27 @@ engine-internal until this round. A plugin now reaches them through two small in
   `LineWeaver` gained the `(String,int)` hook form so a line arrives with its method. The
   call-site families report per callee and cannot be narrowed by a plan, so their cost is bounded
   by the probe's `wants` matcher rather than by a descriptor.
+  
+  Since 2026-12-12 the last instruction family is reachable too: `FIELD_ACCESS` reports each
+  `getfield`/`putfield` (and static form) with the field's identity, opcode and value, **read-only**
+  — a probe can never change what a field receives (a field interceptor still owns replacement).
+  `FieldAccessWeaver` grew an optional `observeHook` and a plan whose owner/name may both be null,
+  so one weave observes every field of a selected class.
+  
+  The `events()` snapshot is taken **once at registration**, not per event: a probe that returns a
+  fresh array each call would otherwise allocate on every reported instruction, and a probe whose
+  `events()` throws is contained at registration rather than on the hot path.
 - **`ClassDependencyListener`** (`PluginContext#registerClassDependencyListener`) — the class-level
   dependency set of every transformed class, computed from the class file without loading it.
 
-The landing points (`InstructionProbeHooks`, `ClassDependencyHooks`) are typed per event so each
-weaver's emitted descriptor matches one exactly; a mismatch would be a `NoSuchMethodError` on the
-first woven call. A faulty probe or listener is skipped, never allowed to change application
-behaviour.
+The landing points (`InstructionProbeHooks`, `ClassDependencyHooks`, `SinkSensorHooks`) are process-
+wide (a woven `invokestatic` resolves in the application loader), but registration is **per plugin
+and keyed by owner**: a second plugin's probe/sensor/listener does not replace the first, and
+unloading one plugin withdraws only its own entries. `setProbes`/`setSensors`/`setListeners` remain
+as the "this host owns the whole set" form for an embedder or a test. The landing points are typed
+per event so each weaver's emitted descriptor matches one exactly; a mismatch would be a
+`NoSuchMethodError` on the first woven call. A faulty probe or listener is skipped, never allowed to
+change application behaviour.
 
 ## Native-layer design difference (important)
 

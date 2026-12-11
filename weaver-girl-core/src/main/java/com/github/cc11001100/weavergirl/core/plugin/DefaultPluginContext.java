@@ -229,16 +229,22 @@ public class DefaultPluginContext implements PluginContext {
   }
 
   /**
-   * Re-publishes the probe set so the woven hook always sees the current one.
+   * Publishes this plugin's probes into the process-wide registry, keyed by this context.
    *
-   * <p>A probe is woven by instruction weavers the engine registers at install time, and those
-   * weavers come from the probe's own {@code events()} array. Registering a probe while the engine
-   * runs therefore has to reach the engine, exactly as a sensor registration does (R4): without it
-   * the probe receives nothing until some other change happens to force a reinstall, which is
-   * silent and looks like "the probe never fires".
+   * <p>The registry is shared (the landing point is a {@code invokestatic}), so a plugin publishes
+   * <em>its own</em> entries rather than the whole set: replacing the array would drop every other
+   * plugin's probes. A probe is woven by instruction weavers the engine registers at install time,
+   * and those weavers come from the probe's own {@code events()} array. Registering a probe while
+   * the engine runs therefore has to reach the engine, exactly as a sensor registration does (R4):
+   * without it the probe receives nothing until some other change happens to force a reinstall,
+   * which is silent and looks like "the probe never fires".
    */
   private void publishProbes() {
-    InstructionProbeHooks.setProbes(instructionProbes.toArray(new InstructionProbe[0]));
+    // Publish every probe this context has added; register is idempotent, so republishing an
+    // already-registered one is a no-op and covers any future batch-add path.
+    for (InstructionProbe probe : instructionProbes) {
+      InstructionProbeHooks.register(this, probe);
+    }
     requestReWeaveForProbes();
   }
 
@@ -287,11 +293,7 @@ public class DefaultPluginContext implements PluginContext {
       return;
     }
     sinkSensors.add(sensor);
-    publishSinkSensors();
-  }
-
-  private void publishSinkSensors() {
-    SinkSensorHooks.setSensors(sinkSensors.toArray(new SinkSensor[0]));
+    SinkSensorHooks.register(this, sensor);
     requestReWeaveForSensors();
   }
 
@@ -301,11 +303,7 @@ public class DefaultPluginContext implements PluginContext {
       return;
     }
     callSiteSensors.add(sensor);
-    publishCallSiteSensors();
-  }
-
-  private void publishCallSiteSensors() {
-    SinkSensorHooks.setCallSiteSensors(callSiteSensors.toArray(new CallSiteSensor[0]));
+    SinkSensorHooks.registerCallSite(this, sensor);
     requestReWeaveForSensors();
   }
 
@@ -320,12 +318,7 @@ public class DefaultPluginContext implements PluginContext {
       return;
     }
     classDependencyListeners.add(listener);
-    publishDependencyListeners();
-  }
-
-  private void publishDependencyListeners() {
-    ClassDependencyHooks.setListeners(
-        classDependencyListeners.toArray(new ClassDependencyListener[0]));
+    ClassDependencyHooks.register(this, listener);
   }
 
   @Override
@@ -415,21 +408,26 @@ public class DefaultPluginContext implements PluginContext {
       PluginServices.unregister(service);
     }
     publishedServices.clear();
+    // Withdrawn by owner, not by array replacement: other plugins' probes/sensors/listeners are
+    // in the same process-wide registry and must keep firing after this plugin goes away.
     if (!instructionProbes.isEmpty()) {
       instructionProbes.clear();
-      publishProbes();
+      InstructionProbeHooks.unregisterAll(this);
+      requestReWeaveForProbes();
     }
     if (!classDependencyListeners.isEmpty()) {
       classDependencyListeners.clear();
-      publishDependencyListeners();
+      ClassDependencyHooks.unregisterAll(this);
     }
     if (!sinkSensors.isEmpty()) {
       sinkSensors.clear();
-      publishSinkSensors();
+      SinkSensorHooks.unregisterAllSensors(this);
+      requestReWeaveForSensors();
     }
     if (!callSiteSensors.isEmpty()) {
       callSiteSensors.clear();
-      publishCallSiteSensors();
+      SinkSensorHooks.unregisterAllCallSites(this);
+      requestReWeaveForSensors();
     }
     for (SpanSink sink : spanSinks) {
       SpanSinks.unregister(sink);

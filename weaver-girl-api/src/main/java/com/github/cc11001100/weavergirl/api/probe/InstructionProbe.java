@@ -39,6 +39,11 @@ package com.github.cc11001100.weavergirl.api.probe;
  * runs once per class on the definition path, reports compile-time facts, and inserts nothing into
  * the method body.
  *
+ * <p><b>Field access.</b> A direct {@code getfield}/{@code putfield} is reported through
+ * {@link Event#FIELD_ACCESS}. It is read-only here; a product that must <em>replace</em> the value
+ * uses a field interceptor (which rewrites the store) rather than a probe, so an observer can never
+ * silently change what a field receives.
+ *
  * @since 1.0.0
  */
 public interface InstructionProbe {
@@ -157,7 +162,25 @@ public interface InstructionProbe {
      *
      * @since 1.1.0
      */
-    CALL_THROW
+    CALL_THROW,
+
+    /**
+     * A direct field read or write inside a method body — {@code getfield}/{@code putfield} and
+     * their static forms. The field's identity is reported rather than baked into the woven call,
+     * so one weave observes several fields and a consumer can tell them apart:
+     * {@code first} is {@code owner#name}, {@code second} is the value (the value stored for a
+     * write; for a read the value the access yielded), and {@code opcode} is the JVM opcode
+     * ({@code GETFIELD}, {@code PUTFIELD}, {@code GETSTATIC}, {@code PUTSTATIC}) so a read and a
+     * write are distinguishable. A static field has no receiver and reports {@code target=null}
+     * here, exactly as a method hook reports a static method's receiver.
+     *
+     * <p>Unlike an accessor rewrite (which only sees {@code getX}/{@code setX}), this is the only
+     * way a field touched inside an arbitrary method body is visible. The value is reported, not
+     * replaced: replacement is the field interceptor's job, which this family observes alongside.
+     *
+     * @since 1.1.0
+     */
+    FIELD_ACCESS
   }
 
   /**

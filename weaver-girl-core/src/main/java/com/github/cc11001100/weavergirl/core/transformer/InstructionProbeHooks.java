@@ -27,24 +27,192 @@ public final class InstructionProbeHooks {
 
   private InstructionProbeHooks() {}
 
-  /** The registered probes; replaced wholesale, never mutated in place. */
-  private static volatile InstructionProbe[] probes = new InstructionProbe[0];
+  /**
+   * Guards the read-modify-write on {@link #REGISTRATIONS} together with the {@link #probes} array
+   * rebuild. A dedicated object, never the copy-on-write list: locking on a concurrent collection
+   * provides no atomicity across the pair and is exactly what SpotBugs' JLM rule forbids.
+   */
+  private static final Object LOCK = new Object();
 
   /**
-   * Bumped on every {@link #setProbes}. The engine compares it with the revision it installed
-   * against: a probe registered after the engine started has to make the installed chain look
-   * stale, otherwise its weavers are never added and the probe silently receives nothing.
+   * The probes, each tagged with the owner that registered it.
+   *
+   * <p>The registry is process-wide (the landing point is a {@code invokestatic} every woven class
+   * resolves), but registration is per plugin. Keeping the owner means one plugin can add or
+   * withdraw its own entries without touching another plugin's — replacing the whole array would
+   * let the second plugin's registration, or any plugin's unload, silently drop the rest.
+   */
+  private static final java.util.concurrent.CopyOnWriteArrayList<Registration> REGISTRATIONS =
+      new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /**
+   * The dispatch entries, rebuilt from {@link #REGISTRATIONS}. Replaced wholesale so the hot path
+   * reads one volatile field and never iterates a copy-on-write list.
+   *
+   * <p>Each entry carries the probe and its {@code events()} snapshot taken at registration time.
+   * {@code events()} is a probe callback that conventionally returns a fresh array; calling it on
+   * every instruction would allocate on every reported event, and a probe that throws there would
+   * need a catch on the hot path. A probe that wants to change its families re-registers.
+   */
+  private static volatile Entry[] probes = new Entry[0];
+
+  /**
+   * Bumped on every change to the registration set. The engine compares it with the revision it
+   * installed against: a probe registered after the engine started has to make the installed chain
+   * look stale, otherwise its weavers are never added and the probe silently receives nothing.
    */
   private static final java.util.concurrent.atomic.AtomicLong REVISION =
       new java.util.concurrent.atomic.AtomicLong();
 
+  /** One dispatch entry: the probe and the event families it asked for at registration. */
+  private static final class Entry {
+    final Object owner;
+    final InstructionProbe probe;
+    /** The families this probe receives, snapshotted once. Never null. */
+    final InstructionProbe.Event[] events;
+
+    Entry(Object owner, InstructionProbe probe, InstructionProbe.Event[] events) {
+      this.owner = owner;
+      this.probe = probe;
+      this.events = events == null ? EMPTY_EVENTS : events;
+    }
+
+    boolean wants(InstructionProbe.Event family) {
+      for (int i = 0; i < events.length; i++) {
+        if (events[i] == family) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  private static final InstructionProbe.Event[] EMPTY_EVENTS = new InstructionProbe.Event[0];
+
+  /** One registered probe and the owner that registered it, with its family snapshot. */
+  private static final class Registration {
+    final Object owner;
+    final InstructionProbe probe;
+    final InstructionProbe.Event[] events;
+
+    Registration(Object owner, InstructionProbe probe) {
+      this.owner = owner;
+      this.probe = probe;
+      InstructionProbe.Event[] declared;
+      try {
+        declared = probe.events();
+      } catch (Throwable unusable) {
+        // A probe that cannot report its families receives none: the failed call is contained at
+        // registration, where the application cannot be affected, rather than on every event.
+        declared = null;
+      }
+      this.events = declared == null ? EMPTY_EVENTS : declared.clone();
+    }
+  }
+
   /**
    * Replaces the registered probes.
+   *
+   * <p>The standalone form: it overwrites every owner's entries, so it is for a host that owns the
+   * whole set (an embedder, or a test). A plugin should use {@link #register} / {@link #unregister}
+   * so that another plugin's probes survive.
    *
    * @param next the probes to dispatch to, or null for none
    */
   public static void setProbes(InstructionProbe[] next) {
-    probes = next == null ? new InstructionProbe[0] : next.clone();
+    synchronized (LOCK) {
+      REGISTRATIONS.clear();
+      if (next != null) {
+        for (int i = 0; i < next.length; i++) {
+          if (next[i] != null) {
+            REGISTRATIONS.add(new Registration(null, next[i]));
+          }
+        }
+      }
+      rebuild();
+    }
+  }
+
+  /**
+   * Registers (or replaces) a probe on behalf of {@code owner}.
+   *
+   * <p>Identity-keyed: the same {@code probe} instance under the same owner replaces the previous
+   * entry, so re-registration is idempotent. A different owner may register the same instance
+   * independently, and each withdrawal removes only its own entry.
+   *
+   * @param owner the registrant (a plugin's context), or null for a standalone host
+   * @param probe the probe to register, or null for nothing
+   */
+  public static void register(Object owner, InstructionProbe probe) {
+    if (probe == null) {
+      return;
+    }
+    synchronized (LOCK) {
+      for (Registration registration : REGISTRATIONS) {
+        if (registration.owner == owner && registration.probe == probe) {
+          // A re-registration is also how a probe changes its families: refresh the snapshot,
+          // otherwise the engine would keep weaving the families it asked for the first time.
+          REGISTRATIONS.remove(registration);
+          REGISTRATIONS.add(new Registration(owner, probe));
+          rebuild();
+          return;
+        }
+      }
+      REGISTRATIONS.add(new Registration(owner, probe));
+      rebuild();
+    }
+  }
+
+  /**
+   * Withdraws one probe {@code owner} registered.
+   *
+   * @param owner the owner that registered it, or null for a standalone host
+   * @param probe the probe instance to withdraw
+   */
+  public static void unregister(Object owner, InstructionProbe probe) {
+    if (probe == null) {
+      return;
+    }
+    synchronized (LOCK) {
+      boolean removed = false;
+      for (Registration registration : REGISTRATIONS) {
+        if (registration.owner == owner && registration.probe == probe) {
+          removed = REGISTRATIONS.remove(registration);
+        }
+      }
+      if (removed) {
+        rebuild();
+      }
+    }
+  }
+
+  /**
+   * Withdraws every probe {@code owner} registered, leaving other owners' entries intact.
+   *
+   * @param owner the owner whose entries to remove
+   */
+  public static void unregisterAll(Object owner) {
+    synchronized (LOCK) {
+      boolean removed = false;
+      for (Registration registration : REGISTRATIONS) {
+        if (registration.owner == owner) {
+          removed = REGISTRATIONS.remove(registration);
+        }
+      }
+      if (removed) {
+        rebuild();
+      }
+    }
+  }
+
+  /** Recomputes the dispatch array and bumps the revision. */
+  private static void rebuild() {
+    Registration[] snapshot = REGISTRATIONS.toArray(new Registration[0]);
+    Entry[] entries = new Entry[snapshot.length];
+    for (int i = 0; i < snapshot.length; i++) {
+      entries[i] = new Entry(snapshot[i].owner, snapshot[i].probe, snapshot[i].events);
+    }
+    probes = entries;
     REVISION.incrementAndGet();
   }
 
@@ -60,10 +228,33 @@ public final class InstructionProbeHooks {
   /**
    * The probes currently registered.
    *
+   * <p>Returns the live probe instances (not the dispatch entries), in registration order.
+   *
    * @return a snapshot, never null
    */
   public static InstructionProbe[] probes() {
-    return probes;
+    Entry[] current = probes;
+    InstructionProbe[] live = new InstructionProbe[current.length];
+    for (int i = 0; i < current.length; i++) {
+      live[i] = current[i].probe;
+    }
+    return live;
+  }
+
+  /**
+   * The event families {@code probe} asked for, as snapshotted at registration.
+   *
+   * @param probe the probe to look up (by identity)
+   * @return its families, or null when it is not registered
+   */
+  public static InstructionProbe.Event[] eventsOf(InstructionProbe probe) {
+    Entry[] current = probes;
+    for (int i = 0; i < current.length; i++) {
+      if (current[i].probe == probe) {
+        return current[i].events;
+      }
+    }
+    return null;
   }
 
   // --- arithmetic: (className, methodName, opcode, result) from ArithmeticWeaver ---
@@ -334,6 +525,36 @@ public final class InstructionProbeHooks {
         thrown);
   }
 
+  // --- field access: (target, owner, name, descriptor, opcode, value) from FieldAccessWeaver ---
+
+  /**
+   * A direct field read or write.
+   *
+   * <p>Read-only: this landing point answers nothing, so the woven access proceeds unchanged.
+   *
+   * @param target the instance, or null for a static field
+   * @param ownerName the declaring class's internal name
+   * @param fieldName the field's name
+   * @param descriptor the field's JVM descriptor
+   * @param opcode {@code GETFIELD}/{@code PUTFIELD}/{@code GETSTATIC}/{@code PUTSTATIC}
+   * @param value the value read or stored
+   */
+  public static void fieldAccess(
+      Object target,
+      String ownerName,
+      String fieldName,
+      String descriptor,
+      int opcode,
+      Object value) {
+    dispatch(
+        InstructionProbe.Event.FIELD_ACCESS,
+        null,
+        null,
+        opcode,
+        ownerName.replace('/', '.') + "#" + fieldName,
+        value);
+  }
+
   /** The shared empty argument array a {@code callArgs} dispatch uses for a no-argument call. */
   private static final Object[] EMPTY_ARGUMENTS = new Object[0];
 
@@ -345,17 +566,17 @@ public final class InstructionProbeHooks {
       int opcode,
       Object first,
       Object second) {
-    InstructionProbe[] current = probes;
+    Entry[] current = probes;
     if (current.length == 0) {
       return;
     }
     for (int i = 0; i < current.length; i++) {
-      InstructionProbe probe = current[i];
-      if (!wants(probe, family)) {
+      Entry entry = current[i];
+      if (!entry.wants(family)) {
         continue;
       }
       try {
-        probe.onEvent(family, className, methodName, opcode, first, second);
+        entry.probe.onEvent(family, className, methodName, opcode, first, second);
       } catch (Throwable ignored) {
         // A probe must not break the application. This mirrors the interceptor dispatch, which also
         // isolates a faulty callback instead of letting it change program behaviour.
@@ -363,16 +584,4 @@ public final class InstructionProbeHooks {
     }
   }
 
-  private static boolean wants(InstructionProbe probe, InstructionProbe.Event family) {
-    InstructionProbe.Event[] events = probe.events();
-    if (events == null) {
-      return false;
-    }
-    for (InstructionProbe.Event event : events) {
-      if (event == family) {
-        return true;
-      }
-    }
-    return false;
-  }
 }

@@ -127,4 +127,15 @@ public class ProbeTarget {
       return -1;
     }
   }
+
+  /** A field read and write directly inside a body, so field access is observable. */
+  public int fieldValue;
+
+  public int readField() {
+    return fieldValue;
+  }
+
+  public void writeField(int next) {
+    fieldValue = next;
+  }
 }
