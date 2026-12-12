@@ -124,6 +124,11 @@
             <artifactId>weaver-girl-runtime-taint</artifactId>
             <scope>provided</scope>
         </dependency>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-runtime-ai</artifactId>
+            <scope>provided</scope>
+        </dependency>
         <!-- Built-in plugins, one jar per capability. They are NOT shaded into the agent: the
              dependency plugin copies each jar next to the agent jar (see copy-plugins below) and the
              agent loads only the jars for the capabilities that are enabled. provided scope keeps

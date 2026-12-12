@@ -96,6 +96,10 @@ public class AgentApiServer {
     server.createContext("/audit", guarded(this::handleAudit));
     server.createContext("/lifecycle", guarded(this::handleLifecycle));
     server.createContext("/security/policy", guarded(this::handleSecurityPolicy));
+    // AI-native control: a natural-language instruction handed to the configured model, turned into
+    // a Hook action and applied. 503 when the ai-control capability is not enabled, so a caller
+    // learns why instead of getting a silent no-op.
+    server.createContext("/ai/command", guarded(this::handleAiCommand));
 
 
 
@@ -477,8 +481,175 @@ public class AgentApiServer {
     sendJson(exchange, json.toString());
   }
 
-  // ===== Helpers =====
+  /**
+   * Handles {@code POST /ai/command}: {@code {"instruction":"..."}} → the configured model → a
+   * Hook action applied through the registry.
+   *
+   * <p>The AI capability is looked up from {@link
+   * com.github.cc11001100.weavergirl.api.plugin.PluginServices} by interface, so this core class
+   * never depends on the {@code weaver-girl-runtime-ai} plugin — the same direction every optional
+   * capability uses. Without a registered service the endpoint answers {@code 503}; a model or
+   * pointcut failure answers {@code 400} with the reason; a success answers {@code 200} with a
+   * JSON result.
+   */
+  private void handleAiCommand(HttpExchange exchange) throws IOException {
+    if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+      sendError(exchange, 405, "POST required");
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.ai.AiControlService service = aiControl();
+    if (service == null || !service.isEnabled()) {
+      sendError(exchange, 503, "AI control is not enabled (set aiEnabled=true and aiEndpoint)");
+      return;
+    }
+    String body = readRequestBody(exchange);
+    String instruction = requestField(body, "instruction");
+    if (instruction == null || instruction.trim().isEmpty()) {
+      sendError(exchange, 400, "missing 'instruction'");
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.ai.AiControlService.Result result =
+        service.handle(instruction);
+    StringBuilder json = new StringBuilder("{");
+    json.append("\"success\":").append(result.isSuccess()).append(",");
+    json.append("\"action\":\"").append(esc(result.getAction())).append("\",");
+    json.append("\"summary\":\"").append(esc(result.getSummary())).append("\",");
+    json.append("\"detail\":\"").append(esc(result.getDetail())).append("\",");
+    json.append("\"error\":\"").append(esc(result.getError())).append("\"");
+    json.append("}");
+    // The body is the same shape on success and failure (a caller parses one envelope); only the
+    // HTTP status distinguishes them, so a failed action is a 400 carrying the reason.
+    sendJsonWithStatus(exchange, result.isSuccess() ? 200 : 400, json.toString());
+  }
 
+  /** The first registered AI control service, or null when the capability is not loaded. */
+  private com.github.cc11001100.weavergirl.api.ai.AiControlService aiControl() {
+    java.util.List<com.github.cc11001100.weavergirl.api.ai.AiControlService> services =
+        com.github.cc11001100.weavergirl.api.plugin.PluginServices.get(
+            com.github.cc11001100.weavergirl.api.ai.AiControlService.class);
+    return services.isEmpty() ? null : services.get(0);
+  }
+
+  /** Reads the request body as UTF-8 text; bounded so a large upload cannot exhaust a handler. */
+  private static String readRequestBody(HttpExchange exchange) throws IOException {
+    try (InputStream in = exchange.getRequestBody()) {
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      byte[] buffer = new byte[2048];
+      int read;
+      int total = 0;
+      while ((read = in.read(buffer)) != -1) {
+        total += read;
+        if (total > 1 << 20) {
+          break;
+        }
+        out.write(buffer, 0, read);
+      }
+      return out.toString("UTF-8");
+    }
+  }
+
+  /**
+   * Reads a top-level string field from a JSON body using the same positional scan the AI client
+   * uses. Not a general JSON parser: the body is {@code {"instruction":"..."}}.
+   */
+  private static String requestField(String body, String key) {
+    if (body == null) {
+      return null;
+    }
+    String quotedKey = "\"" + key + "\"";
+    int keyAt = body.indexOf(quotedKey);
+    if (keyAt < 0) {
+      return null;
+    }
+    int colon = body.indexOf(':', keyAt + quotedKey.length());
+    if (colon < 0) {
+      return null;
+    }
+    int i = colon + 1;
+    while (i < body.length() && Character.isWhitespace(body.charAt(i))) {
+      i++;
+    }
+    if (i < body.length() && body.charAt(i) == '"') {
+      return readJsonString(body, i);
+    }
+    return null;
+  }
+
+  /** Reads a JSON string value starting at {@code startQuote}; tolerant, never throws. */
+  private static String readJsonString(String source, int startQuote) {
+    StringBuilder out = new StringBuilder();
+    int i = startQuote + 1;
+    while (i < source.length()) {
+      char c = source.charAt(i);
+      if (c == '"') {
+        return out.toString();
+      }
+      if (c == '\\' && i + 1 < source.length()) {
+        char next = source.charAt(i + 1);
+        switch (next) {
+          case 'n':
+            out.append('\n');
+            break;
+          case 't':
+            out.append('\t');
+            break;
+          case 'r':
+            out.append('\r');
+            break;
+          case '"':
+          case '\\':
+          case '/':
+            out.append(next);
+            break;
+          case 'u':
+            if (i + 5 < source.length()) {
+              try {
+                out.append((char) Integer.parseInt(source.substring(i + 2, i + 6), 16));
+                i += 6;
+                continue;
+              } catch (NumberFormatException notHex) {
+                out.append("\\u");
+              }
+            } else {
+              out.append("\\u");
+            }
+            i += 2;
+            continue;
+          default:
+            out.append(next);
+        }
+        i += 2;
+        continue;
+      }
+      out.append(c);
+      i++;
+    }
+    return out.toString();
+  }
+
+  /** Sends a JSON error envelope with the given status. */
+  private void sendError(HttpExchange exchange, int status, String message) throws IOException {
+    byte[] bytes =
+        ("{\"error\":\"" + esc(message) + "\"}").getBytes("UTF-8");
+    exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+    exchange.sendResponseHeaders(status, bytes.length);
+    try (OutputStream os = exchange.getResponseBody()) {
+      os.write(bytes);
+    }
+  }
+
+  /** Sends a JSON body with a caller-chosen status (200 for success, 400 for a refused action). */
+  private void sendJsonWithStatus(HttpExchange exchange, int status, String json)
+      throws IOException {
+    byte[] bytes = json.getBytes("UTF-8");
+    exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+    exchange.sendResponseHeaders(status, bytes.length);
+    try (OutputStream os = exchange.getResponseBody()) {
+      os.write(bytes);
+    }
+  }
+
+  // ===== Helpers =====
   private void sendJson(HttpExchange exchange, String json) throws IOException {
     byte[] bytes = json.getBytes("UTF-8");
     exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");

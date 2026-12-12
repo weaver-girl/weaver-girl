@@ -37,6 +37,7 @@
         <module>weaver-girl-runtime-dynamic-refresh</module>
         <module>weaver-girl-runtime-jmx</module>
         <module>weaver-girl-runtime-taint</module>
+        <module>weaver-girl-runtime-ai</module>
     </modules>
 
     <build>

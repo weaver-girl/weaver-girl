@@ -4,6 +4,33 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — AI-native control (`weaver-girl-runtime-ai`) (2026-12-13)
+
+新增一个可选的 AI 原生能力：配置一个 OpenAI 兼容的模型凭证后，用**自然语言**下达指令，
+底座把模型答案变成一条 Hook 规则（或一个管理操作）并真正应用到自己的注册表。
+
+- **新模块 `weaver-girl-runtime-ai`**（随 agent 的 `plugins/` 分发，只在 `aiEnabled=true` 时加载）。
+  - `OpenAiCompatibleClient`：用 `java.net.HttpURLConnection` 说 `/chat/completions`，零外部依赖；
+    适配 OpenAI / Azure 网关 / Ollama / vLLM。**API key 只进 Authorization 头**，从不进日志、异常或响应，
+    失败只报端点 host + HTTP 状态。
+  - `HookPrompt`：给模型一份固定的动作词汇表（`ADD_HOOK`/`ADD_FIELD_HOOK`/`ADD_CATCH_HOOK`/
+    `REMOVE_HOOK`/`LIST_HOOKS`/`STATUS`），要求只回一个严格 JSON；解析是位置扫描，不 eval。
+  - `HookRuleApplier`：模型输出视为不可信输入——pointcut 用底座 `PointcutParser` 解析（解析不了就拒），
+    字段/异常类型经底座 matcher 校验，最终落成一个普通 `InterceptorDefinition`，与插件/YAML 注册的
+    Hook **生命周期、熔断、隔离、unregister 完全一致**；应用后 invalidate 快照并触发重织。
+    AI 创建的 hook 只发布结构化事件，不改应用行为（要它“做事”由产品自己的 advice 承担）。
+- **管理端点 `POST /ai/command`**（`AiControlService` 契约进 `api.ai`，核心按接口从 `PluginServices`
+  取实现，不依赖插件类，避免模块环）。无能力→503，动作被拒→400 带原因，成功→200 带结果。
+- **安全边界**：固定动作词汇、底座自带解析/匹配校验、不加载不执行模型给的代码；`apiPort` 与
+  `endpointAuthToken` 沿用管理端点的绑定与鉴权。
+
+验证：`weaver-girl-runtime-ai` 12 测试（`HookPromptTest` 7 + 真实 fake-LLM 端到端
+`AiControlServiceEndToEndTest` 5，含 ADD→注册、REMOVE→注销、未知动作被拒、坏 pointcut 被拒）；
+`weaver-girl-core` 新增 `AgentAiCommandEndpointTest` 5 测试（503/400/200/405 与 body 解析）。
+真实进程（Corretto 21，打包 agent + `aiEnabled=true` + 本地 fake LLM）：`POST /ai/command`
+用自然语言 `"watch all methods in demo.App"` 注册 `ai-watch-main`
+（pointcut 正确解析为 `class=EXACT_NAME: demo.App`），`/status` 正常，无异常。
+
 ## Unreleased — the whole instruction vocabulary reaches a plugin (2026-12-11)
 
 引擎有 19 个指令级 weaver，但插件层只能触达 12 个。其余 8 个（行号、回边、类型检查、类/数值/动态常量、

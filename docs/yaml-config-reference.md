@@ -281,7 +281,36 @@ deploymentEnvironment: prod
 # Interception events as OTLP log records (separate endpoint from traces)
 otlpLogsEndpoint: http://collector:4318/v1/logs
 otlpTimeoutMs: 1000
+
+# AI-native control (off unless aiEnabled is true). Any OpenAI-compatible chat endpoint works.
+aiEnabled: true
+aiEndpoint: https://api.openai.com/v1/chat/completions
+aiApiKey: ${secret}           # read from config; never logged, never echoed
+aiModel: gpt-4o-mini
+aiTimeoutMs: 20000
 ```
+
+### AI-native control
+
+The `ai-control` capability turns a natural-language instruction into a Hook rule (or a
+management operation) and applies it through the agent's own registry:
+
+```
+curl -X POST http://127.0.0.1:9402/ai/command \
+  -d '{"instruction":"watch every method of com.example ..Controller"}'
+```
+
+The configured model is asked to pick **one** action from a fixed vocabulary (`ADD_HOOK`,
+`ADD_FIELD_HOOK`, `ADD_CATCH_HOOK`, `REMOVE_HOOK`, `LIST_HOOKS`, `STATUS`) and return a strict
+JSON object. The base parses the pointcut with its own `PointcutParser` and any pointcut it cannot
+parse is refused; the model never supplies code. The endpoint answers `503` when the capability is
+off, `400` when the action is refused (with the reason in the body), and `200` with the applied
+result.
+
+The API key is sent only as a bearer header to the configured endpoint. It is never written to a
+log line, an exception message, or a response; a failed call reports the endpoint host and HTTP
+status only. The endpoint itself inherits the management API's bind address and optional
+`endpointAuthToken`.
 
 These merge into the same launch map as agent arguments, and an agent argument with the same key
 wins. A map-valued top-level key that is not `plugins:` (or another structured agent setting) is

@@ -299,6 +299,11 @@
             </dependency>
             <dependency>
                 <groupId>io.github.cc11001100</groupId>
+                <artifactId>weaver-girl-runtime-ai</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.cc11001100</groupId>
                 <artifactId>weaver-girl-api</artifactId>
                 <version>${project.version}</version>
             </dependency>

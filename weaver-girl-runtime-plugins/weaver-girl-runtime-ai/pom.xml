@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.cc11001100</groupId>
+        <artifactId>weaver-girl-runtime-plugins</artifactId>
+        <version>1.1.0</version>
+    </parent>
+    <artifactId>weaver-girl-runtime-ai</artifactId>
+    <packaging>jar</packaging>
+    <name>Weaver Girl Runtime - ai</name>
+    <description>AI-native control: an OpenAI-compatible LLM turns a natural-language instruction into a
+        Hook rule (or a management operation) that the base then applies through its own registry.</description>
+    <properties>
+        <moduleinfo.skip>true</moduleinfo.skip>
+    </properties>
+    <dependencies>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
