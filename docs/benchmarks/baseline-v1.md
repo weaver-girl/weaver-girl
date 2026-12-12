@@ -242,3 +242,21 @@ loader, more under a child-first/isolated loader). The hook callback itself is u
 
 The empty-dispatch floor is measured by `EmptyDispatchProbe`: a woven method whose call matches
 nothing costs **~13 ns/call**, against ~0 unwoven.
+
+## 2026-12-12 — instruction-probe dispatch landing point
+
+`ProbeDispatchBenchmark` measures the cost of the instruction-level probe dispatch
+(`InstructionProbeHooks.arithmetic`, the landing point every woven instruction event hits). This
+was not covered by the matcher/registry baseline.
+
+| Scenario | ns/op | Note |
+|---|---:|---|
+| no probe registered | ≈ 0.5 | the empty-array early-out |
+| one probe declared the family | ≈ 2–2.3 | the per-event cost of a probe |
+| two probes, one declared | ≈ 3.7–4.4 | one extra cheap family scan per event |
+
+The dispatch is linear in the number of registered probes (a short family-array compare per probe),
+but it **never calls a probe's `events()` on the hot path** — the family set is snapshotted at
+registration, so no array is allocated per event. These rows are reported by the guard but not
+budgeted: at the fast JMH settings the sub-5 ns numbers carry wide error bars, and a 1.5× gate would
+flake on noise. A stable high-precision baseline is the prerequisite for adding a budget.

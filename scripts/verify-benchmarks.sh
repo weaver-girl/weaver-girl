@@ -53,6 +53,9 @@ declare -A BASELINE=(
   # (one-hook-with-trace, 358 ns); its 1.5x budget (537 ns) is the watchdog for "some woven call
   # got much more expensive". See the end-to-end table in docs/benchmarks/baseline-v1.md.
   ["InstrumentationOverheadBenchmark.call"]=358.136
+  # ProbeDispatchBenchmark rows are sub-5 ns with wide error bars at the fast JMH settings, so a
+  # 1.5x regression budget on them would flake; they are reported (the sed regex below picks them
+  # up) but not budgeted. Upgrade to a budget once a stable, high-precision baseline is recorded.
 )
 
 if [ "${SKIP_BENCH:-0}" != "1" ]; then
@@ -99,7 +102,7 @@ for pair in "${PAIRS[@]}"; do
   full="${pair%%$'\t'*}"
   score="${pair##*$'\t'}"
   # full looks like: com.github...InterceptorBenchmark.baseline_noRegistry
-  short="$(printf '%s' "$full" | sed -E 's/.*\.(InterceptorBenchmark|MatcherBenchmark|CoreComponentBenchmark|DispatchBenchmark|InstrumentationOverheadBenchmark)\./\1./')"
+  short="$(printf '%s' "$full" | sed -E 's/.*\.(InterceptorBenchmark|MatcherBenchmark|CoreComponentBenchmark|DispatchBenchmark|InstrumentationOverheadBenchmark|ProbeDispatchBenchmark)\./\1./')"
   [ -z "$short" ] || [ -z "$score" ] && continue
   base="${BASELINE[$short]:-}"
   if [ -z "$base" ]; then
