@@ -390,12 +390,153 @@ public class YamlConfigLoader {
   private void registerFromPointcutExpression(
       WeaverConfig.InterceptorConfig ic, InterceptorRegistry registry) {
     PointcutExpression expression = PointcutParser.getInstance().parse(ic.getPointcut());
+    String name = "yaml-pointcut-" + ic.getPointcut().hashCode();
+    if (expression.getType() == PointcutExpression.Type.HANDLER) {
+      registerHandlerExpression(ic, expression, name, registry);
+      return;
+    }
     Pointcut pointcut = expression.toPointcut();
     Interceptor interceptor = buildInterceptor(ic);
-    String name = "yaml-pointcut-" + ic.getPointcut().hashCode();
     InterceptorDefinition definition =
         new InterceptorDefinition(name, pointcut, interceptor, ic.getPriority());
     registry.register(definition);
+  }
+
+  /**
+   * Registers a {@code handler(ExceptionType)} expression as a real catch advice definition.
+   *
+   * <p>A handler is a {@code AdviceMode.CATCH} definition whose interceptor is a {@link
+   * com.github.cc11001100.weavergirl.api.interceptor.CatchInterceptor} carrying the exception
+   * type in its {@code CatchPointcut}. The engine weaves the enclosing method and dispatches at
+   * its exception exit, so the configured advice's {@code onException} gets the caught throwable.
+   * Before 2026-12-12 this expression matched a method literally named {@code handler} and never
+   * a catch block; a handler definition now actually fires.
+   */
+  private void registerHandlerExpression(
+      WeaverConfig.InterceptorConfig ic,
+      PointcutExpression expression,
+      String name,
+      InterceptorRegistry registry) {
+    String exceptionType = expression.getHandlerExceptionType();
+    if (exceptionType == null || exceptionType.trim().isEmpty()) {
+      // handler() with no type has no selectivity; a throw handler must name one. Skip loudly.
+      log.warn("handler() expression '{}' has no exception type; not registered", ic.getPointcut());
+      return;
+    }
+    final Interceptor advice = buildInterceptor(ic);
+    final com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut catchPointcut =
+        com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut.inClass(
+            ClassMatcher.any(), typedException(exceptionType));
+    // The definition stores an Interceptor and the catch dispatch casts it to CatchInterceptor,
+    // so the object implements both. The catch side carries the exception type and forwards the
+    // caught throwable to every advice class this YAML declared, via ON_EXCEPTION.
+    HandlerInterceptor handlerInterceptor =
+        new HandlerInterceptor(
+            advice,
+            catchPointcut,
+            invocation -> {
+              invokeAdviceClass(ic.getBefore(), invocation, AdvicePhase.ON_EXCEPTION);
+              invokeAdviceClass(ic.getAround(), invocation, AdvicePhase.ON_EXCEPTION);
+              invokeAdviceClass(ic.getAfter(), invocation, AdvicePhase.ON_EXCEPTION);
+            });
+    InterceptorDefinition definition =
+        new InterceptorDefinition(
+            name,
+            expression.toPointcut(),
+            handlerInterceptor,
+            ic.getPriority(),
+            InterceptorDefinition.AdviceMode.CATCH,
+            false,
+            null,
+            exceptionType);
+    registry.register(definition);
+  }
+
+  /**
+   * The catch interceptor a {@code handler(exceptionType)} YAML expression registers.
+   *
+   * <p>Implements {@link Interceptor} (what the registry stores) and {@link
+   * com.github.cc11001100.weavergirl.api.interceptor.CatchInterceptor} (what the catch dispatch
+   * casts to and matches against). It carries the exception type in a {@link
+   * com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut} and forwards a caught throwable
+   * to the configured advice's {@code onException}.
+   */
+  private static final class HandlerInterceptor
+      implements Interceptor, com.github.cc11001100.weavergirl.api.interceptor.CatchInterceptor {
+    private final Interceptor advice;
+    private final com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut catchPointcut;
+    /** Routes the caught throwable to every advice class the YAML declared. */
+    private final java.util.function.Consumer<MethodInvocation> exceptionRouter;
+
+    HandlerInterceptor(
+        Interceptor advice,
+        com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut catchPointcut,
+        java.util.function.Consumer<MethodInvocation> exceptionRouter) {
+      this.advice = advice;
+      this.catchPointcut = catchPointcut;
+      this.exceptionRouter = exceptionRouter;
+    }
+
+    @Override
+    public com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut[] catchPointcuts() {
+      return new com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut[] {catchPointcut};
+    }
+
+    @Override
+    public void onCatch(
+        com.github.cc11001100.weavergirl.api.interceptor.CatchInvocation invocation) {
+      // A CatchInvocation is not a MethodInvocation, so a small one is built from the catch
+      // context; the advice sees the caught throwable via onException.
+      try {
+        MethodInvocation methodInvocation =
+            MethodInvocation.describedBy(
+                invocation.getTargetClass(),
+                invocation.getMethodName(),
+                null,
+                null,
+                new Object[0]);
+        methodInvocation.setThrowable(invocation.getCaughtException());
+        exceptionRouter.accept(methodInvocation);
+      } catch (Throwable ignored) {
+        // The engine's dispatch isolates a faulty interceptor; keep that contract.
+      }
+    }
+
+    @Override
+    public void before(MethodInvocation invocation) {
+      advice.before(invocation);
+    }
+
+    @Override
+    public void after(MethodInvocation invocation) {
+      advice.after(invocation);
+    }
+
+    @Override
+    public void onException(MethodInvocation invocation) {
+      advice.onException(invocation);
+    }
+  }
+
+  /**
+   * Resolves the exception type {@code CatchPointcut.inClass} needs a {@code Class} for, falling
+   * back to {@code Throwable} when the name cannot be loaded: the woven advice still fires, and a
+   * wrong type only widens the match, never misses a real one.
+   */
+  @SuppressWarnings("unchecked")
+  private static Class<? extends Throwable> typedException(String exceptionTypeName) {
+    try {
+      Class<?> type = Class.forName(exceptionTypeName);
+      if (Throwable.class.isAssignableFrom(type)) {
+        return (Class<? extends Throwable>) type;
+      }
+    } catch (Throwable unloadable) {
+      // fall through
+    }
+    log.warn(
+        "handler() exception type '{}' could not be resolved; matching any Throwable",
+        exceptionTypeName);
+    return Throwable.class;
   }
 
   private Interceptor buildInterceptor(WeaverConfig.InterceptorConfig ic) {

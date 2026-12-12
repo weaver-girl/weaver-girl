@@ -581,14 +581,19 @@ public class PointcutExpression {
   /**
    * Creates a {@code handler(...)} pointcut expression.
    *
-   * <p><b>Semantics note (honest description):</b> this DSL keyword is a placeholder. In AspectJ,
-   * {@code handler(TypePattern)} matches exception-handler join points (catch blocks). This
-   * framework has no catch-block weaving strategy yet, so {@code handler(...)} does <b>not</b>
-   * match exception handlers. The current implementation matches any method literally named
-   * {@code "handler"} in any class; {@code exceptionType} is retained for display fidelity
-   * ({@link #toString()}) but does not participate in matching.
+   * <p>{@code handler(exceptionType)} matches exception-handler join points: a method that exits
+   * by throwing {@code exceptionType} (or one of its subclasses). Since 2026-12-12 it is
+   * <b>live</b> on the YAML/expression path — {@code YamlConfigLoader} turns it into a
+   * {@code AdviceMode.CATCH} definition whose {@code CatchPointcut} carries the exception type, so
+   * the configured advice receives the caught exception. It matches any class and method
+   * statically; the exception type is the selectivity and is checked at dispatch.
    *
-   * @param exceptionType the exception type (retained for display only)
+   * <p>The engine weaves the enclosing method and dispatches at its <em>exception exit</em> (the
+   * JVM offers no per-catch-block hook), so a throw the method catches internally is not reported
+   * here — that is the same limitation documented on {@code CatchInterceptor}. For a true
+   * instruction-level handler entry use the {@code CATCH} instruction probe.
+   *
+   * @param exceptionType the fully-qualified exception type to match
    * @return a HANDLER pointcut expression
    * @since 1.0.0
    */
@@ -1260,10 +1265,14 @@ public class PointcutExpression {
         return new Pointcut(
             buildClassMatcher(callClassPattern), buildMethodMatcher(callMethodPattern), this);
       case HANDLER:
-        // Placeholder semantics (see the handler() factory javadoc): no catch-block weaving
-        // exists yet, so this matches any method literally named "handler"; exceptionType is
-        // not consulted.
-        return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
+        // A handler join point is any catch of the declared exception type, in any class. The
+        // exception type is the selectivity, carried by {@link #getHandlerExceptionType()} and
+        // turned into a catch advice definition by the consumer (the definition builder picks
+        // AdviceMode.CATCH, and the interceptor's CatchPointcut carries the type). Matching any
+        // class/method here is what lets that definition weave the method that throws; the type
+        // filter happens at dispatch. (Before 2026-12-12 this matched a method literally named
+        // "handler", which silently never matched a real catch block.)
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case CFLOW:
       case CFLOW_BELOW:
       case WITHIN_CODE:
@@ -1329,10 +1338,14 @@ public class PointcutExpression {
         return new Pointcut(
             buildClassMatcher(callClassPattern), buildMethodMatcher(callMethodPattern), this);
       case HANDLER:
-        // Placeholder semantics (see the handler() factory javadoc): no catch-block weaving
-        // exists yet, so this matches any method literally named "handler"; exceptionType is
-        // not consulted.
-        return new Pointcut(ClassMatcher.any(), MethodMatcher.byName("handler"), this);
+        // A handler join point is any catch of the declared exception type, in any class. The
+        // exception type is the selectivity, carried by {@link #getHandlerExceptionType()} and
+        // turned into a catch advice definition by the consumer (the definition builder picks
+        // AdviceMode.CATCH, and the interceptor's CatchPointcut carries the type). Matching any
+        // class/method here is what lets that definition weave the method that throws; the type
+        // filter happens at dispatch. (Before 2026-12-12 this matched a method literally named
+        // "handler", which silently never matched a real catch block.)
+        return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case CFLOW:
       case CFLOW_BELOW:
       case WITHIN_CODE:

@@ -108,7 +108,11 @@ class PointcutExpressionTest {
     assertEquals(PointcutExpression.Type.HANDLER, handler.getType());
     assertEquals("java.io.IOException", handler.getHandlerExceptionType());
     assertEquals("handler(java.io.IOException)", handler.toString());
-    assertEquals(MethodMatcher.MatchType.EXACT_NAME, handler.toPointcut().getMethodMatcher().getMatchType());
+    // A handler matches any method statically (a catch of the declared type can be thrown by any
+    // method); the exception-type selectivity lives in the CatchPointcut the definition builder
+    // attaches, not in a method-name matcher. (Before 2026-12-12 this was EXACT_NAME "handler",
+    // a placeholder that never matched a real catch block.)
+    assertEquals(MethodMatcher.MatchType.ANY, handler.toPointcut().getMethodMatcher().getMatchType());
   }
 
   @Test
@@ -156,7 +160,7 @@ class PointcutExpressionTest {
             .getMethodMatcher()
             .getMatchType());
     assertEquals(
-        MethodMatcher.MatchType.EXACT_NAME,
+        MethodMatcher.MatchType.ANY,
         PointcutExpression.handler("java.io.IOException")
             .toPointcutWithClassScope(scope)
             .getMethodMatcher()

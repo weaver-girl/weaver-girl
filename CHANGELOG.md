@@ -65,6 +65,32 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 验证：`weaver-girl-weave` 267 测试、`weaver-girl-core` 1590 测试全绿（`-Djacoco/checkstyle/spotbugs.skip`）。
 
+## Unreleased — `handler(E)` 切点真正织入 catch (2026-12-12)
+
+切点表达式 `handler(exceptionType)` 一直是**占位**：`toPointcut()` 返回
+`Pointcut(any, byName("handler"))`，只匹配名为 `handler` 的方法，永远匹配不到真正的 catch 块——而这在
+能力矩阵里只是「文档差异」，对使用者是**静默错误**。底座本身早有完整的 `CatchInterceptor` /
+`CatchAdvice` / `AdviceMode.CATCH`，只是 YAML 表达式路径没接上。
+
+本轮接通：
+
+- `PointcutExpression.handler(E)` 的 `toPointcut()/toPointcutWithClassScope()` 改为 `(any, any)`
+  静态匹配——异常类型才是唯一选择性（AspectJ 语义：catch 可以发生在任何方法里）。
+- `YamlConfigLoader` 在表达式类型为 `HANDLER` 时改走 `registerHandlerExpression`：构造一个同时实现
+  `Interceptor` 与 `CatchInterceptor` 的 `HandlerInterceptor`，其 `CatchPointcut` 携带异常类型，定义
+  为 `AdviceMode.CATCH`。织入的 `CatchAdvice` 在方法异常退出时按 `CatchPointcut.matches` 命中，
+  把捕获的 throwable 经 `onException` 交给配置的 advice 类（before/around/after 声明的类都收到）。
+- 无异常类型的 `handler()` 明确跳过并告警（没有选择性）；类型名无法加载时回退 `Throwable`
+  （只会放宽匹配、绝不漏报）。
+
+**语义边界**：`handler(E)` 在**方法异常退出**时触发（JVM 没有逐 catch 块的钩子），所以方法内
+自行 `catch` 掉的 throw 不会报——这需要 `CATCH` 指令探针（逐 handler 入口）才能看到。已在
+`docs/pointcut-capability-matrix.md` 写明。
+
+验证：`weaver-girl-api` 970、`weaver-girl-weave` 267、`weaver-girl-core` 1593 测试全绿；checkstyle /
+spotbugs / japicmp 通过。真实进程（Corretto 21，YAML `handler(java.lang.IllegalStateException)`）确认
+advice 收到 `IllegalStateException: boom-from-app`，且应用自身的 `catch` 仍正常运行（异常未被吞）。
+
 ## Unreleased — 调用点族与字段族的成本收窄 (2026-12-12)
 
 `InstructionProbe` 的 javadoc 警告过调用点族（`CALL_ARGS`/`CALL_RETURN`/`CALL_THROW`）与

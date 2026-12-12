@@ -555,4 +555,52 @@ class YamlConfigLoaderTest {
     }
   }
 
+  /**
+   * A {@code handler(exceptionType)} expression is a real catch advice definition, not the old
+   * "match a method named handler" placeholder.
+   */
+  @Test
+  void handlerExpressionRegistersARealCatchDefinition() {
+    RecordingCatchAdvice.raised.clear();
+    String yaml =
+        "interceptors:\n"
+            + "  - pointcut: 'handler(java.lang.IllegalStateException)'\n"
+            + "    before: '" + RecordingCatchAdvice.class.getName() + "'\n";
+    loader.loadFromString(yaml, registry);
+
+    assertEquals(1, registry.getAllDefinitions().size());
+    InterceptorDefinition def = registry.getAllDefinitions().get(0);
+    assertEquals(
+        InterceptorDefinition.AdviceMode.CATCH,
+        def.getAdviceMode(),
+        "a handler expression must weave catch advice, not standard");
+    assertTrue(
+        def.getInterceptor() instanceof com.github.cc11001100.weavergirl.api.interceptor
+            .CatchInterceptor,
+        "the interceptor must be a CatchInterceptor so the catch dispatch matches it");
+    com.github.cc11001100.weavergirl.api.interceptor.CatchInterceptor catchInterceptor =
+        (com.github.cc11001100.weavergirl.api.interceptor.CatchInterceptor) def.getInterceptor();
+    com.github.cc11001100.weavergirl.api.pointcut.CatchPointcut[] pointcuts =
+        catchInterceptor.catchPointcuts();
+    assertEquals(1, pointcuts.length);
+
+    // It matches the declared exception, and not an unrelated Throwable.
+    assertTrue(
+        pointcuts[0].matches(getClass(), "anything", IllegalStateException.class),
+        "a handler(java.lang.IllegalStateException) must match that exception type");
+    assertFalse(
+        pointcuts[0].matches(getClass(), "anything", java.io.IOException.class),
+        "a handler must not match an unrelated exception type");
+
+    // onCatch forwards to the configured advice's onException with the throwable set.
+    com.github.cc11001100.weavergirl.api.interceptor.CatchInvocation invocation =
+        new com.github.cc11001100.weavergirl.api.interceptor.CatchInvocation(
+            getClass(), "work", new IllegalStateException("boom"));
+    catchInterceptor.onCatch(invocation);
+    assertEquals(1, RecordingCatchAdvice.raised.size());
+    assertTrue(
+        RecordingCatchAdvice.raised.get(0) instanceof IllegalStateException,
+        "the advice must receive the caught throwable: " + RecordingCatchAdvice.raised);
+  }
+
 }

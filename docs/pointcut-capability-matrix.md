@@ -16,7 +16,7 @@ were missing before this review.
 | `call(ret Class.method(params))` | call site — alias of execution here (no call-site weaving) | supported (documented alias) |
 | `within(pkg..)` | class in a package subtree | supported (`..` and `*`) |
 
-| `handler(Exception)` | catch block | supported (matches `handler` methods today; see the factory javadoc) |
+| `handler(Exception)` | catch block | **added 2026-12-12**: a `handler(E)` expression registers a `AdviceMode.CATCH` definition whose `CatchPointcut` carries `E`; the woven method's exception exit dispatches to the configured advice's `onException`. See the note below on its method-exit semantics |
 | `@annotation(Ann)` | annotated method | supported |
 | `@within(Ann)` | class annotated | supported |
 | `@target(Ann)` | target annotated (runtime) | supported |
@@ -53,11 +53,17 @@ were missing before this review.
   container here; use `@within`/`within` for Spring beans.
 
 > **Read "supported" as "syntax accepted, semantics as stated here" — not "identical to AspectJ".**
-> The designators above parse and match, but `call` (execution alias), `handler` (matches a method
-> named `handler`, not a catch block), `bean` (class-name match), `get`/`set` (accessor-method
-> weaving), and `if()` (unknown conditions evaluate to true) each carry a documented difference.
-> A plugin that needs the exact AspectJ semantics must use the annotation/`FieldPointcut` API or an
-> `@Around` hook.
+> The designators above parse and match, but `call` (execution alias), `handler` (
+> method-<em>exit</em> exception dispatch, not per-catch-block entry — see below), `bean` (class-name
+> match), `get`/`set` (accessor-method weaving), and `if()` (unknown conditions evaluate to true) each
+> carry a documented difference. A plugin that needs the exact AspectJ semantics must use the
+> annotation/`FieldPointcut` API or an `@Around` hook.
+>
+> **`handler(E)` note (2026-12-12).** It fires when a matched method exits by throwing `E` (or a
+> subclass); the engine weaves the enclosing method and dispatches at its exception exit because the
+> JVM offers no per-catch-block hook. So a throw the method catches *internally* is not reported by
+> `handler(E)` (it never exits the method) — use the `CATCH` instruction probe for true handler-entry
+> reporting. A `handler(E)` with no exception type is skipped (no selectivity).
 
 ## Not covered, and why
 
