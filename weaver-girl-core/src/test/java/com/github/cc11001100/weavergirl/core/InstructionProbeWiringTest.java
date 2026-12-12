@@ -120,7 +120,10 @@ class InstructionProbeWiringTest {
   }
 
   private RecordingProbe installProbe(InstructionProbe.Event... events) {
-    RecordingProbe probe = new RecordingProbe(events);
+    return installProbe(new RecordingProbe(events));
+  }
+
+  private RecordingProbe installProbe(InstructionProbe probe) {
     // A no-op definition only for its selection side effect: retransformNewlyMatching() visits a
     // class only when the registry selects it, and ProbeTarget must be visited so the probe
     // weavers run on it.
@@ -135,7 +138,7 @@ class InstructionProbeWiringTest {
     InstructionProbeHooks.setProbes(new InstructionProbe[] {probe});
     installedTransformer = new WeaverTransformer(registry);
     installedTransformer.install(instrumentation, true);
-    return probe;
+    return probe instanceof RecordingProbe ? (RecordingProbe) probe : null;
   }
 
   @Test
@@ -719,6 +722,43 @@ class InstructionProbeWiringTest {
     assertTrue(
         probe.events.stream().anyMatch(e -> e.startsWith("CALL_ARGS:null:")),
         "a call site's arguments must reach the probe: " + put(probe.events));
+  }
+
+  /** A RecordingProbe that narrows its call-site family to one named callee. */
+  private static class NarrowingProbe extends RecordingProbe {
+    private final InstructionProbe.Callee[] callees;
+
+    NarrowingProbe(Event[] families, InstructionProbe.Callee[] callees) {
+      super(families);
+      this.callees = callees;
+    }
+
+    @Override
+    public InstructionProbe.Callee[] calleeNarrowing() {
+      return callees;
+    }
+  }
+
+  @Test
+  void aCalleeNarrowingBoundsTheCallSiteFamilyToOneCallee() {
+    InstructionProbe.Callee parseInt =
+        new InstructionProbe.Callee("java.lang.Integer", "parseInt", "(Ljava/lang/String;)I");
+    RecordingProbe probe =
+        installProbe(
+            new NarrowingProbe(
+                new InstructionProbe.Event[] {InstructionProbe.Event.CALL_ARGS},
+                new InstructionProbe.Callee[] {parseInt}));
+
+    // parseThenLength calls Integer.parseInt AND String.length; the narrowing must report only
+    // the named callee.
+    assertEquals(1234 + 4, new ProbeTarget().parseThenLength("1234"));
+
+    assertTrue(
+        probe.events.stream().anyMatch(e -> e.contains("java.lang.Integer#parseInt")),
+        "the named callee must be reported: " + put(probe.events));
+    assertTrue(
+        probe.events.stream().noneMatch(e -> e.contains("#length")),
+        "a callee outside the narrowing must not be woven or reported: " + put(probe.events));
   }
 
   @Test

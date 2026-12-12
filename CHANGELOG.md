@@ -65,6 +65,28 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 验证：`weaver-girl-weave` 267 测试、`weaver-girl-core` 1590 测试全绿（`-Djacoco/checkstyle/spotbugs.skip`）。
 
+## Unreleased — 调用点族与字段族的成本收窄 (2026-12-12)
+
+`InstructionProbe` 的 javadoc 警告过调用点族（`CALL_ARGS`/`CALL_RETURN`/`CALL_THROW`）与
+`FIELD_ACCESS` 无法按目标收窄：一个 wildcard 类上一开探针，就会把类内**每一次调用 / 每一次字段访问**
+都包一层，成本只由 `wants` 兜底。这就是真实应用的「成本悬崖」。
+
+新增两个**可选收窄提示**（默认 null = 历史行为「任意」，已有探针零变化）：
+
+- `InstructionProbe#calleeNarrowing()` —— 返回一个或多个 `Callee(owner, name, descriptor)`，把
+  调用点族只织入这些被调方。引擎在安装期（非热路径）把每个探针的收窄展成若干 `CallArgsWeaver.Plan`
+  / `CallReturnWeaver.Plan`，所以只想看一个 JDK 调用参数的探针不再让整类每个调用都被包裹。
+- `InstructionProbe#fieldNarrowing()` —— 返回 `FieldSelector(owner, name)`，把 `FIELD_ACCESS`
+  只织入这些字段（空数组 = 什么也不织，null = 任意字段）。
+
+`CallReturnWeaver.Plan` 补了 `calleeOwner/calleeName/calleeDescriptor` 访问器（只读收窄路径要重建
+throw-only plan）。回归：`InstructionProbeWiringTest#aCalleeNarrowingBoundsTheCallSiteFamilyToOneCallee`
+断言 `Integer.parseInt` 被报、同方法的 `String.length` 既不被织也不被报。
+
+验证：`weaver-girl-weave` 267、`weaver-girl-core` 1592 测试全绿；checkstyle/spotbugs/japicmp 通过；
+真实进程（Corretto 21，打包 agent + 第三方插件，`Callee(java.lang.Integer, parseInt, …)` 收窄）确认
+只报 `Integer.parseInt`，`String.length` 未被织入，结果值正确。
+
 ## 1.1.0 — the IAST integration gaps closed (2026-12-10)
 
 open-iast（产品侧 IAST）接入本底座时提交了六条缺口（`open-iast-java-agent/docs/weaver-girl-requirements.md`），

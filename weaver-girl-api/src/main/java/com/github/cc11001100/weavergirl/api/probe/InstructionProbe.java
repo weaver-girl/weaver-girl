@@ -200,6 +200,130 @@ public interface InstructionProbe {
   Event[] events();
 
   /**
+   * The callees whose call sites this probe cares about, for {@link Event#CALL_ARGS},
+   * {@link Event#CALL_RETURN} and {@link Event#CALL_THROW}.
+   *
+   * <p>The call-site families cannot be narrowed by a method plan: a call to any callee can appear
+   * in any method. Without this, a probe that wants the arguments of one JDK call forces the
+   * caller of every call in the class to be wrapped — a large cost on a hot application. Returning
+   * one or more selectors here bounds the weave to those callees. The default, {@code null}, keeps
+   * the historical "every call site" behaviour, so an existing probe is unchanged.
+   *
+   * <p>This is a hint, not a qualification: the probe's {@link #wants} still decides the classes,
+   * and (like every family) the hook fires only for the callees that match here.
+   *
+   * @return the callees to narrow to, or null for any callee
+   * @since 1.1.0
+   */
+  default Callee[] calleeNarrowing() {
+    return null;
+  }
+
+  /**
+   * The fields whose accesses this probe cares about, for {@link Event#FIELD_ACCESS}.
+   *
+   * <p>A field family with no narrowing observes every {@code getfield}/{@code putfield} in the
+   * class. Returning selectors here bounds the weave to those fields; an empty array observes
+   * nothing (use {@code null} for "any field", the default).
+   *
+   * @return the fields to narrow to, or null for any field
+   * @since 1.1.0
+   */
+  default FieldSelector[] fieldNarrowing() {
+    return null;
+  }
+
+  /**
+   * One callee a call-site family narrows to.
+   *
+   * @since 1.1.0
+   */
+  final class Callee {
+    private final String owner;
+    private final String name;
+    private final String descriptor;
+
+    /**
+     * Creates a callee selector.
+     *
+     * @param owner the callee's dotted owner, for example {@code "java.lang.Runtime"}; null for any
+     * @param name the callee's method name; null for any (but never matches a constructor)
+     * @param descriptor the callee's JVM descriptor, or null for any overload
+     */
+    public Callee(String owner, String name, String descriptor) {
+      this.owner = owner;
+      this.name = name;
+      this.descriptor = descriptor;
+    }
+
+    /**
+     * The callee's dotted owner, or null for any.
+     *
+     * @return the owner
+     */
+    public String owner() {
+      return owner;
+    }
+
+    /**
+     * The callee's method name, or null for any.
+     *
+     * @return the name
+     */
+    public String name() {
+      return name;
+    }
+
+    /**
+     * The callee's JVM descriptor, or null for any overload.
+     *
+     * @return the descriptor
+     */
+    public String descriptor() {
+      return descriptor;
+    }
+  }
+
+  /**
+   * One field a {@link Event#FIELD_ACCESS} family narrows to.
+   *
+   * @since 1.1.0
+   */
+  final class FieldSelector {
+    private final String owner;
+    private final String name;
+
+    /**
+     * Creates a field selector.
+     *
+     * @param owner the declaring class's dotted name, or null for any declaring class
+     * @param name the field's name, or null for any field
+     */
+    public FieldSelector(String owner, String name) {
+      this.owner = owner;
+      this.name = name;
+    }
+
+    /**
+     * The declaring class's dotted name, or null for any.
+     *
+     * @return the owner
+     */
+    public String owner() {
+      return owner;
+    }
+
+    /**
+     * The field's name, or null for any.
+     *
+     * @return the name
+     */
+    public String name() {
+      return name;
+    }
+  }
+
+  /**
    * Called for each selected event.
    *
    * <p>{@code methodName} is populated for the families whose weaver carries it: arithmetic,

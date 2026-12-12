@@ -75,14 +75,19 @@ engine-internal until this round. A plugin now reaches them through two small in
     instruction as three extra "calls".
 
   `LineWeaver` gained the `(String,int)` hook form so a line arrives with its method. The
-  call-site families report per callee and cannot be narrowed by a plan, so their cost is bounded
-  by the probe's `wants` matcher rather than by a descriptor.
+  call-site families report per callee; a probe bounds them with
+  `InstructionProbe#calleeNarrowing()` (one or more `Callee(owner, name, descriptor)`), so a
+  probe that wants the arguments of one JDK call no longer forces every call in the class to be
+  wrapped. The default (null) keeps "any callee", so an existing probe is unchanged; an unrequested
+  family still stays unrequested.
   
   Since 2026-12-12 the last instruction family is reachable too: `FIELD_ACCESS` reports each
   `getfield`/`putfield` (and static form) with the field's identity, opcode and value, **read-only**
   — a probe can never change what a field receives (a field interceptor still owns replacement).
   `FieldAccessWeaver` grew an optional `observeHook` and a plan whose owner/name may both be null,
-  so one weave observes every field of a selected class.
+  so one weave observes every field of a selected class. A probe bounds it with
+  `InstructionProbe#fieldNarrowing()` (`FieldSelector(owner, name)`), the same shape as the callee
+  narrowing; the default observes every field access in an accepted class.
   
   The `events()` snapshot is taken **once at registration**, not per event: a probe that returns a
   fresh array each call would otherwise allocate on every reported instruction, and a probe whose

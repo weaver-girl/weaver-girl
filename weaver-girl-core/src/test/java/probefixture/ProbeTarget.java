@@ -110,6 +110,12 @@ public class ProbeTarget {
     return value.length();
   }
 
+  /** Two different callees in one body, so a callee narrowing can be told apart. */
+  public int parseThenLength(String value) {
+    int parsed = Integer.parseInt(value);
+    return parsed + value.length();
+  }
+
   public String callWithReturn(String value) {
     return String.valueOf(value);
   }

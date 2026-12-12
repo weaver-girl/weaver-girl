@@ -104,6 +104,36 @@ public final class CallReturnWeaver {
       }
       return calleeDescriptor == null || calleeDescriptor.equals(descriptor);
     }
+
+    /**
+     * The callee's internal owner name, or null for any.
+     *
+     * @return the owner
+     * @since 1.1.0
+     */
+    public String calleeOwner() {
+      return calleeOwner;
+    }
+
+    /**
+     * The callee's method name, or null for any.
+     *
+     * @return the name
+     * @since 1.1.0
+     */
+    public String calleeName() {
+      return calleeName;
+    }
+
+    /**
+     * The callee's JVM descriptor, or null for any.
+     *
+     * @return the descriptor
+     * @since 1.1.0
+     */
+    public String calleeDescriptor() {
+      return calleeDescriptor;
+    }
   }
 
   /**

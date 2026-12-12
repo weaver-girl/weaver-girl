@@ -583,54 +583,71 @@ public class WeaverTransformer {
     // should say so through its `wants` matcher, which is the only lever it has.
     if (wanted.contains(
         com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_ARGS)) {
-      engine.addExtraWeaver(
-          (internalName, loader, loaded, classFile) ->
-              acceptsAny.test(internalName)
-                  ? com.github.cc11001100.weavergirl.weave.CallArgsWeaver.weave(
-                      classFile,
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Target(
-                              null, null)),
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan(
-                              null, null, null, hookOwner, "callArgs")))
-                  : classFile);
+      final java.util.List<com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan> callArgsPlans =
+          callArgsPlans(probes, hookOwner, com.github.cc11001100.weavergirl.api.probe
+              .InstructionProbe.Event.CALL_ARGS);
+      if (!callArgsPlans.isEmpty()) {
+        engine.addExtraWeaver(
+            (internalName, loader, loaded, classFile) ->
+                acceptsAny.test(internalName)
+                    ? com.github.cc11001100.weavergirl.weave.CallArgsWeaver.weave(
+                        classFile,
+                        java.util.Collections.singletonList(
+                            new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Target(
+                                null, null)),
+                        callArgsPlans)
+                    : classFile);
+      }
     }
     if (wanted.contains(
         com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_RETURN)) {
-      engine.addExtraWeaver(
-          (internalName, loader, loaded, classFile) ->
-              acceptsAny.test(internalName)
-                  ? com.github.cc11001100.weavergirl.weave.CallReturnWeaver.weave(
-                      classFile,
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Target(
-                              null, null)),
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
-                              null, null, null, hookOwner, "callReturn",
-                              // The throw report rides on the same weaver: the wrapper that
-                              // parks the return value is the wrapper that observes the throw.
-                              wanted.contains(
-                                  com.github.cc11001100.weavergirl.api.probe.InstructionProbe
-                                      .Event.CALL_THROW) ? "callThrow" : null)))
-                  : classFile);
+      final java.util.List<com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan>
+          returnPlans =
+              callReturnPlans(
+                  probes,
+                  hookOwner,
+                  // The throw report rides on the same weaver: the wrapper that parks the return
+                  // value is the wrapper that observes the throw.
+                  wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe
+                      .Event.CALL_THROW));
+      if (!returnPlans.isEmpty()) {
+        engine.addExtraWeaver(
+            (internalName, loader, loaded, classFile) ->
+                acceptsAny.test(internalName)
+                    ? com.github.cc11001100.weavergirl.weave.CallReturnWeaver.weave(
+                        classFile,
+                        java.util.Collections.singletonList(
+                            new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Target(
+                                null, null)),
+                        returnPlans)
+                    : classFile);
+      }
     } else if (wanted.contains(
         com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_THROW)) {
-      // A probe that wants only the throw path still needs the same wrapper; its return hook is
-      // a no-op landing point, so no CALL_RETURN event is produced.
-      engine.addExtraWeaver(
-          (internalName, loader, loaded, classFile) ->
-              acceptsAny.test(internalName)
-                  ? com.github.cc11001100.weavergirl.weave.CallReturnWeaver.weave(
-                      classFile,
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Target(
-                              null, null)),
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
-                              null, null, null, hookOwner, "callReturnIgnored", "callThrow")))
-                  : classFile);
+      // A probe that wants only the throw path still needs the same wrapper; it is narrowed the
+      // same way, but its return hook is a no-op landing point, so no CALL_RETURN event fires.
+      final java.util.List<com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan>
+          throwOnlyPlans = callReturnPlans(probes, hookOwner, false);
+      final java.util.List<com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan>
+          throwPlans = new java.util.ArrayList<>(throwOnlyPlans.size());
+      for (com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan plan : throwOnlyPlans) {
+        throwPlans.add(
+            new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
+                plan.calleeOwner(), plan.calleeName(), plan.calleeDescriptor(),
+                hookOwner, "callReturnIgnored", "callThrow"));
+      }
+      if (!throwPlans.isEmpty()) {
+        engine.addExtraWeaver(
+            (internalName, loader, loaded, classFile) ->
+                acceptsAny.test(internalName)
+                    ? com.github.cc11001100.weavergirl.weave.CallReturnWeaver.weave(
+                        classFile,
+                        java.util.Collections.singletonList(
+                            new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Target(
+                                null, null)),
+                        throwPlans)
+                    : classFile);
+      }
     }
     final com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener[] listeners =
         ClassDependencyHooks.listeners();
@@ -712,18 +729,18 @@ public class WeaverTransformer {
     }
     if (wanted.contains(
         com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.FIELD_ACCESS)) {
-      // Every field access in an accepted class is observed. The plan names no field, so the
-      // weaver attaches an observation to each getfield/putfield and the probe's `wants` matcher
-      // is the only narrowing (as with the call-site families).
-      engine.addExtraWeaver(
-          (internalName, loader, loaded, classFile) ->
-              acceptsAny.test(internalName)
-                  ? com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.weave(
-                      classFile,
-                      java.util.Collections.singletonList(
-                          new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
-                              (String) null, (String) null, hookOwner, null, null, "fieldAccess")))
-                  : classFile);
+      // A probe may narrow to specific fields (fieldNarrowing); the default (null) observes every
+      // field access in an accepted class, as before.
+      final java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan>
+          fieldPlans = fieldAccessPlans(probes, hookOwner);
+      if (!fieldPlans.isEmpty()) {
+        engine.addExtraWeaver(
+            (internalName, loader, loaded, classFile) ->
+                acceptsAny.test(internalName)
+                    ? com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.weave(
+                        classFile, fieldPlans)
+                    : classFile);
+      }
     }
   }
 
@@ -909,6 +926,203 @@ public class WeaverTransformer {
         }
       } catch (Throwable ignored) {
         // A probe that cannot decide must not stop the transform; skip it.
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether any probe asks for a family by name.
+   *
+   * <p>Used when a family is only woven if some probe declared it; the narrowing helpers read the
+   * family and then collect the selectors, so an unrequested family stays unrequested even when
+   * other probes registered.
+   */
+  private static boolean anyProbeWantsFamily(
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes,
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event family) {
+    for (int i = 0; i < probes.length; i++) {
+      try {
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared =
+            probes[i].events();
+        if (declared == null) {
+          continue;
+        }
+        for (int e = 0; e < declared.length; e++) {
+          if (declared[e] == family) {
+            return true;
+          }
+        }
+      } catch (Throwable ignored) {
+        // A probe that cannot decide must not stop the transform; skip it.
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Builds the call-site plans from the probes that declared one of {@code families}, narrowed by
+   * each probe's {@link com.github.cc11001100.weavergirl.api.probe.InstructionProbe#calleeNarrowing}.
+   *
+   * <p>A probe that returns {@code null} keeps the historical "any callee" behaviour: one
+   * wildcard plan is emitted. A probe that names callees contributes one plan per named callee, so
+   * a hot application is woven only where the probe actually cares. When no plan results (every
+   * probe narrowed to nothing), the call-site family is not woven at all.
+   */
+  private static java.util.List<com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan>
+      callArgsPlans(
+          com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes,
+          final String hookOwner,
+          com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event... families) {
+    java.util.List<com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan> plans =
+        new java.util.ArrayList<>();
+    for (int i = 0; i < probes.length; i++) {
+      if (!declaresAny(probes[i], families)) {
+        continue;
+      }
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Callee[] narrowed;
+      try {
+        narrowed = probes[i].calleeNarrowing();
+      } catch (Throwable ignored) {
+        narrowed = null;
+      }
+      if (narrowed == null || narrowed.length == 0) {
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan(
+                null, null, null, hookOwner, "callArgs"));
+        continue;
+      }
+      for (int c = 0; c < narrowed.length; c++) {
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Callee callee = narrowed[c];
+        if (callee == null) {
+          continue;
+        }
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.CallArgsWeaver.Plan(
+                callee.owner() == null ? null : callee.owner().replace('.', '/'),
+                callee.name(),
+                callee.descriptor(),
+                hookOwner,
+                "callArgs"));
+      }
+    }
+    return plans;
+  }
+
+  /**
+   * Builds the call-return plans from the probes that declared {@link
+   * com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event#CALL_RETURN} (or
+   * {@code CALL_THROW}), narrowed by {@code calleeNarrowing}.
+   */
+  private static java.util.List<com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan>
+      callReturnPlans(
+          com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes,
+          final String hookOwner,
+          final boolean alsoThrow) {
+    java.util.List<com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan> plans =
+        new java.util.ArrayList<>();
+    for (int i = 0; i < probes.length; i++) {
+      if (!declaresAny(
+          probes[i],
+          com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_RETURN,
+          com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL_THROW)) {
+        continue;
+      }
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Callee[] narrowed;
+      try {
+        narrowed = probes[i].calleeNarrowing();
+      } catch (Throwable ignored) {
+        narrowed = null;
+      }
+      if (narrowed == null || narrowed.length == 0) {
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
+                null, null, null, hookOwner, "callReturn", alsoThrow ? "callThrow" : null));
+        continue;
+      }
+      for (int c = 0; c < narrowed.length; c++) {
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Callee callee = narrowed[c];
+        if (callee == null) {
+          continue;
+        }
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.CallReturnWeaver.Plan(
+                callee.owner() == null ? null : callee.owner().replace('.', '/'),
+                callee.name(),
+                callee.descriptor(),
+                hookOwner,
+                "callReturn",
+                alsoThrow ? "callThrow" : null));
+      }
+    }
+    return plans;
+  }
+
+  /**
+   * Builds the field-access plans from the probes that declared {@link
+   * com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event#FIELD_ACCESS}, narrowed by
+   * {@code fieldNarrowing}.
+   */
+  private static java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan>
+      fieldAccessPlans(
+          com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes,
+          final String hookOwner) {
+    java.util.List<com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan> plans =
+        new java.util.ArrayList<>();
+    for (int i = 0; i < probes.length; i++) {
+      if (!declaresAny(
+          probes[i], com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.FIELD_ACCESS)) {
+        continue;
+      }
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.FieldSelector[] narrowed;
+      try {
+        narrowed = probes[i].fieldNarrowing();
+      } catch (Throwable ignored) {
+        narrowed = null;
+      }
+      if (narrowed == null) {
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
+                (String) null, (String) null, hookOwner, null, null, "fieldAccess"));
+        continue;
+      }
+      for (int f = 0; f < narrowed.length; f++) {
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.FieldSelector field =
+            narrowed[f];
+        if (field == null) {
+          continue;
+        }
+        plans.add(
+            new com.github.cc11001100.weavergirl.weave.FieldAccessWeaver.Plan(
+                field.owner() == null ? null : field.owner().replace('.', '/'),
+                field.name(),
+                hookOwner,
+                null,
+                null,
+                "fieldAccess"));
+      }
+    }
+    return plans;
+  }
+
+  /** Whether a probe declared any of the given families. */
+  private static boolean declaresAny(
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe probe,
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event... families) {
+    com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event[] declared;
+    try {
+      declared = probe.events();
+    } catch (Throwable ignored) {
+      return false;
+    }
+    if (declared == null) {
+      return false;
+    }
+    for (int e = 0; e < declared.length; e++) {
+      for (int f = 0; f < families.length; f++) {
+        if (declared[e] == families[f]) {
+          return true;
+        }
       }
     }
     return false;
