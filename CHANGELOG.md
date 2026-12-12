@@ -4,6 +4,22 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — 追踪级调用事件 `Event.CALL` 接到插件 (2026-12-13)
+
+`CallWeaver`（callee 身份 + 每次调用耗时 nanoseconds + 抛出物）此前只能经引擎内部
+`setCallSitePlanner` 使用，插件面没有路径；而 `CALL_ARGS`/`CALL_RETURN`/`CALL_THROW` 只给值、不给耗时。
+慢调用归因、RPC/DB span 需要的正是「这次调用花了多久」。
+
+- 新 `InstructionProbe.Event.CALL`，走 `CallWeaver.FULL`：`callBefore(owner,name,desc)V`、
+  `callAfter(owner,name,desc,nanos)V`、`callThrew(owner,name,desc,t)V` 三个 landing 点，探针用
+  `opcode` 作为相位标签（0=before，1=after 带 elapsed，2=throw）。
+- 经 `calleeNarrowing()` 收窄（与其余调用点族一致），默认任意被调方。
+- 回归 `InstructionProbeWiringTest#theTraceGradeCallFamilyReportsBeforeAndAfterWithTiming`：
+  `Integer.parseInt` 收到 before(op 0)/after(op 1)，同方法的 `String.length` 因收窄不报。
+
+验证：`weaver-girl-api` 975 / `weaver-girl-weave` 267 / `weaver-girl-core` 1599 测试全绿；
+checkstyle / spotbugs / japicmp 通过。
+
 ## Unreleased — AI-native control (`weaver-girl-runtime-ai`) (2026-12-13)
 
 新增一个可选的 AI 原生能力：配置一个 OpenAI 兼容的模型凭证后，用**自然语言**下达指令，

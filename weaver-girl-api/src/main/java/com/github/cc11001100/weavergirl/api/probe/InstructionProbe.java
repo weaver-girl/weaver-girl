@@ -180,7 +180,30 @@ public interface InstructionProbe {
      *
      * @since 1.1.0
      */
-    FIELD_ACCESS
+    FIELD_ACCESS,
+
+    /**
+     * A method call a woven method makes, reported before and after with the callee's identity and
+     * the elapsed nanoseconds. This is {@code CallWeaver}'s FULL style — the trace-grade call
+     * event: {@code CALL_BEFORE} ({@code first}={@code owner#name}, {@code second}=descriptor,
+     * {@code opcode}=invocation opcode), {@code CALL_RETURN} (… plus {@code second}=elapsed nanos),
+     * and {@code CALL_THROW} (… plus the throwable). It differs from {@link #CALL_ARGS}/{@link
+     * #CALL_RETURN}/{@link #CALL_THROW} in carrying the per-call elapsed time, which is what a
+     * slow-call attribution and an RPC/DB span need; the argument-capture families give values but
+     * no timing.
+     *
+     * <p>To keep the two call-site families apart, this family reports only its own events (before/
+     * after/throw with timing), never the {@code CALL_ARGS}/value events; the hook landing point
+     * tags them so {@link #onEvent} can tell which side a report came from (see the
+     * {@code dispatch} contract below).
+     *
+     * <p><b>Selection.</b> Like the other call-site families this is reported per callee; the plan
+     * matches any callee, so its cost is bounded by the probe's {@code wants} matcher and its
+     * {@link #calleeNarrowing}.
+     *
+     * @since 1.2.0
+     */
+    CALL
   }
 
   /**

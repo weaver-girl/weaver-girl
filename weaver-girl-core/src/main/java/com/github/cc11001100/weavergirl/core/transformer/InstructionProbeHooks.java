@@ -525,6 +525,44 @@ public final class InstructionProbeHooks {
         thrown);
   }
 
+  // --- call (trace-grade): before / return-with-nanos / throw, from CallWeaver FULL ---
+
+  /** {@code CallWeaver} FULL before hook: the callee is about to run. */
+  public static void callBefore(String owner, String name, String descriptor) {
+    // The CALL family shares the CALL_RETURN/CALL_THROW event names so a probe sees one
+    // before/after/throw stream; the elapsed time only arrives on the after event (second=Long).
+    dispatch(
+        InstructionProbe.Event.CALL,
+        null,
+        null,
+        0,
+        owner.replace('/', '.') + "#" + name,
+        descriptor);
+  }
+
+  /** {@code CallWeaver} FULL after hook: the callee returned, with the elapsed nanoseconds. */
+  public static void callAfter(String owner, String name, String descriptor, long nanos) {
+    dispatch(
+        InstructionProbe.Event.CALL,
+        null,
+        null,
+        1,
+        owner.replace('/', '.') + "#" + name,
+        Long.valueOf(nanos));
+  }
+
+  /** {@code CallWeaver} FULL throw hook: the callee threw, with the throwable. */
+  public static void callThrew(
+      String owner, String name, String descriptor, Throwable thrown) {
+    dispatch(
+        InstructionProbe.Event.CALL,
+        null,
+        null,
+        2,
+        owner.replace('/', '.') + "#" + name,
+        thrown);
+  }
+
   // --- field access: (target, owner, name, descriptor, opcode, value) from FieldAccessWeaver ---
 
   /**

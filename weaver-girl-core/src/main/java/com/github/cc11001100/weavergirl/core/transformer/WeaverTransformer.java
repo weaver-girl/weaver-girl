@@ -649,6 +649,25 @@ public class WeaverTransformer {
                     : classFile);
       }
     }
+    // The trace-grade call family: CallWeaver FULL gives callee identity + elapsed nanoseconds +
+    // the throwable, which the argument-capture families do not (they report values, not timing).
+    // Narrowed by calleeNarrowing like the other call-site families.
+    if (wanted.contains(com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL)) {
+      final java.util.List<com.github.cc11001100.weavergirl.weave.CallWeaver.Plan> callPlans =
+          callPlans(probes, hookOwner);
+      if (!callPlans.isEmpty()) {
+        engine.addExtraWeaver(
+            (internalName, loader, loaded, classFile) ->
+                acceptsAny.test(internalName)
+                    ? com.github.cc11001100.weavergirl.weave.CallWeaver.weave(
+                        classFile,
+                        java.util.Collections.singletonList(
+                            new com.github.cc11001100.weavergirl.weave.CallWeaver.Target(
+                                null, null)),
+                        callPlans)
+                    : classFile);
+      }
+    }
     final com.github.cc11001100.weavergirl.api.probe.ClassDependencyListener[] listeners =
         ClassDependencyHooks.listeners();
     if (listeners.length > 0) {
@@ -1103,6 +1122,60 @@ public class WeaverTransformer {
       }
     }
     return plans;
+  }
+
+  /**
+   * Builds the trace-grade call plans ({@code CallWeaver} FULL) from the probes that declared
+   * {@code Event.CALL}, narrowed by each probe's {@code calleeNarrowing}. A probe that narrows to
+   * nothing contributes no plan; a probe that returns {@code null} keeps "any callee".
+   */
+  private static java.util.List<com.github.cc11001100.weavergirl.weave.CallWeaver.Plan> callPlans(
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe[] probes,
+      final String hookOwner) {
+    java.util.List<com.github.cc11001100.weavergirl.weave.CallWeaver.Plan> plans =
+        new java.util.ArrayList<>();
+    for (int i = 0; i < probes.length; i++) {
+      if (!declaresAny(
+          probes[i], com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Event.CALL)) {
+        continue;
+      }
+      com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Callee[] narrowed;
+      try {
+        narrowed = probes[i].calleeNarrowing();
+      } catch (Throwable ignored) {
+        narrowed = null;
+      }
+      if (narrowed == null || narrowed.length == 0) {
+        plans.add(fullCallPlan(null, null, null, hookOwner));
+        continue;
+      }
+      for (int c = 0; c < narrowed.length; c++) {
+        com.github.cc11001100.weavergirl.api.probe.InstructionProbe.Callee callee = narrowed[c];
+        if (callee != null) {
+          plans.add(
+              fullCallPlan(
+                  callee.owner() == null ? null : callee.owner().replace('.', '/'),
+                  callee.name(),
+                  callee.descriptor(),
+                  hookOwner));
+        }
+      }
+    }
+    return plans;
+  }
+
+  /** One {@code CallWeaver} FULL plan routing before/after/throw to the probe landing points. */
+  private static com.github.cc11001100.weavergirl.weave.CallWeaver.Plan fullCallPlan(
+      String calleeOwner, String calleeName, String calleeDescriptor, String hookOwner) {
+    return new com.github.cc11001100.weavergirl.weave.CallWeaver.Plan(
+        calleeOwner,
+        calleeName,
+        calleeDescriptor,
+        hookOwner,
+        "callBefore",
+        "callAfter",
+        "callThrew",
+        com.github.cc11001100.weavergirl.weave.CallWeaver.Style.FULL);
   }
 
   /** Whether a probe declared any of the given families. */

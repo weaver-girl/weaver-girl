@@ -740,6 +740,32 @@ class InstructionProbeWiringTest {
   }
 
   @Test
+  void theTraceGradeCallFamilyReportsBeforeAndAfterWithTiming() {
+    InstructionProbe.Callee parseInt =
+        new InstructionProbe.Callee("java.lang.Integer", "parseInt", "(Ljava/lang/String;)I");
+    RecordingProbe probe =
+        installProbe(
+            new NarrowingProbe(
+                new InstructionProbe.Event[] {InstructionProbe.Event.CALL},
+                new InstructionProbe.Callee[] {parseInt}));
+
+    assertEquals(1234 + 4, new ProbeTarget().parseThenLength("1234"));
+
+    // CALL uses opcode as a phase tag: 0 before, 1 after (second = elapsed nanos as a Long).
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CALL:null:0:") && e.contains("Integer#parseInt")),
+        "a call's before event must reach the probe: " + put(probe.events));
+    assertTrue(
+        probe.events.stream()
+            .anyMatch(e -> e.startsWith("CALL:null:1:") && e.contains("Integer#parseInt")),
+        "a call's after event (with elapsed) must reach the probe: " + put(probe.events));
+    assertTrue(
+        probe.events.stream().noneMatch(e -> e.contains("#length")),
+        "a callee outside the narrowing must not be reported: " + put(probe.events));
+  }
+
+  @Test
   void aCalleeNarrowingBoundsTheCallSiteFamilyToOneCallee() {
     InstructionProbe.Callee parseInt =
         new InstructionProbe.Callee("java.lang.Integer", "parseInt", "(Ljava/lang/String;)I");

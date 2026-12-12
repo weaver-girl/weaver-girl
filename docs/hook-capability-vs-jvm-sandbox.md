@@ -203,9 +203,10 @@ the call still returned `5` — i.e. the dispatcher is on a real native method's
    equivalent to the code lock are all in place. The engine-level CALL (`CallWeaver`, FULL style:
    callee identity + elapsed ns) and THROW (`ThrowWeaver`: every `athrow` with its source line) weavers
    are tested and available as `SelfTransformer` embed points (`setCallSitePlanner` /
-   `setThrowSitePlanner`). Their own tests (`CallWeaverTest`, `ThrowWeaverTest`) cover them; the one
-   thing not wired is a plugin-facing pointcut — `callSiteTracking` on `AbstractPlugin` keeps its
-   existing meaning (capture the *caller* of an intercepted method), and a call/throw-event opt-in
-   would be a separate API addition. Verified end to end on JDK 8/11/17/21 with the packed agent:
-   both an ordinary method hook and a JNI-fixture native hook fire, and the call returns its real
-   result.
+   `setThrowSitePlanner`). Since 2026-12-13 the trace-grade call event is plugin-facing too: the
+   `InstructionProbe.Event.CALL` family routes `CallWeaver` FULL to the probe landing points
+   (`callBefore` / `callAfter` / `callThrew`), so a probe sees a callee's identity and per-call
+   elapsed nanoseconds — what `CALL_ARGS`/`CALL_RETURN` do not carry. `callSiteTracking` on
+   `AbstractPlugin` keeps its existing meaning (capture the *caller* of an intercepted method).
+   Verified end to end on JDK 8/11/17/21 with the packed agent: both an ordinary method hook and a
+   JNI-fixture native hook fire, and the call returns its real result.
