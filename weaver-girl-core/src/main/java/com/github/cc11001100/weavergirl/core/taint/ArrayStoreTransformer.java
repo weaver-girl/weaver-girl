@@ -33,10 +33,28 @@ public final class ArrayStoreTransformer implements ClassFileTransformer {
   /** {@code (Object array, int index, Object element)V}. */
   private static final String HOOK = "(Ljava/lang/Object;ILjava/lang/Object;)V";
 
+  /**
+   * The property naming the package prefixes to weave, comma separated. Empty (the default) means
+   * every non-JDK class, which is a large surface: a store woven into a library's hot loop can
+   * change how the JIT compiles it. Real deployments name their application packages.
+   */
+  public static final String PACKAGES_PROPERTY = "weavergirl.taint.arrayStorePackages";
+
   private final boolean enabled;
+  private final String[] packagePrefixes;
 
   public ArrayStoreTransformer(boolean enabled) {
     this.enabled = enabled;
+    String configured = System.getProperty(PACKAGES_PROPERTY, "");
+    String[] parts = configured.split(",");
+    java.util.List<String> kept = new java.util.ArrayList<String>();
+    for (String part : parts) {
+      String trimmed = part.trim();
+      if (!trimmed.isEmpty()) {
+        kept.add(trimmed.replace('.', '/'));
+      }
+    }
+    this.packagePrefixes = kept.toArray(new String[0]);
   }
 
   @Override
@@ -55,6 +73,18 @@ public final class ArrayStoreTransformer implements ClassFileTransformer {
         || className.startsWith("jdk/")
         || className.startsWith("sun/")) {
       return null;
+    }
+    if (packagePrefixes.length > 0) {
+      boolean selected = false;
+      for (String prefix : packagePrefixes) {
+        if (className.startsWith(prefix)) {
+          selected = true;
+          break;
+        }
+      }
+      if (!selected) {
+        return null;
+      }
     }
     try {
       return weave(classfileBuffer);
