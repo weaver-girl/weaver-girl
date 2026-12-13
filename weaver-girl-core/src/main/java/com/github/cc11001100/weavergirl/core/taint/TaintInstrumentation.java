@@ -144,6 +144,12 @@ public final class TaintInstrumentation {
           .transform(new TaintTransformers.FilterStreamTransformer())
           .type(named("java.util.zip.ZipOutputStream"))
           .transform(new TaintTransformers.FilterStreamTransformer())
+          // Text readers: a line / UTF read returns a fresh String decoded from the stream it
+          // wraps, so the read has to inherit the stream's marks (R8).
+          .type(named("java.io.BufferedReader"))
+          .transform(new TaintTransformers.ReaderTransformer())
+          .type(named("java.io.DataInputStream"))
+          .transform(new TaintTransformers.ReaderTransformer())
           .installOn(instrumentation);
     } catch (Throwable ignored) {
       // number rendering and code-point streams are additive; string tracking still works
@@ -180,5 +186,105 @@ public final class TaintInstrumentation {
     } catch (Throwable ignored) {
       // fold hooks are optional; taint still works without them
     }
+
+    installArrayStore(instrumentation);
+
+    // Derived-number arithmetic: an application class's IADD/ISUB/… results are attacker-derived
+    // when an operand was parsed request data. Off by default (it costs a rewrite of every such
+    // instruction); enabled with -Dweavergirl.taint.derivedArithmetic=true.
+    if (Boolean.getBoolean(DerivedArithmeticTransformer.ENABLE_PROPERTY)) {
+      try {
+        final DerivedArithmeticTransformer arithmetic = new DerivedArithmeticTransformer(true);
+        instrumentation.addTransformer(arithmetic, true);
+        // The sweep below covers classes that are already loaded. A class defined later is picked
+        // up by the transformer when it loads — but only when the class loader asks for it before
+        // the loader defines it; the bench's own Shapes class is defined while starting up, before
+        // the taint (or application) instrumentation is in place for it, so it has to be
+        // retransformed explicitly. A daemon does one pass a little later, by which time the
+        // application's classes are all defined, and does not race the startup path.
+        final Instrumentation handle = instrumentation;
+        Thread sweep = new Thread(new Runnable() {
+          @Override
+          public void run() {
+            try {
+              Thread.sleep(2500);
+            } catch (InterruptedException ignored) {
+              Thread.currentThread().interrupt();
+              return;
+            }
+            sweepLoaded(handle, arithmetic);
+          }
+        }, "weaver-girl-derived-arithmetic-sweep");
+        sweep.setDaemon(true);
+        sweep.start();
+      } catch (Throwable ignored) {
+        // derived arithmetic is additive; the rest of taint still works without it
+      }
+    }
+  }
+
+  private static void installArrayStore(Instrumentation instrumentation) {
+    if (!Boolean.getBoolean(ArrayStoreTransformer.ENABLE_PROPERTY)) {
+      return;
+    }
+    try {
+      final ArrayStoreTransformer store = new ArrayStoreTransformer(true);
+      instrumentation.addTransformer(store, true);
+      final Instrumentation handle = instrumentation;
+      Thread sweep = new Thread(new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Thread.sleep(2500);
+          } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+            return;
+          }
+          for (Class<?> c : handle.getAllLoadedClasses()) {
+            if (excludedFromArithmetic(c.getName()) || c.getName().startsWith("java.")
+                || c.getName().startsWith("jdk.") || c.getName().startsWith("sun.")
+                || handle.isModifiableClass(c) == false) {
+              continue;
+            }
+            try {
+              handle.retransformClasses(c);
+            } catch (Throwable skipped) {
+              // one class refusing the rewrite must not stop the rest
+            }
+          }
+        }
+      }, "weaver-girl-array-store-sweep");
+      sweep.setDaemon(true);
+      sweep.start();
+    } catch (Throwable ignored) {
+      // array element marking is additive; the rest of taint still works without it
+    }
+  }
+
+  /** Retransforms every loaded class the derived-arithmetic transformer would weave. */
+  private static void sweepLoaded(Instrumentation instrumentation, DerivedArithmeticTransformer t) {
+    for (Class<?> c : instrumentation.getAllLoadedClasses()) {
+      if (!excludedFromArithmetic(c.getName()) && instrumentation.isModifiableClass(c)) {
+        try {
+          instrumentation.retransformClasses(c);
+        } catch (Throwable skipped) {
+          // one class refusing the rewrite must not stop the rest
+        }
+      }
+    }
+  }
+
+  /** Whether a loaded class is outside the derived-arithmetic rewrite's scope. */
+  private static boolean excludedFromArithmetic(String name) {
+    String internal = name.replace('.', '/');
+    return name.startsWith("java.")
+        || name.startsWith("jdk.")
+        || name.startsWith("sun.")
+        || name.startsWith("com.github.cc11001100.weavergirl.")
+        || name.startsWith("net.bytebuddy.")
+        || internal.startsWith("org/eclipse/jetty")
+        || internal.startsWith("h2/")
+        || internal.startsWith("com/h2database/")
+        || internal.startsWith("org/slf4j");
   }
 }

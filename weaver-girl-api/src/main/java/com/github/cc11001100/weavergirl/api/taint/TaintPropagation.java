@@ -399,12 +399,202 @@ public final class TaintPropagation {
     }
   }
 
+  /**
+   * {@code StringBuilder.append(int|long|float|double|boolean)}: a primitive overloaded below
+   * {@code append(Object)}, so the object advice never sees it. The rendered text window inherits
+   * the number's registry entry (parsed request data) and any derived registration (a value
+   * computed from it).
+   *
+   * @param builder the mutated builder
+   * @param appended the primitive, boxed by advice
+   * @param offset the builder length before the append
+   * @param appendedLength the text the primitive rendered to
+   * @since 1.1.0
+   */
+  public static void propagateAppendPrimitive(
+      CharSequence builder, Object appended, int offset, int appendedLength) {
+    if (builder == null || appended == null || offset < 0 || appendedLength <= 0) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    addSources(out, numberRanges(appended), appendedLength);
+    addSources(out, derivedRanges(appended), appendedLength);
+    addSources(out, derivedRangesDecimal(appended), appendedLength);
+    if (out.isEmpty()) {
+      return;
+    }
+    // Slide the whole-value window onto the text the append wrote.
+    for (int i = 0; i < out.size(); i++) {
+      TaintBridge.Range range = out.get(i);
+      out.set(i, new TaintBridge.Range(offset, offset + appendedLength, range.source));
+    }
+    TaintBridge.addRanges(builder, out);
+  }
+
+  /**
+   * {@code String.length()} (and the {@code CharSequence} widths behind it): the length is a
+   * number derived from attacker data. Every application that validates by length and then
+   * renders that length — {@code "id-" + raw.length()} — turns attacker bytes into a number that
+   * later reaches a sink, and the number has no identity to mark. Registering the result in the
+   * derived registry is what lets the render keep the flow.
+   *
+   * <p>Not recorded as request text: a sink receiving the raw {@code length()} result must not be
+   * told "this number is attacker text".
+   *
+   * @param length the length the receiver reported
+   * @param receiver the string whose length it is
+   * @since 1.1.0
+   */
+  public static void propagateLength(int length, Object receiver) {
+    if (receiver == null) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    collectSources(out, receiver, 0);
+    addSources(out, derivedRanges(receiver), 0);
+    if (out.isEmpty()) {
+      return;
+    }
+    ArrayList<String> labels = new ArrayList<String>();
+    for (TaintBridge.Range range : out) {
+      if (range.source != null && !labels.contains(range.source)) {
+        labels.add(range.source);
+      }
+    }
+    TaintBridge.tagDerived(length, labels);
+  }
+
   private static Long parseLongLenient(String text) {
     try {
       return Long.valueOf(Long.parseLong(text));
     } catch (NumberFormatException notAnInteger) {
       return null;
     }
+  }
+
+  /**
+   * Registers the integral result of a binary arithmetic step whose operand was request data: the
+   * value is derived from attacker input even though it is no longer the attacker's text (a length,
+   * a hash, a counter). Called from the follow-up render point, so an operation over a derived
+   * number that is then rendered back to text keeps the origin chain.
+   *
+   * <p>The rule is deliberately about <em>values</em>, not identity: {@code + * - / % ^} all
+   * produce bits, and the JVM checker records the fact keyed on the resulting number. It is not
+   * recorded as "request data" in the number registry — a sink judging a raw number must not treat
+   * a derived one as attacker text.
+   *
+   * @param result the primitive's value
+   * @param operands the operands of the step, boxed
+   * @since 1.1.0
+   */
+  public static void propagateDerived(long result, Object... operands) {
+    if (operands == null) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    for (Object operand : operands) {
+      collectNumberSources(out, operand, 0);
+      collectDerivedSources(out, operand);
+    }
+    if (out.isEmpty()) {
+      return;
+    }
+    ArrayList<String> labels = new ArrayList<String>();
+    for (TaintBridge.Range range : out) {
+      if (range.source != null) {
+        labels.add(range.source);
+      }
+    }
+    TaintBridge.tagDerived(result, labels);
+  }
+
+  /**
+   * {@link #propagateDerived} for a floating point result: the bit pattern goes into the decimal
+   * registry, which keeps float/double values apart from the integral key space.
+   *
+   * @param result the primitive's value
+   * @param operands the operands of the step, boxed
+   * @since 1.1.0
+   */
+  public static void propagateDerivedDecimal(double result, Object... operands) {
+    if (operands == null) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    for (Object operand : operands) {
+      collectNumberSources(out, operand, 0);
+      collectDerivedSources(out, operand);
+    }
+    if (out.isEmpty()) {
+      return;
+    }
+    ArrayList<String> labels = new ArrayList<String>();
+    for (TaintBridge.Range range : out) {
+      if (range.source != null) {
+        labels.add(range.source);
+      }
+    }
+    TaintBridge.tagDerivedDecimal(
+        Double.doubleToLongBits(result), labels);
+  }
+
+  /**
+   * The origin of a floating point value derived from request data; mirrors
+   * {@link #derivedRanges} over the decimal registry.
+   *
+   * @param value a boxed float or double
+   * @return the labels as ranges, or null
+   * @since 1.1.0
+   */
+  public static ArrayList<TaintBridge.Range> derivedRangesDecimal(Object value) {
+    if (value instanceof Float) {
+      float f = ((Float) value).floatValue();
+      // A float that came out of an int/long conversion (i2f/l2f) keeps the integral value's
+      // registration: the conversion itself produces no identity, so look the integral registry
+      // up when the float is an exact integer.
+      if (f == Math.rint(f) && !Float.isInfinite(f)) {
+        ArrayList<TaintBridge.Range> byIntegral = TaintBridge.lookupDerived((long) f);
+        if (byIntegral != null && !byIntegral.isEmpty()) {
+          return byIntegral;
+        }
+      }
+      // A float registered through the wide (double) path: its bit pattern is the double-promoted
+      // value. The float bit pattern is a second key the caller may have used.
+      ArrayList<TaintBridge.Range> byDouble = TaintBridge.lookupDerivedDecimal(
+          Double.doubleToLongBits(((Float) value).doubleValue()));
+      if (byDouble != null && !byDouble.isEmpty()) {
+        return byDouble;
+      }
+      return TaintBridge.lookupDerivedDecimal(Integer.toUnsignedLong(
+          Float.floatToRawIntBits(f)));
+    }
+    if (value instanceof Double) {
+      return TaintBridge.lookupDerivedDecimal(
+          Double.doubleToLongBits(((Double) value).doubleValue()));
+    }
+    return null;
+  }
+
+  /**
+   * The origin of a number derived from request data (see {@link #propagateDerived}), or null.
+   * Kept apart from {@link #numberRanges}: a derived value is not itself request text.
+   *
+   * @param value a boxed primitive or one of its wrapper types
+   * @return the labels as ranges, or null
+   * @since 1.1.0
+   */
+  public static ArrayList<TaintBridge.Range> derivedRanges(Object value) {
+    if (value instanceof Character) {
+      return TaintBridge.lookupDerived(((Character) value).charValue());
+    }
+    if (value instanceof Integer || value instanceof Long || value instanceof Short
+        || value instanceof Byte) {
+      return TaintBridge.lookupDerived(((Number) value).longValue());
+    }
+    if (value instanceof Boolean) {
+      return TaintBridge.lookupDerived(((Boolean) value).booleanValue() ? 1L : 0L);
+    }
+    return null;
   }
 
   /**
@@ -437,7 +627,7 @@ public final class TaintPropagation {
     }
     if (value instanceof Float) {
       return TaintBridge.lookupDecimal(Integer.toUnsignedLong(
-          Float.floatToIntBits(((Float) value).floatValue())));
+          Float.floatToRawIntBits(((Float) value).floatValue())));
     }
     if (value instanceof Double) {
       return TaintBridge.lookupDecimal(Double.doubleToLongBits(((Double) value).doubleValue()));
@@ -463,6 +653,38 @@ public final class TaintPropagation {
       return;
     }
     ArrayList<TaintBridge.Range> ranges = numberRanges(value);
+    if ((ranges == null || ranges.isEmpty())
+        && (value instanceof Float || value instanceof Double)) {
+      double d = ((Number) value).doubleValue();
+      if (d == Math.rint(d) && !Double.isInfinite(d)) {
+        // A float/double converted from a registered int/long keeps that origin (i2f/l2f).
+        ranges = TaintBridge.lookupNumber((long) d);
+      }
+    }
+    addSources(out, ranges, length);
+    // A number derived from request data (a length, an offset) is attacker-derived even though it
+    // is not registered as attacker text: rendering it back to a string must keep the flow.
+    addSources(out, derivedRanges(value), length);
+    addSources(out, derivedRangesDecimal(value), length);
+  }
+
+  /** Both derived registries (integral and floating) for one operand. */
+  private static void collectDerivedSources(
+      ArrayList<TaintBridge.Range> out, Object operand) {
+    for (ArrayList<TaintBridge.Range> ranges
+        : java.util.Arrays.asList(derivedRanges(operand), derivedRangesDecimal(operand))) {
+      if (ranges != null) {
+        for (TaintBridge.Range range : ranges) {
+          if (range.source != null && !hasSource(out, range.source)) {
+            out.add(new TaintBridge.Range(0, 0, range.source));
+          }
+        }
+      }
+    }
+  }
+
+  private static void addSources(
+      ArrayList<TaintBridge.Range> out, ArrayList<TaintBridge.Range> ranges, int length) {
     if (ranges == null) {
       return;
     }
@@ -813,6 +1035,43 @@ public final class TaintPropagation {
    * @param source the string it came from
    * @since 1.0.0
    */
+  /**
+   * {@code chars[i] = taintedChar} / {@code bytes[i] = taintedByte}: the written element is a
+   * primitive with no identity, but the array slot holds it. Mark the one-element window
+   * {@code [index, index+1)} so a later {@code new String(chars)} / window copy keeps the flow.
+   * The element's origin is the request's number registry (a {@code char} read from a String was
+   * registered by {@code charAt}, a {@code byte} by {@code getBytes}).
+   *
+   * @param array the array written to
+   * @param index the slot
+   * @param element the primitive written, boxed
+   * @since 1.1.0
+   */
+  public static void propagateElementWrite(Object array, int index, Object element) {
+    if (array == null || index < 0 || element == null) {
+      return;
+    }
+    int length = array instanceof char[] ? ((char[]) array).length
+        : array instanceof byte[] ? ((byte[]) array).length
+        : array instanceof Object[] ? ((Object[]) array).length : 0;
+    if (index >= length) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    addSources(out, numberRanges(element), 1);
+    addSources(out, derivedRanges(element), 1);
+    addSources(out, derivedRangesDecimal(element), 1);
+    ArrayList<TaintBridge.Range> labels = new ArrayList<TaintBridge.Range>(out.size());
+    for (TaintBridge.Range range : out) {
+      if (range.source != null) {
+        labels.add(new TaintBridge.Range(index, index + 1, range.source));
+      }
+    }
+    if (!labels.isEmpty()) {
+      TaintBridge.addRanges(array, labels);
+    }
+  }
+
   public static void propagateElementCodes(Object array, Object source) {
     if (array == null || source == null) {
       return;
@@ -913,7 +1172,7 @@ public final class TaintPropagation {
       TaintBridge.tagDecimal(Double.doubleToLongBits(((Double) value).doubleValue()), labels);
     } else if (value instanceof Float) {
       TaintBridge.tagDecimal(Integer.toUnsignedLong(
-          Float.floatToIntBits(((Float) value).floatValue())), labels);
+          Float.floatToRawIntBits(((Float) value).floatValue())), labels);
     } else if (value instanceof Number) {
       TaintBridge.tagNumber(((Number) value).longValue(), labels);
     }

@@ -108,22 +108,46 @@ public final class TaintConcat {
 
   private static void copyValue(
       ArrayList<TaintBridge.Range> out, Object value, String text, int offset) {
+    int length = text.length();
+    boolean any = false;
     List<TaintBridge.Range> ranges = TaintBridge.lookup(value);
-    if (ranges == null) {
+    if (ranges != null) {
+      for (TaintBridge.Range range : ranges) {
+        int start = range.start;
+        int end = range.end;
+        if (start >= end) {
+          // A non-CharSequence was tagged as a whole object: its textual form is the whole slice.
+          start = 0;
+          end = length;
+        }
+        start = Math.max(0, Math.min(start, length));
+        end = Math.max(0, Math.min(end, length));
+        if (start < end) {
+          out.add(new TaintBridge.Range(offset + start, offset + end, range.source));
+          any = true;
+        }
+      }
+    }
+    if (any || value == null) {
       return;
     }
-    for (TaintBridge.Range range : ranges) {
-      int start = range.start;
-      int end = range.end;
-      if (start >= end) {
-        // A non-CharSequence was tagged as a whole object: its textual form is the whole slice.
-        start = 0;
-        end = text.length();
-      }
-      start = Math.max(0, Math.min(start, text.length()));
-      end = Math.max(0, Math.min(end, text.length()));
-      if (start < end) {
-        out.add(new TaintBridge.Range(offset + start, offset + end, range.source));
+    // A bootstrapped concat of a primitive renders a boxed number: a parsed request number or
+    // one derived from request data. It carries no object identity, so the lookup above misses
+    // it; the number registries are the only origin left, and the rendered window is the whole
+    // slice of this argument.
+    List<TaintBridge.Range> numeric = TaintPropagation.numberRanges(value);
+    if (numeric == null || numeric.isEmpty()) {
+      numeric = TaintPropagation.derivedRanges(value);
+    }
+    if (numeric == null || numeric.isEmpty()) {
+      numeric = TaintPropagation.derivedRangesDecimal(value);
+    }
+    if (numeric == null) {
+      return;
+    }
+    for (TaintBridge.Range range : numeric) {
+      if (range.source != null) {
+        out.add(new TaintBridge.Range(offset, offset + length, range.source));
       }
     }
   }
@@ -135,6 +159,16 @@ public final class TaintConcat {
     }
     for (Object value : args) {
       List<TaintBridge.Range> ranges = TaintBridge.lookup(value);
+      if (ranges == null) {
+        // A primitive concat argument has no identity; its registries supply the fallback.
+        ranges = TaintPropagation.numberRanges(value);
+        if (ranges == null || ranges.isEmpty()) {
+          ranges = TaintPropagation.derivedRanges(value);
+        }
+        if (ranges == null || ranges.isEmpty()) {
+          ranges = TaintPropagation.derivedRangesDecimal(value);
+        }
+      }
       if (ranges == null) {
         continue;
       }

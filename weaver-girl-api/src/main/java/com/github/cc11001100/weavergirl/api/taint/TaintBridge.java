@@ -174,6 +174,18 @@ public final class TaintBridge {
     final HashMap<Long, ArrayList<Range>> numbers = new HashMap<Long, ArrayList<Range>>();
     /** Floating point primitives: their bit patterns share a space of their own. */
     final HashMap<Long, ArrayList<Range>> decimals = new HashMap<Long, ArrayList<Range>>();
+    /**
+     * Integral values produced by an arithmetic operation over request data (see
+     * {@link #tagDerived}). Kept apart from {@link #numbers} because "derived from request data"
+     * is a weaker fact than "this number is request data": a sink that would judge a raw number
+     * must not treat a hash of it as attacker text.
+     */
+    final HashMap<Long, ArrayList<Range>> derived = new HashMap<Long, ArrayList<Range>>();
+    /**
+     * Floating point values produced by an arithmetic operation over request data: the bit
+     * pattern is the key, kept apart from {@link #derived}'s integral space.
+     */
+    final HashMap<Long, ArrayList<Range>> derivedDecimals = new HashMap<Long, ArrayList<Range>>();
     /** Derived objects that re-export an intermediary's marks (a buffer's bytes, a filter stream). */
     final IdentityHashMap<Object, ArrayList<Range>> vias =
         new IdentityHashMap<Object, ArrayList<Range>>();
@@ -1353,6 +1365,125 @@ public final class TaintBridge {
         existing.add(new Range(0, 0, label));
       }
     }
+  }
+
+  /**
+   * Registers that an integral value was <em>derived</em> from a value registered here by an
+   * arithmetic operation (a hash of a hash code, a length plus one).
+   *
+   * <p>Bytes have no identity, but JVM code treats an operand of {@code + - * / % ^} as a value:
+   * the instruction checker can ask whether the source was derived from request data on the same
+   * instruction. This records the fact once, keyed on the value like {@link #tagNumber} — it is
+   * not a claim that the value <em>is</em> request text, only that it descended from it.
+   *
+   * @param value the primitive's numeric value
+   * @param source the origin labels it derives from
+   * @since 1.1.0
+   */
+  public static void tagDerived(long value, List<String> source) {
+    if (source == null || source.isEmpty()) {
+      return;
+    }
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
+      return;
+    }
+    Scope top = stack.peekFirst();
+    ArrayList<Range> existing = top.derived.get(Long.valueOf(value));
+    if (existing == null) {
+      existing = new ArrayList<Range>();
+      top.derived.put(Long.valueOf(value), existing);
+    }
+    for (int i = 0; i < source.size(); i++) {
+      String label = source.get(i);
+      if (label != null && !hasLabel(existing, label)) {
+        existing.add(new Range(0, 0, label));
+      }
+    }
+  }
+
+  /**
+   * The sources an integral value was derived from, or null. Deliberately separate from
+   * {@link #lookupNumber}: a derived value is tracked for a follow-up operation, but it is not
+   * itself "request data" for a sink check.
+   *
+   * @param value the primitive's value
+   * @return the labels as ranges ({@code [0,0)}), or null
+   * @since 1.1.0
+   */
+  public static ArrayList<Range> lookupDerived(long value) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
+      return null;
+    }
+    ArrayList<Range> merged = null;
+    Long key = Long.valueOf(value);
+    for (Scope scope : stack) {
+      ArrayList<Range> found = scope.derived.get(key);
+      if (found != null && !found.isEmpty()) {
+        if (merged == null) {
+          merged = new ArrayList<Range>();
+        }
+        merged.addAll(found);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * {@link #tagDerived} for floating point values: {@code doubleToLongBits} separates the key
+   * space, exactly as the plain decimal registry does.
+   *
+   * @param bits the value's bit pattern
+   * @param source the origin labels it derives from
+   * @since 1.1.0
+   */
+  public static void tagDerivedDecimal(long bits, List<String> source) {
+    if (source == null || source.isEmpty()) {
+      return;
+    }
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
+      return;
+    }
+    Scope top = stack.peekFirst();
+    ArrayList<Range> existing = top.derivedDecimals.get(Long.valueOf(bits));
+    if (existing == null) {
+      existing = new ArrayList<Range>();
+      top.derivedDecimals.put(Long.valueOf(bits), existing);
+    }
+    for (int i = 0; i < source.size(); i++) {
+      String label = source.get(i);
+      if (label != null && !hasLabel(existing, label)) {
+        existing.add(new Range(0, 0, label));
+      }
+    }
+  }
+
+  /**
+   * The sources a floating point value was derived from, or null.
+   *
+   * @param bits the value's bit pattern
+   * @return the labels as ranges ({@code [0,0)}), or null
+   * @since 1.1.0
+   */
+  public static ArrayList<Range> lookupDerivedDecimal(long bits) {
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
+      return null;
+    }
+    ArrayList<Range> merged = null;
+    Long key = Long.valueOf(bits);
+    for (Scope scope : stack) {
+      ArrayList<Range> found = scope.derivedDecimals.get(key);
+      if (found != null && !found.isEmpty()) {
+        if (merged == null) {
+          merged = new ArrayList<Range>();
+        }
+        merged.addAll(found);
+      }
+    }
+    return merged;
   }
 
   /**

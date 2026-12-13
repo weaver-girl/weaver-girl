@@ -98,6 +98,11 @@ public final class TaintTransformers {
           .visit(
               Advice.to(TaintAdvice.StringCharAtAdvice.class)
                   .on(named("charAt").and(takesArguments(int.class).and(ElementMatchers.returns(char.class)))))
+          // length() is a number derived from attacker data: a later "id-" + s.length() render
+          // must keep the flow. Registered, never treated as attacker text itself (R8).
+          .visit(
+              Advice.to(TaintAdvice.StringLengthAdvice.class)
+                  .on(named("length").and(takesArguments(0).and(ElementMatchers.returns(int.class)))))
           // Copy constructors: String(String|StringBuilder|StringBuffer|CharSequence) and
           // String(int[] codePoints). The result inherits the argument's flow.
           .visit(
@@ -169,7 +174,13 @@ public final class TaintTransformers {
                   .or(named("parseByte")).or(named("parseDouble")).or(named("parseFloat"))
                   .or(named("parseBoolean")).or(named("valueOf"))))
           .visit(Advice.to(TaintAdvice.WrapperToStringAdvice.class)
-              .on(named("toString").and(ElementMatchers.returns(String.class))));
+              .on(named("toString").and(ElementMatchers.returns(String.class))))
+          // toHexString / toOctalString / toBinaryString / toUnsignedString: a static render of a
+          // primitive numeric value the per-character encoder produces. The result inherits the
+          // value's registration; nothing else in the JDK turns a char code back into text.
+          .visit(Advice.to(TaintAdvice.WrapperToStringAdvice.class)
+              .on(named("toHexString").or(named("toOctalString")).or(named("toBinaryString"))
+                  .or(named("toUnsignedString").and(ElementMatchers.returns(String.class)))));
     }
   }
 
@@ -223,6 +234,31 @@ public final class TaintTransformers {
    * bytes to the stream it wraps; both links are recorded on construction, and the write/read
    * windows are stamped when they happen.
    */
+  /**
+   * The text readers built on a byte stream: a line/UTF read returns a fresh String decoded from
+   * the stream it wraps, so it inherits that stream's marks (see
+   * {@link TaintAdvice.ReaderReadAdvice}). {@code BufferedReader} reaches this transform through
+   * {@code FilterStreamTransformer}'s constructor link and {@code read(byte[],int,int)} here.
+   */
+  public static class ReaderTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor().and(takesArguments(java.io.InputStream.class))))
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()
+                  .and(takesArguments(java.io.Reader.class))))
+          .visit(Advice.to(TaintAdvice.ReaderReadAdvice.class)
+              .on(named("readLine").and(takesArguments(0))))
+          .visit(Advice.to(TaintAdvice.ReaderReadAdvice.class)
+              .on(named("readUTF").and(takesArguments(0))));
+    }
+  }
+
   public static class FilterStreamTransformer implements AgentBuilder.Transformer {
     @Override
     public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
@@ -366,6 +402,16 @@ public final class TaintTransformers {
           .visit(
               Advice.to(TaintAdvice.StringBuilderAppendCharAdvice.class)
                   .on(named("append").and(takesArguments(char.class))))
+          // append(primitive): the primitive overloads bypass append(Object); a parsed or derived
+          // request number rendered into the builder must keep its origin (R8).
+          .visit(
+              Advice.to(TaintAdvice.StringBuilderAppendPrimitiveAdvice.class)
+                  .on(named("append").and(
+                      takesArguments(int.class)
+                          .or(takesArguments(long.class))
+                          .or(takesArguments(float.class))
+                          .or(takesArguments(double.class))
+                          .or(takesArguments(boolean.class)))))
           .visit(
               Advice.to(TaintAdvice.StringBuilderAppendArrayAdvice.class)
                   .on(named("append").and(takesArguments(char[].class))))

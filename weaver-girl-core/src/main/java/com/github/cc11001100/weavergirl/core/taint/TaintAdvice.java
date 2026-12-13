@@ -198,6 +198,43 @@ public final class TaintAdvice {
     }
   }
 
+  /**
+   * {@code StringBuilder/StringBuffer.append(primitive)} (int, long, float, double, boolean): the
+   * JVM primitive overload is selected at the call site, so the {@code append(Object)} advice
+   * never runs for it. The appended value may be a parsed request number or a number derived from
+   * one; rendering it back into the builder keeps that origin.
+   *
+   * <p>{@code @Advice.Argument(0) Object} reads the primitive boxed, which is what the registry
+   * keys on. Every primitive overload has one category-1 parameter, so one advice serves them all.
+   */
+  public static class StringBuilderAppendPrimitiveAdvice {
+    @Advice.OnMethodEnter
+    public static int enter(@Advice.This CharSequence builder) {
+      return TaintBridge.tryEnter() ? builder.length() : Integer.MIN_VALUE;
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This CharSequence builder,
+        @Advice.Argument(0) Object appended,
+        @Advice.Enter int offset) {
+      if (thrown != null) {
+        TaintBridge.release(offset != Integer.MIN_VALUE);
+        return;
+      }
+      if (offset == Integer.MIN_VALUE) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateAppendPrimitive(
+            builder, appended, offset, builder.length() - offset);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
   public static class StringBuilderAppendObjectAdvice {
     @Advice.OnMethodEnter
     public static int enter(@Advice.This CharSequence builder) {
@@ -1806,7 +1843,8 @@ public final class TaintAdvice {
         return;
       }
       for (Object argument : args) {
-        if (argument instanceof java.io.InputStream || argument instanceof java.io.OutputStream) {
+        if (argument instanceof java.io.InputStream || argument instanceof java.io.OutputStream
+            || argument instanceof java.io.Reader) {
           try {
             TaintPropagation.propagateStreamOf(self, argument);
           } catch (Throwable ignored) {
@@ -1933,6 +1971,74 @@ public final class TaintAdvice {
           return;
         }
         TaintPropagation.propagateArrayCopy(buffer, self, 0, count);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.length()} / {@code CharSequence.length()}: the length is attacker-derived when
+   * the receiver is tainted, but it is bits, so it only survives when registered. See
+   * {@link TaintPropagation#propagateLength}.
+   */
+  public static class StringLengthAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return int result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active || self == null) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateLength(result, self);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code BufferedReader.readLine()} / {@code DataInputStream.readUTF()}: a fresh String the
+   * reader built by decoding the bytes it read out of its own stream. No window of the value can
+   * be mapped onto the receiver (the reader owns the decode), so the line inherits the reader's
+   * marks as a whole value. The reader's marks came from the wrapping-stream link at construction,
+   * which is the read half of "a stream carries what was written to it".
+   */
+  public static class ReaderReadAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null && self != null) {
+          TaintPropagation.propagateTransform(result, self);
+        }
       } finally {
         TaintBridge.leave();
       }
