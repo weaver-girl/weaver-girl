@@ -242,6 +242,8 @@ public class WeaverGirlAgent {
       if (isAttach) {
         int retransformed = weaverGirl.retransformLoadedClasses();
         log.info("Retransformed {} already-loaded classes for dynamic attach", retransformed);
+      } else {
+        scheduleLateClassSweep(weaverGirl);
       }
 
       // The management REST API (apiPort) is the management-api plugin's job, the liveness and readiness
@@ -265,6 +267,54 @@ public class WeaverGirlAgent {
         // Even logging failed — silently continue
       }
     }
+  }
+
+  /**
+   * Schedules one delayed sweep of already-loaded classes after premain.
+   *
+   * <p>Premain installs the engine with {@code eagerRetransform=false}: the scan is skipped on the
+   * premise that nothing a plugin targets is loaded yet. That premise is false for the application
+   * itself — a static initialiser that builds its request catalogue (or any {@code Class.forName})
+   * can define the very classes the rules name while premain is still running, and a class the
+   * engine has already seen as "unmatched and unloaded" never gets a second chance. The result was
+   * a whole family of rules that silently never fired.
+   *
+   * <p>The delayed sweep re-asks the registry against every loaded class once the application
+   * has had time to define its own. Off with {@code -Dweavergirl.lateSweep=false}; the delay is
+   * {@code -Dweavergirl.lateSweepDelayMs} (default 3000). It is a daemon so it never holds
+   * shutdown, and a throw in it must not fail the agent.
+   */
+  private static void scheduleLateClassSweep(WeaverGirl weaverGirl) {
+    if ("false".equalsIgnoreCase(System.getProperty("weavergirl.lateSweep"))) {
+      return;
+    }
+    final long[] delay = {3000L};
+    try {
+      String configured = System.getProperty("weavergirl.lateSweepDelayMs");
+      if (configured != null) {
+        delay[0] = Long.parseLong(configured.trim());
+      }
+    } catch (NumberFormatException ignored) {
+      delay[0] = 3000L;
+    }
+    Thread sweep = new Thread(() -> {
+      try {
+        Thread.sleep(delay[0]);
+      } catch (InterruptedException ignored) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+      try {
+        int retransformed = weaverGirl.retransformLoadedClasses();
+        if (retransformed > 0) {
+          log.info("Late sweep retransformed {} classes defined after premain", retransformed);
+        }
+      } catch (Throwable ignored) {
+        // A sweep failure must not surface in the host application.
+      }
+    }, "weaver-girl-late-class-sweep");
+    sweep.setDaemon(true);
+    sweep.start();
   }
 
   /** Parsed launch arguments and the YAML config they name (or null). */
