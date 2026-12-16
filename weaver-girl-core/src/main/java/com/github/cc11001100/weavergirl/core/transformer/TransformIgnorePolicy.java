@@ -60,7 +60,14 @@ final class TransformIgnorePolicy {
         // trigger a ClassCircularityError while java.lang.invoke is still initialising. Skipped
         // unconditionally, on both the install matcher and the retransform path.
         || className.startsWith("java.lang.")
-        || className.startsWith("java.util.regex.");
+        || className.startsWith("java.util.regex.")
+        // Test/build infrastructure that instruments itself (Mockito's inline advice, the jacoco
+        // runtime). A wildcard pointcut running a full retransform would weave one of them, and
+        // the instrumented class then recurses through the other's probe callback (Mockito's
+        // isMock -> Object.equals -> jacoco $jacocoInit -> Mockito again) until the stack dies.
+        // A released agent never sees these on an application JVM; only a build/test harness does.
+        || className.startsWith("org.mockito.")
+        || className.startsWith("org.jacoco.");
   }
 
   /** Matcher installed by {@link WeaverTransformer#install}. */

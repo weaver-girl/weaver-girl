@@ -46,6 +46,10 @@ public final class SelfTransformer implements ClassFileTransformer {
         "org/junit/", "org/opentest4j/", "org/apiguardian/",
         "org/mockito/", "net/bytebuddy/", "org/apache/maven/", "org/slf4j/", "ch/qos/logback/",
         "org/yaml/", "com/fasterxml/",
+        // The jacoco runtime is a -javaagent like the ones above. Weaving a class it instrumented
+        // recurses through its probe callback into the harness's own advice until the stack dies;
+        // see core's TransformIgnorePolicy for the measured loop.
+        "org/jacoco/",
       };
 
   /** How many classes one {@code retransformClasses} call carries. */
