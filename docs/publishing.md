@@ -187,24 +187,25 @@ The publishing pipeline itself was re-measured this pass: `mvn -Prelease clean d
 151 `-sources`, 151 `-javadoc`, 164 poms, 62 MB) — the build side is complete; only the four
 `CENTRAL_*`/GPG secrets in `RELEASE_PROCEDURE.md` are missing.
 
-**One blocker to fix before the next tag, though:** `release.yml`'s `maven-central` job runs
-`-Pquality-gate,release clean deploy`, and the quality gate has been red on `main` since
-2026-12-04. CI history on this repo: **92 failures / 8 successes** in the last 100 runs. A gate
-that red-blocks every commit cannot vouch for a release. The two causes, both measured locally:
+**Both gate failures are now fixed (2026-12-17).** `release.yml`'s `maven-central` job runs
+`-Pquality-gate,release clean deploy`, and the quality gate had been red on `main` since
+2026-12-04 — CI history on this repo was **92 failures / 8 successes** in the last 100 runs. A
+gate that red-blocks every commit cannot vouch for a release. The two causes, both measured
+locally, are now closed:
 
-1. **Fixed 2026-12-17:** `CallWeaver` parked its temp value at `parameterSlots+2`, which aliased
-   the jacoco probe slot on any coverage-instrumented class — the trace-grade `CALL` family never
-   reached a probe. This is a real engine bug (any product using `Event.CALL` under jacoco),
-   fixed by reading the real `maxLocals` in a prepass as the sibling weavers already do.
-2. **Still open:** `WeaverTransformerAnnotationTest`'s last case (`ClassMatcher.any()`) retransforms
-   every loaded class in a full-suite JVM; with the jacoco agent on, the recursion overflows the
-   stack (a 1 GB thread stack does not survive it; it reproduces on unmodified `main`). Until this
-   is fixed, `mvn clean test` under jacoco is red on `main` regardless of any change, so the
-   Central job cannot run to green.
+1. **`CallWeaver` aliased the jacoco probe slot.** It parked its temp value at
+   `parameterSlots+2`, which is wrong for any method with a local of its own; on a
+   coverage-instrumented class the trace-grade `CALL` family never reached a probe. Fixed by
+   reading the real `maxLocals` in a prepass, as the sibling weavers already do.
+2. **A wildcard retransform wove the instrumentation agents themselves.** `ClassMatcher.any()`
+   reaches every loaded class, including Mockito's inline advice and the jacoco runtime; weaving
+   one of them closes a cycle through `Object.equals`'s `$jacocoInit` and overflows the stack.
+   Fixed by skipping `org.mockito.` / `org.jacoco.` on both screening paths.
 
-Recommended order: fix #2 (test hygiene: each case must `unweave`, and the wildcard retransform
-should not reach the coverage agent's classes), get `main` green, then set the four Central
-secrets and re-cut the tag. None of this blocks JitPack or the GitHub Release, which already work.
+Verified on a clean checkout: `mvn clean test -pl weaver-girl-core -am` with jacoco is now
+**BUILD SUCCESS — 1601 tests, 0 failures, 0 stack overflows** (811 tests used to crash the fork).
+`main` should therefore go green on the next push; set the four Central secrets and re-cut the
+tag. None of this ever blocked JitPack or the GitHub Release, which already work.
 
 ## Recommended sequence
 

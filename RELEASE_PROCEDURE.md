@@ -123,11 +123,9 @@ gpg --verify artifact.jar.asc artifact.jar
 ## Notes
 
 - **The tag's gate is only as green as `main`.** Before re-cutting a release, confirm the CI
-  quality gate is actually passing on the commit — as of 2026-12-17 `main` is red under the
-  full `mvn clean test` with jacoco (the `WeaverTransformerAnnotationTest` wildcard retransform
-  overflows the stack in a full-suite JVM). The `maven-central` job runs `-Pquality-gate,release
-  clean deploy`, so it cannot reach green until that is fixed; the JitPack and GitHub Release
-  paths are unaffected. See `docs/publishing.md` ("Is Central actually necessary?").
+  quality gate is actually passing on the commit. It had been red since 2026-12-04 (two
+  engine/test-harness defects, fixed 2026-12-17 — see `docs/publishing.md`, "Is Central actually
+  necessary?"); the JitPack and GitHub Release paths were unaffected throughout.
 - The compiler targets Java 1.8 bytecode regardless of the JDK building the release;
   the workflow uses JDK 17 only because the release tooling and GPG signing run best
   on it.
