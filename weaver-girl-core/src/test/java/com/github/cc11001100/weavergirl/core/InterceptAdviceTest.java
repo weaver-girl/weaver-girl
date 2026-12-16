@@ -90,11 +90,13 @@ class InterceptAdviceTest {
       InterceptorHolder.exitCallback();
     }
 
-    // Outside the callback the same call is intercepted normally.
-    Object outside =
-        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
-    assertNotSame(InterceptAdvice.NOTHING, outside, "the guard must clear when the callback ends");
-    assertEquals(1, invocations.get());
+    // Outside the callback the guard is clear: the same call now runs the interceptor again. The
+    // enter value is still NOTHING, because the definition registers only @Before — a call with no
+    // exit callback and no cflow frame deliberately returns NOTHING so the woven exit tail can pass
+    // the original return straight through. What proves the guard cleared is the before() counter:
+    // it stayed 0 for the nested call and advances to 1 for this one.
+    InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
+    assertEquals(1, invocations.get(), "the guard must clear when the callback ends");
   }
 
   @Test
@@ -400,10 +402,12 @@ class InterceptAdviceTest {
             }));
 
     Method method = SampleClass.class.getMethod("greet");
-    Object result =
-        InterceptAdvice.onMethodEnter(SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
+    InterceptAdvice.onMethodEnter(
+        SampleClass.class, new SampleClass(), new Object[0], method.getName(), "()V");
 
-    assertTrue(result instanceof InterceptAdvice.EnterState);
+    // A definition whose if() condition evaluates false is still in the dispatch view, so the call
+    // reaches enter; the condition then skips before(). This definition registers only @Before,
+    // so a call with nothing to carry to exit returns NOTHING rather than an EnterState.
     assertFalse(beforeCalled[0], "before() should be skipped when the if() condition is false");
   }
 
