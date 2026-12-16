@@ -205,7 +205,28 @@ public final class CallWeaver {
                 typeA, typeB, Thread.currentThread().getContextClassLoader());
           }
         };
-    Adapter adapter = new Adapter(writer, targets, plans);
+    // Pre-read each method's real local count so the parked return value starts past every body
+    // local. Guessing it from the parameter slots is wrong the moment a method has any local of
+    // its own — a probe-instrumented or jacoco-instrumented body routinely does (the jacoco probe
+    // array sits in a low slot), and a guess that lands on such a slot makes the parked value and
+    // the body's own local alias, which the verifier rejects as a type mismatch.
+    final java.util.Map<String, Integer> locals = new java.util.HashMap<>();
+    reader.accept(
+        new ClassVisitor(Opcodes.ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int a, String n, String d, String s2, String[] e) {
+            final String key = n + d;
+            return new MethodVisitor(Opcodes.ASM9) {
+              @Override
+              public void visitMaxs(int maxStack, int localsCount) {
+                locals.put(key, localsCount);
+              }
+            };
+          }
+        },
+        ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+    Adapter adapter = new Adapter(writer, targets, plans, locals);
     // Frames are left in place; the writer recomputes them only for the methods this adapter
     // rewrites, and a method it leaves alone keeps the frames it came with.
     reader.accept(adapter, ClassReader.EXPAND_FRAMES);
@@ -216,12 +237,18 @@ public final class CallWeaver {
   private static final class Adapter extends ClassVisitor {
     private final List<Target> targets;
     private final List<Plan> plans;
+    private final java.util.Map<String, Integer> locals;
     boolean wovenAnything;
 
-    Adapter(ClassVisitor next, List<Target> targets, List<Plan> plans) {
+    Adapter(
+        ClassVisitor next,
+        List<Target> targets,
+        List<Plan> plans,
+        java.util.Map<String, Integer> locals) {
       super(Opcodes.ASM9, next);
       this.targets = targets;
       this.plans = plans;
+      this.locals = locals;
     }
 
     @Override
@@ -248,26 +275,35 @@ public final class CallWeaver {
         return next;
       }
       wovenAnything = true;
+      final String methodKey = name + descriptor;
+      final int fallbackBase = parameterSlots(descriptor);
       return new MethodVisitor(Opcodes.ASM9, next) {
         /**
          * The first slot past every local the original body uses.
          *
-         * <p>The returned value and the caught Throwable are parked here while the hooks run. It is
-         * assigned from the max-locals count ASM reports for this method, so the code never has to
-         * guess the body's own local usage — and a return value is never written into a parameter
-         * slot.
+         * <p>The returned value and the caught Throwable are parked here while the hooks run. It
+         * comes from the prepass's max-locals count for this method, so the code never has to
+         * guess the body's own local usage — and a return value is never written into a slot the
+         * body reads as another type.
          */
         private int tempSlot = -1;
 
+        private int parkedBase() {
+          if (tempSlot < 0) {
+            Integer known = locals.get(methodKey);
+            // The prepass covers every method; the parameter-derived fallback only stands when a
+            // class file omitted the local count entirely (a pathological input).
+            tempSlot = known != null ? known : fallbackBase;
+          }
+          return tempSlot;
+        }
+
         @Override
         public void visitMaxs(int maxStack, int maxLocals) {
-          if (tempSlot < 0) {
-            tempSlot = maxLocals;
-          }
           // Two extra locals for the parked value and the caught Throwable, two for the FULL
           // style's start timestamp (a long occupies a slot pair). Declaring them explicitly is
           // required: COMPUTE_FRAMES recomputes frames but only the maxLocals the visitor reports.
-          super.visitMaxs(maxStack, Math.max(maxLocals, tempSlot + 6));
+          super.visitMaxs(maxStack, Math.max(maxLocals, parkedBase() + 6));
         }
 
         /**
@@ -295,12 +331,6 @@ public final class CallWeaver {
             super.visitMethodInsn(opcode, owner, callee, calleeDesc, isInterface);
             return;
           }
-          if (tempSlot < 0) {
-            // ASM has not reported the local count yet (a method whose first instruction is the
-            // call). Park past the parameters instead; ASM recomputes the frames for this method,
-            // so an over-declared local is harmless.
-            tempSlot = parameterSlots(descriptor) + 2;
-          }
           emitting = true;
           try {
             emitReport(plan, opcode, owner, callee, calleeDesc, isInterface);
@@ -315,6 +345,7 @@ public final class CallWeaver {
             boolean isInterface) {
           // Each call site needs its own labels: a shared handler would be emitted once and any
           // later call jumping to it would land after its body, which the verifier rejects.
+          int base = parkedBase();
           Label start = new Label();
           Label end = new Label();
           super.visitLabel(start);
@@ -325,7 +356,7 @@ public final class CallWeaver {
           // attributed to the callee; a long start time occupies a slot pair.
           int startSlot = -1;
           if (plan.style == Style.FULL) {
-            startSlot = tempSlot + 2;
+            startSlot = base + 2;
             super.visitMethodInsn(
                 Opcodes.INVOKESTATIC, "java/lang/System", "nanoTime", "()J", false);
             super.visitVarInsn(Opcodes.LSTORE, startSlot);
@@ -336,7 +367,7 @@ public final class CallWeaver {
           super.visitLabel(end);
           Type returnType = Type.getReturnType(calleeDesc);
           if (returnType.getSort() != Type.VOID) {
-            super.visitVarInsn(returnType.getOpcode(Opcodes.ISTORE), tempSlot);
+            super.visitVarInsn(returnType.getOpcode(Opcodes.ISTORE), base);
           }
           if (plan.throwHook != null) {
             Label resume = new Label();
@@ -346,7 +377,7 @@ public final class CallWeaver {
             super.visitLabel(handler);
             // The handler arrives with the Throwable on the stack; the hook consumes it, so it is
             // parked and reloaded for both the call and the re-throw.
-            int thrownSlot = tempSlot + 1;
+            int thrownSlot = base + 1;
             super.visitVarInsn(Opcodes.ASTORE, thrownSlot);
             pushIdentity(this, plan, owner, callee, calleeDesc);
             super.visitVarInsn(Opcodes.ALOAD, thrownSlot);
@@ -365,7 +396,7 @@ public final class CallWeaver {
           super.visitMethodInsn(
               Opcodes.INVOKESTATIC, plan.hookOwner, plan.afterHook, afterDescriptor(plan), false);
           if (returnType.getSort() != Type.VOID) {
-            super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), tempSlot);
+            super.visitVarInsn(returnType.getOpcode(Opcodes.ILOAD), base);
           }
         }
       };
