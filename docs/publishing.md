@@ -204,8 +204,14 @@ locally, are now closed:
 
 Verified on a clean checkout: `mvn clean test -pl weaver-girl-core -am` with jacoco is now
 **BUILD SUCCESS — 1601 tests, 0 failures, 0 stack overflows** (811 tests used to crash the fork).
-`main` should therefore go green on the next push; set the four Central secrets and re-cut the
-tag. None of this ever blocked JitPack or the GitHub Release, which already work.
+`main`'s `Build & Test` and the JDK 8/11/17/21 compatibility matrix are green as of 2026-12-17.
+
+**One gate remains red, and it is a coverage floor, not a defect.** The `quality-gate` job fails
+on `weaver-girl-core` at instructions 0.79 / branches 0.64 against floors 0.80 / 0.70. That is a
+backlog item that grew while `main`'s tests were crashing (coverage was never re-measured), not
+something a bug fix closes. The Central job runs the same gate, so it cannot reach green until the
+floor is met (new tests) or the still-in-flight taint code is exempted deliberately. Decide which
+before the next tag; JitPack and the GitHub Release remain unaffected.
 
 ## Recommended sequence
 
