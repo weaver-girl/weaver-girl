@@ -154,6 +154,58 @@ It is a worse deal than JitPack and it is manual:
 It is only worth it if the artifacts must be served from infrastructure the project already
 controls and JitPack's third-party dependency is unacceptable. That is not the case here.
 
+## Is Central actually *necessary*? Measured 2026-12-16
+
+Short answer: **no — every artifact consumers need is resolvable today, without Central.** Central
+is the *destination* for discoverability and the default IDE/mirror path, not a prerequisite for
+another build to use this project.
+
+Evidence for each way an upstream build consumes this project:
+
+| Consumer need | Covered today by | Measured |
+| --- | --- | --- |
+| Compile a product plugin against the API | JitPack `com.github.weaver-girl.weaver-girl:weaver-girl-api:v1.1.0` | a dedicated consumer POM (its own empty local repo, no parent) resolved the artifact + transitives and compiled a real `AbstractPlugin` subclass to `.class` |
+| Take testkit into a downstream test build | same JitPack coordinates (`weaver-girl-testkit`) | already in use: `open-iast-java-agent` defaults to `com.github.weaver-girl.weaver-girl:v1.1.0` with a JitPack `<repository>`; it compiles offline from `~/.m2` (`mvn -o -pl iast-api compile` → success) |
+| Run the agent at runtime | GitHub Release `weaver-girl-agent-1.1.0-dist.zip` (+ `.asc`, `.sha256`) | the signed release assets exist and verify against `docs/release-signing-key.asc`; `java-darwin` consumes the agent from the local `~/.m2` (`io.github.cc11001100:weaver-girl-agent:1.1.0`) installed from source |
+| A whole reactor of ~153 modules | JitPack builds it on demand | `weaver-girl-api/core/agent` at `v1.1.0` all return 200 on JitPack |
+
+So a downstream build has two working routes **today**: JitPack coordinates (no credentials, one
+`<repository>` block, *different group id*) and the signed GitHub Release / a source `install` into
+`~/.m2` (`io.github.cc11001100`). What Central buys:
+
+- **The default coordinate.** `io.github.cc11001100:*` with no `<repository>` block. Every IDE
+  auto-import, corporate mirror and SCA tool reads Central; anything else needs per-project wiring.
+- **Stable, signed, non-lazy serving.** JitPack builds from a git ref on first request (measured
+  cold resolve ~2m), serves no `.asc` and only sha1; Central serves from `repo1` with the `.asc`.
+- **One group id instead of two.** Today the same artifact has two coordinate spellings, which is
+  exactly the "decision made by accident" `docs/publishing.md` warns about at the top.
+
+What Central is **not** required for: resolving the jar in a consumer build. That already works.
+
+The publishing pipeline itself was re-measured this pass: `mvn -Prelease clean deploy
+-Dgpg.skip=true` against a local `file://` repository produced the full Maven layout (454 jars,
+151 `-sources`, 151 `-javadoc`, 164 poms, 62 MB) — the build side is complete; only the four
+`CENTRAL_*`/GPG secrets in `RELEASE_PROCEDURE.md` are missing.
+
+**One blocker to fix before the next tag, though:** `release.yml`'s `maven-central` job runs
+`-Pquality-gate,release clean deploy`, and the quality gate has been red on `main` since
+2026-12-04. CI history on this repo: **92 failures / 8 successes** in the last 100 runs. A gate
+that red-blocks every commit cannot vouch for a release. The two causes, both measured locally:
+
+1. **Fixed 2026-12-17:** `CallWeaver` parked its temp value at `parameterSlots+2`, which aliased
+   the jacoco probe slot on any coverage-instrumented class — the trace-grade `CALL` family never
+   reached a probe. This is a real engine bug (any product using `Event.CALL` under jacoco),
+   fixed by reading the real `maxLocals` in a prepass as the sibling weavers already do.
+2. **Still open:** `WeaverTransformerAnnotationTest`'s last case (`ClassMatcher.any()`) retransforms
+   every loaded class in a full-suite JVM; with the jacoco agent on, the recursion overflows the
+   stack (a 1 GB thread stack does not survive it; it reproduces on unmodified `main`). Until this
+   is fixed, `mvn clean test` under jacoco is red on `main` regardless of any change, so the
+   Central job cannot run to green.
+
+Recommended order: fix #2 (test hygiene: each case must `unweave`, and the wildcard retransform
+should not reach the coverage agent's classes), get `main` green, then set the four Central
+secrets and re-cut the tag. None of this blocks JitPack or the GitHub Release, which already work.
+
 ## Recommended sequence
 
 0. **First time doing this?** [`publishing-to-central-tutorial.md`](publishing-to-central-tutorial.md)
