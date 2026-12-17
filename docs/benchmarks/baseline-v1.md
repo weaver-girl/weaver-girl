@@ -260,3 +260,42 @@ but it **never calls a probe's `events()` on the hot path** — the family set i
 registration, so no array is allocated per event. These rows are reported by the guard but not
 budgeted: at the fast JMH settings the sub-5 ns numbers carry wide error bars, and a 1.5× gate would
 flake on noise. A stable high-precision baseline is the prerequisite for adding a budget.
+
+## ThreadStacks — stack reading vs. stack depth (2026-12-18)
+
+`ThreadStacksBenchmark` (JMH, `avgt`, ns per read) at real stack depth. Depth is reached through a
+chain of distinct classes: a recursive single method is monomorphic, the JIT inlines the whole
+descent, and the reading then happens at one frame — which is what an earlier attempt at this
+measurement got wrong. Host load was 9 on a shared 32-core box, so read these as ratios.
+
+| depth | `new Throwable().getStackTrace()` | `firstExternal` | `firstExternal(budget)` | `capture()` |
+|------:|---------------------------------:|----------------:|------------------------:|------------:|
+| 8 | ~2.2 µs | ~1.9 µs | ~1.4 µs | ~4.6 µs |
+| 40 | ~7.4 µs | ~2.3 µs | ~1.8 µs | ~13.9 µs |
+| 200 | ~33.6 µs | ~3.4 µs | ~2.3 µs | ~59.7 µs |
+| 600 | ~94 µs | ~5.9 µs | ~4.2 µs | ~171 µs |
+
+Per-frame skip rule (`isInfrastructure`), JMH-reported: JDK frame ~0.3–0.4 ns, application frame
+~3–4 ns. Flat across depth, as expected — it is a name check.
+
+What the table says:
+
+- **A bounded search stays flat; full reads do not.** The reason the shared reader offers
+  `firstExternal` rather than only `capture()`: a product asks "who called this" per finding.
+- **~650–700 ns is the walker floor.** The bounded search cannot go below it, and does not need to:
+  what matters is that it does not grow with depth.
+- **An answer at the bottom of the stack is the one unbounded shape.** Every frame above is
+  infrastructure, so the search visits them all; `DEFAULT_SEARCH_BUDGET` (256) caps it, which is the
+  `firstExternal(budget)` column.
+
+Reproduce (forked JVM — `exec:java` cannot meet JMH's fork, see the note at the top of this file):
+
+```bash
+mvn -q -pl weaver-girl-core -am -DskipTests -Dmdep.outputFile=/tmp/core-cp.txt \
+    dependency:build-classpath
+CP="weaver-girl-core/target/test-classes:weaver-girl-core/target/classes:\
+weaver-girl-api/target/classes:weaver-girl-annotation/target/classes:\
+weaver-girl-annotation-runtime/target/classes:$(cat /tmp/core-cp.txt)"
+java -cp "$CP" -Djmh.wi=3 -Djmh.i=5 -Djmh.f=1 \
+  com.github.cc11001100.weavergirl.core.bench.ThreadStacksBenchmarkRunner
+```

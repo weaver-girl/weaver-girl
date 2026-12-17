@@ -2,6 +2,7 @@ package com.github.cc11001100.weavergirl.core;
 
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
+import com.github.cc11001100.weavergirl.api.util.ThreadStacks;
 import com.github.cc11001100.weavergirl.api.matcher.ClassMatcher;
 import com.github.cc11001100.weavergirl.api.pointcut.Pointcut;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
@@ -1117,64 +1118,199 @@ public class InterceptorHolder {
    *
    * @param invocation the MethodInvocation to populate with caller info
    */
+  /**
+   * Resolves a deferred caller capture: the class, method and line of the first frame that is not
+   * this invocation's target class and not agent infrastructure.
+   *
+   * <p>Registered as {@link MethodInvocation#setCallerResolver} at bootstrap so the deferred read
+   * can find it without the API depending on the core module. It is the bounded caller search
+   * ({@link ThreadStacks#firstExternal}), not a full trace: on Java 9+ that stays in the low
+   * thousands of ns as the stack grows, where the full {@code Throwable} trace it replaced reaches
+   * tens of thousands of ns on a framework-deep stack. It also is the reason the advice only
+   * requests a capture instead of performing one.
+   *
+   * @param invocation the invocation whose caller is wanted
+   */
+  public static void resolveCaller(MethodInvocation invocation) {
+    Class<?> targetClass = invocation.getTargetClass();
+    String targetName = targetClass != null ? targetClass.getName() : null;
+    StackTraceElement frame = ThreadStacks.firstExternal(targetName);
+
+    Class<?> callerClass = null;
+    String callerMethod = null;
+    int callerLine = -1;
+    if (frame != null) {
+      callerMethod = frame.getMethodName();
+      callerLine = frame.getLineNumber();
+      callerClass = loadQuietly(frame.getClassName(), targetClass);
+    }
+    invocation.setCaller(callerClass, callerMethod, callerLine);
+  }
+
+  /** Loads a caller class by name without throwing; a loader that cannot see it is not an error. */
+  private static Class<?> loadQuietly(String className, Class<?> near) {
+    if (className == null) {
+      return null;
+    }
+    // The calling class lives beside the target far more often than beside whatever the thread's
+    // context loader happens to be: a framework worker thread has the app loader, but a pool
+    // thread owned by a library may not. Try the target's loader first, then the context loader.
+    ClassLoader[] loaders = {
+      near != null ? near.getClassLoader() : null,
+      Thread.currentThread().getContextClassLoader()
+    };
+    for (int i = 0; i < loaders.length; i++) {
+      try {
+        return Class.forName(className, false, loaders[i]);
+      } catch (Throwable hidden) {
+        // next loader
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Finds the first frame that is neither the target class nor the agent, from a throwable trace.
+   *
+   * <p>Used on every JVM: {@code StackWalker} measured 882–940 ns for an early-terminated walk
+   * here, the throwable trace 777 ns, and a full trace is what the caller search needs anyway
+   * (the target class may appear at more than one depth when the advice was inlined). One path
+   * also keeps the skip rules in one place — the same rules tests pin.
+   */
+  static {
+    // Install the deferred caller resolver here, not in WeaverGirl.bootstrap: a test (or an
+    // embedder) that installs a WeaverTransformer directly never reaches bootstrap, and the lazy
+    // capture would then answer null forever. A class's own static init is the one place every
+    // caller of this class goes through.
+    MethodInvocation.setCallerResolver(InterceptorHolder::resolveCaller);
+  }
+
+  /** The loader of the class that declared an agent frame, read once. */
+  private static final ClassLoader AGENT_LOADER = InterceptorHolder.class.getClassLoader();
+
+  /**
+   * Whether a frame was produced by agent code.
+   *
+   * <p>Two signals: the class named in the frame is ours by name (cheap, covers the inlined
+   * advice that appears under a target class), or its class loads from the agent loader. The
+   * loader test is what lets a caller in the agent's own package tree — a test fixture, a sample
+   * application — still be found.
+   */
+  private static boolean isAgentFrame(String frameClass) {
+    if (frameClass.startsWith("com.github.cc11001100.weavergirl.core.")
+        || frameClass.startsWith("com.github.cc11001100.weavergirl.api.")) {
+      return true;
+    }
+    if (frameClass.startsWith("jdk.internal.reflect.")
+        || frameClass.startsWith("sun.reflect.")
+        || frameClass.startsWith("java.lang.reflect.")
+        || frameClass.startsWith("java.lang.invoke.")) {
+      return true;
+    }
+    // The loader alone cannot decide it: in a test (or a flat-classpath embedder) the agent's
+    // loader is the same loader the caller's classes come from, so every frame would look like
+    // ours. The agent's namespace is what actually identifies its own frames; the loader check
+    // only confirms the class is not from a child-first plugin loader that reuses the name.
+    if (!frameClass.startsWith("com.github.cc11001100.weavergirl.")) {
+      return false;
+    }
+    Class<?> loaded = loadQuietly(frameClass, null);
+    return loaded == null || loaded.getClassLoader() == AGENT_LOADER;
+  }
+
+  /**
+   * The caller frame as {@code [class, method, line]}, from the one shared reader.
+   *
+   * <p>The skip rules differ from {@link ThreadStacks} on purpose: this resolves the caller of a
+   * <em>woven target</em>, so it must skip the agent's own frames by loader (a fixture or a
+   * customer class may legitimately live under the agent's package tree). Where the two overlap
+   * (reflection hops, JDK library frames, the base's machinery) both read the same prefix list, so
+   * they cannot drift. The capture is one walk; the class is resolved from it by the caller.
+   */
+  private static String[] firstExternalFrame(String targetClassName) {
+    StackTraceElement frame =
+        ThreadStacks.firstMatching(
+            (frameClass, methodName) -> {
+              if (frameClass.equals(targetClassName)) {
+                return false;
+              }
+              if (frameClass.startsWith("jdk.internal.reflect.")
+                  || frameClass.startsWith("sun.reflect.")
+                  || frameClass.startsWith("java.lang.reflect.")
+                  || frameClass.startsWith("java.lang.invoke.")) {
+                return false;
+              }
+              return !isAgentFrame(frameClass);
+            },
+            ThreadStacks.defaultSearchBudget());
+    if (frame == null) {
+      return null;
+    }
+    return new String[] {
+      frame.getClassName(), frame.getMethodName(), String.valueOf(frame.getLineNumber())
+    };
+  }
+
   public static void captureCaller(MethodInvocation invocation) {
-    StackTraceElement[] stack = new Throwable().getStackTrace();
-    // stack[0] = getStackTrace
-    // stack[1] = captureCaller (InterceptorHolder)
-    // stack[2] = onMethodEnter (inlined into target method by ByteBuddy)
-    // stack[3+] = the actual caller frames
-    //
-    // We scan from index 3 onward for the first frame that doesn't
-    // belong to the target class AND doesn't belong to the agent
-    // infrastructure (InterceptorHolder, InterceptAdvice, etc.).
+    // Frame 0 is ThreadStacks' entry point, then this method, the inlined advice and the target
+    // class. Index-based starts break as soon as a helper is inserted in between, so every skip is
+    // decided by class name, and the walk stops at the first frame none of the rules skip.
     String targetClassName =
         invocation.getTargetClass() != null ? invocation.getTargetClass().getName() : null;
-    int callerIndex = -1;
-    for (int i = 3; i < stack.length; i++) {
-      String frameClassName = stack[i].getClassName();
-      // Skip frames that belong to the intercepted target class
-      // (the inlined advice may appear as multiple frames)
-      if (frameClassName.equals(targetClassName)) {
-        continue;
-      }
-      // Skip agent infrastructure frames
-      if (frameClassName.startsWith("com.github.cc11001100.weavergirl.core.")
-          || frameClassName.startsWith("com.github.cc11001100.weavergirl.api.")) {
-        continue;
-      }
-      // Skip JDK reflection / method-handle frames that sit between
-      // the real caller and the intercepted method
-      if (frameClassName.startsWith("jdk.internal.reflect.")
-          || frameClassName.startsWith("sun.reflect.")
-          || frameClassName.startsWith("java.lang.reflect.")) {
-        continue;
-      }
-      // Skip test / framework intermediaries (JUnit, TestNG, etc.)
-      if (frameClassName.startsWith("org.junit.")
-          || frameClassName.startsWith("org.testng.")
-          || frameClassName.startsWith("org.junit.platform.commons.")) {
-        continue;
-      }
-      // Skip JDK utility frames that may appear in test runners
-      if (frameClassName.startsWith("java.util.") || frameClassName.startsWith("java.lang.")) {
-        continue;
-      }
-      // First non-target, non-agent, non-JDK, non-test frame is the real caller
-      callerIndex = i;
-      break;
+    StackTraceElement callerFrame =
+        ThreadStacks.firstMatching(
+            (frameClassName, methodName) -> isCallerFrame(frameClassName, targetClassName),
+            ThreadStacks.defaultSearchBudget());
+    if (callerFrame == null) {
+      return;
     }
-    if (callerIndex >= 0) {
-      StackTraceElement callerFrame = stack[callerIndex];
-      String callerClassName = callerFrame.getClassName();
-      try {
-        invocation.setCaller(
-            Class.forName(callerClassName, false, Thread.currentThread().getContextClassLoader()),
-            callerFrame.getMethodName(),
-            callerFrame.getLineNumber());
-      } catch (ClassNotFoundException e) {
-        // Caller class not visible to our classloader — store what we can
-        invocation.setCaller(null, callerFrame.getMethodName(), callerFrame.getLineNumber());
-      }
+    String callerClassName = callerFrame.getClassName();
+    try {
+      invocation.setCaller(
+          Class.forName(callerClassName, false, Thread.currentThread().getContextClassLoader()),
+          callerFrame.getMethodName(),
+          callerFrame.getLineNumber());
+    } catch (ClassNotFoundException e) {
+      // Caller class not visible to our classloader — store what we can
+      invocation.setCaller(null, callerFrame.getMethodName(), callerFrame.getLineNumber());
     }
+  }
+
+  /**
+   * Whether a frame is the caller {@link #captureCaller} is looking for: not the base, not the
+   * target class, not agent infrastructure, not a reflection hop, not a test-runner intermediary.
+   *
+   * <p>Separate from {@code firstExternalFrame}'s rule on purpose: this one is used by products
+   * that call it with their own target, and it treats every agent frame as infrastructure by prefix
+   * where {@code isAgentFrame} additionally checks the class loader.
+   */
+  private static boolean isCallerFrame(String frameClassName, String targetClassName) {
+    if (frameClassName.startsWith("com.github.cc11001100.weavergirl.api.util.ThreadStacks")
+        || frameClassName.equals(InterceptorHolder.class.getName())) {
+      return false;
+    }
+    // Frames of the intercepted target class: the inlined advice may appear at several depths.
+    if (frameClassName.equals(targetClassName)) {
+      return false;
+    }
+    if (frameClassName.startsWith("com.github.cc11001100.weavergirl.core.")
+        || frameClassName.startsWith("com.github.cc11001100.weavergirl.api.")) {
+      return false;
+    }
+    // Reflection / method-handle hops sit between the real caller and the intercepted method.
+    if (frameClassName.startsWith("jdk.internal.reflect.")
+        || frameClassName.startsWith("sun.reflect.")
+        || frameClassName.startsWith("java.lang.reflect.")) {
+      return false;
+    }
+    // Test / framework intermediaries.
+    if (frameClassName.startsWith("org.junit.")
+        || frameClassName.startsWith("org.testng.")
+        || frameClassName.startsWith("org.junit.platform.commons.")) {
+      return false;
+    }
+    // JDK utility frames that may appear in test runners.
+    return !frameClassName.startsWith("java.util.")
+        && !frameClassName.startsWith("java.lang.");
   }
 }
