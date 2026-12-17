@@ -65,6 +65,11 @@
     name: Feishu notification
     needs: [ <该工作流的其它作业> ]
     if: always()                       # 缺了它，依赖失败时通知作业会被跳过
+    # 被调用工作流只能收窄、不能扩大_token 权限；这里不写则默认只有 contents: read，
+    # 而被调用方声明的 actions: read 比它宽 —— 整个 run 会在启动阶段 startup_failure。
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/notify-feishu.yml
     with:
       notify-on: failure               # 或 always
@@ -73,12 +78,15 @@
     secrets: inherit
 ```
 
-两个必踩点：
+三个必踩点（第 3 条在首次上线时真把 CI 弄成了 `startup_failure`）：
 
 1. 必须 `if: always()`。`needs` 里有失败作业时，默认该作业会被跳过——正是最需要通知的场景。
 2. 必须显式传 `needs-json`。可复用工作流的 `needs` 上下文只包含它自己文件里的作业。每个作业的
    耗时与失败步骤不需要另传：脚本用 `GITHUB_RUN_ID` 调 run-jobs API 拉取（`jobs` 上下文同样不能
    在 `with:` 里用，actionlint 会报 `undefined variable "jobs"`）。
+3. 调用方要显式授予 `actions: read`。可复用工作流在文件级声明了 `contents: read` + `actions: read`
+   （要读仓库计数与运行作业），而调用方的默认 token 只有 `contents: read`；被调用方不得扩大权限，
+   于是 run 在启动阶段就失败，报 `referenced_workflows` 指向 `notify-feishu.yml`。
 
 ## 手动验证通道
 
