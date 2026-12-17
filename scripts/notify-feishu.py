@@ -273,8 +273,9 @@ def main() -> None:
         return
 
     status = derive_status(needs)
+    incoming = bool(bot.env("JOBS_JSON"))
     bot.log(f"notify-feishu: status={status}, notify-on={notify_on}, "
-            f"jobs={len(needs)} from needs, {len(jobs)} from the run")
+            f"needs={len(needs)}, job table={'JOBS_JSON' if incoming else 'run-jobs API'} ({len(jobs)})")
 
     if notify_on == "failure" and status in ("success", "neutral"):
         bot.notice("notify-feishu: skipped — the run succeeded and notify-on is failure")

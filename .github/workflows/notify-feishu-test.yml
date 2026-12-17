@@ -86,3 +86,23 @@ jobs:
           GITHUB_EVENT_NAME: workflow_dispatch
           SIMULATE_KIND: ${{ inputs.simulate }}
         run: python3 scripts/notify-feishu-event.py
+
+      # The skip paths are the ones users hit by accident (a fork PR with no secret, a
+      # successful run under notify-on: failure). Assert they stay silent and exit 0 instead
+      # of trusting a glance at a card that would be indistinguishable from a real one.
+      - name: Skip paths stay silent
+        if: inputs.mode == 'skip-check'
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
+        run: |
+          set -euo pipefail
+          out=$(NEEDS_JSON='{"build":{"result":"success"}}' NOTIFY_ON=failure python3 scripts/notify-feishu.py)
+          echo "$out"
+          echo "$out" | grep -q 'skipped — the run succeeded'
+          ! echo "$out" | grep -q 'delivered'
+          out=$(env -u FEISHU_WEBHOOK_URL NEEDS_JSON='{"build":{"result":"failure"}}' python3 scripts/notify-feishu.py)
+          echo "$out"
+          echo "$out" | grep -q 'FEISHU_WEBHOOK_URL is not configured'
+          ! echo "$out" | grep -q 'delivered'
+          echo "skip paths verified: no card sent in either case"
