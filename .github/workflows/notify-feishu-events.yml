@@ -84,6 +84,8 @@ jobs:
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
           FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
           GITHUB_TOKEN: ${{ github.token }}
+          # The matrix is read from the same tree the sender runs from.
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           # The sender resolves the card from the event payload at GITHUB_EVENT_PATH, which the
           # runner already placed there. A workflow_dispatch run has no such event, so the

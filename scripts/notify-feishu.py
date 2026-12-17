@@ -156,7 +156,10 @@ def matrix_values(run_id: str) -> dict[str, list[str]]:
     values, so the only authoritative source is the workflow definition itself. Skipped
     (never-started) jobs have no step names to infer from, which is exactly when this is needed.
     """
-    ref = bot.env("GITHUB_REF_NAME") or "main"
+    # The notifier runs the default branch's tree (the workflows checkout it explicitly, so a
+    # PR cannot supply the sender), and the matrix must be read from that same tree: a PR's
+    # head branch may not define the workflow's jobs, and may not even exist on the remote.
+    ref = bot.env("DEFAULT_BRANCH") or "main"
     path = bot.env("GITHUB_WORKFLOW_PATH") or ""
     repo = bot.repo_slug()
     if not path:
