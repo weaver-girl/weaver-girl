@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 # Sibling import: put this script's directory on the path explicitly so it also works under
@@ -145,7 +146,72 @@ def repo_stats() -> dict:
     }
 
 
-def job_rows(needs: dict, jobs: dict) -> list[str]:
+MATRIX_PLACEHOLDER = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+
+
+def matrix_values(run_id: str) -> dict[str, list[str]]:
+    """The matrix values of the run's workflow, read from the workflow file at its ref.
+
+    The run-jobs API leaves a matrix job's name unexpanded and does not report its matrix
+    values, so the only authoritative source is the workflow definition itself. Skipped
+    (never-started) jobs have no step names to infer from, which is exactly when this is needed.
+    """
+    ref = bot.env("GITHUB_REF_NAME") or "main"
+    path = bot.env("GITHUB_WORKFLOW_PATH") or ""
+    repo = bot.repo_slug()
+    if not path:
+        # The run's workflow file: `GITHUB_WORKFLOW_REF` carries
+        # `<owner>/<repo>/.github/workflows/<file>@<ref>`, so drop owner and repo.
+        workflow_ref = bot.env("GITHUB_WORKFLOW_REF")
+        if workflow_ref and "@" in workflow_ref:
+            path = workflow_ref.split("@", 1)[0]
+            parts = path.split("/", 2)
+            if len(parts) == 3:
+                path = parts[2]
+    if not path:
+        return {}
+    raw = bot.github_api(f"/repos/{repo}/contents/{path}?ref={ref}")
+    if not raw or "content" not in raw:
+        return {}
+    try:
+        import base64
+        text = base64.b64decode(raw["content"]).decode("utf-8", "replace")
+    except (ValueError, TypeError):
+        return {}
+    values: dict[str, list[str]] = {}
+    # A simple, safe parse of `matrix: { java: [ 8, 11, 17, 21 ] }` and the block form:
+    # `matrix:\n  java: [ 8, 11 ]`. Yaml is not a dependency here, so both are matched.
+    for match in re.finditer(r"(\w+):\s*\[([^\]]*)\]", text):
+        key = match.group(1)
+        if key in ("java", "distribution", "jdk", "os"):
+            values[key] = [item.strip().strip('"').strip("'") for item in match.group(2).split(",") if item.strip()]
+    return values
+
+
+def display_name(job: dict, matrices: dict[str, list[str]] | None = None, index: int = 0) -> str:
+    """The job name with matrix placeholders filled in.
+
+    Prefer the job's own step names (`Set up JDK N`), then the workflow's matrix list (a
+    skipped job has no steps), and only then elide the placeholder — never print a raw
+    `${{ matrix.java }}` expression in the card.
+    """
+    name = str(job.get("name") or "?")
+    if "${{" not in name:
+        return name
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        match = re.search(r"set up jdk ([\w.]+)", str(step.get("name", "")), re.IGNORECASE)
+        if match:
+            return MATRIX_PLACEHOLDER.sub(match.group(1), name, count=1)
+    for key, candidates in (matrices or {}).items():
+        if MATRIX_PLACEHOLDER.search(name) and candidates:
+            value = candidates[index % len(candidates)]
+            return MATRIX_PLACEHOLDER.sub(value, name, count=1)
+    return MATRIX_PLACEHOLDER.sub("…", name)
+
+
+def job_rows(needs: dict, jobs: dict, matrices: dict[str, list[str]] | None = None) -> list[str]:
     """One line per job: mark, name, duration and the failed steps when there are any."""
     rows: list[str] = []
     for name, job in jobs.items():
@@ -158,7 +224,7 @@ def job_rows(needs: dict, jobs: dict) -> list[str]:
         completed = job.get("completed_at") or job.get("completedAt") or ""
         start, end = bot.parse_time(started), bot.parse_time(completed)
         duration = bot.fmt_duration((end - start).total_seconds()) if start and end else "—"
-        line = f"{mark} {job.get('name', name)} · {label} · {duration}"
+        line = f"{mark} {display_name(job, matrices, len(rows))} · {label} · {duration}"
         # Only failed jobs need their failing steps spelled out; everything else stays one line.
         if conclusion in ("failure", "timed_out", "cancelled"):
             broken = [
@@ -228,7 +294,7 @@ def build_card(needs: dict, jobs: dict) -> dict:
         if note:
             elements.append(bot.md(note))
 
-    rows = job_rows(needs, jobs)
+    rows = job_rows(needs, jobs, matrix_values(run_id))
     if rows:
         elements.append(bot.divider())
         elements.append(bot.md("**作业**\n" + "\n".join(rows)))
