@@ -54,6 +54,15 @@
 **通知不会影响构建结论。** 网络失败重试后仍失败只打 `::warning::`、退出码 0；未配置 secret 只打
 `::notice::` 跳过。构建的成败由它自己的作业决定。
 
+**矩阵作业名。** run-jobs API 返回的矩阵作业名是未展开的 `Compatibility (JDK ${{ matrix.java }})`，
+且不附带 matrix 取值。脚本优先从作业步骤名（`Set up JDK N`）推断；作业被跳过（从未启动）时没有
+步骤，改为读**默认分支**上该工作流的 `matrix:` 列表按顺序补；两者都拿不到才省略占位符。卡片里
+不会出现 `${{ … }}` 原文。
+
+**脚本来源固定。** 两个通知工作流都显式 `checkout ref: 默认分支`：`pull_request` 默认检出
+`refs/pull/N/merge`，若不固定，仓库内分支提交的 PR 可以改写 `scripts/notify-feishu*.py` 并带着
+机器人密钥执行。`matrix_values` 也从同一棵树读，保证与执行代码一致。
+
 **速率限制。** 飞书自定义机器人每分钟约 5 条。短时间内大量事件（连续 10 个 star、批量加标签）会
 出现 `code 11232 frequency limited`；脚本会告警但不重试（重试只会继续撞限流）。需要时按事件类型
 降噪（例如只订阅 `issues: opened/closed`）。
@@ -84,9 +93,10 @@
 2. 必须显式传 `needs-json`。可复用工作流的 `needs` 上下文只包含它自己文件里的作业。每个作业的
    耗时与失败步骤不需要另传：脚本用 `GITHUB_RUN_ID` 调 run-jobs API 拉取（`jobs` 上下文同样不能
    在 `with:` 里用，actionlint 会报 `undefined variable "jobs"`）。
-3. 调用方要显式授予 `actions: read`。可复用工作流在文件级声明了 `contents: read` + `actions: read`
+3. 调用作业必须授予 `actions: read`。被调用工作流在文件级声明了 `contents: read` + `actions: read`
    （要读仓库计数与运行作业），而调用方的默认 token 只有 `contents: read`；被调用方不得扩大权限，
-   于是 run 在启动阶段就失败，报 `referenced_workflows` 指向 `notify-feishu.yml`。
+   于是整次运行在启动阶段 `startup_failure`——报错页面只说 "workflow file issue"，真正的线索是
+   run 的 `referenced_workflows` 指向被调用文件。实测本仓库 CI 与 Agent Smoke 都因此红过一轮。
 
 ## 手动验证通道
 
