@@ -177,6 +177,11 @@ jobs:
     name: Feishu notification
     needs: [ build, quality-gate, package, compatibility-matrix ]
     if: always()
+    # A called workflow may only reduce the token's permissions, never request more than the
+    # calling job grants; without this the run dies at startup with `startup_failure`.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/notify-feishu.yml
     with:
       notify-on: failure
