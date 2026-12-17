@@ -168,3 +168,17 @@ jobs:
 
           javac /tmp/CompatibilityTarget.java
           java -javaagent:"$AGENT_JAR" -cp /tmp CompatibilityTarget
+
+  # Posts to the Feishu group bot when this run fails (see notify-feishu.yml). `always()` is
+  # what makes it run after a failed dependency; without it the job would be skipped exactly
+  # in the case the notification exists for. A run from a fork cannot read the bot secrets and
+  # the notification job skips itself with a notice rather than failing.
+  notify:
+    name: Feishu notification
+    needs: [ build, quality-gate, package, compatibility-matrix ]
+    if: always()
+    uses: ./.github/workflows/notify-feishu.yml
+    with:
+      notify-on: failure
+      needs-json: ${{ toJSON(needs) }}
+    secrets: inherit

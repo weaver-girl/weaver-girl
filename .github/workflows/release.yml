@@ -303,3 +303,17 @@ jobs:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         # A release must pass the same quality gate as a pull request.
         run: ./mvnw -B -Pquality-gate,release clean deploy
+
+  # Posts to the Feishu group bot after every run, success or failure: a release is the one
+  # event people watch for, so the merged status of the three publishing jobs is worth a
+  # green card too. Skipped for a dry run, which publishes nothing.
+  notify:
+    name: Feishu notification
+    needs: [ preflight, github-release, maven-central ]
+    if: always() && (github.event_name == 'push' || inputs.dry_run != true)
+    uses: ./.github/workflows/notify-feishu.yml
+    with:
+      notify-on: always
+      needs-json: ${{ toJSON(needs) }}
+      note: "> 标签 `${{ github.ref_name }}` · 版本 `${{ needs.preflight.outputs.version }}`"
+    secrets: inherit

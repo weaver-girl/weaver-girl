@@ -1,0 +1,111 @@
+name: Feishu Notify (reusable)
+
+# Reusable delivery job for the Feishu custom bot. Call it from a workflow's own `jobs:`
+# section, with `needs:` on every job whose result should be part of the summary:
+#
+#   notify:
+#     needs: [build, quality-gate]
+#     if: always()
+#     uses: ./.github/workflows/notify-feishu.yml
+#     with:
+#       notify-on: failure
+#       needs-json: ${{ toJSON(needs) }}
+#     secrets: inherit
+#
+# `always()` is required: a job whose dependencies failed is skipped, which is exactly the
+# case the failure notification exists for. `secrets: inherit` is what makes the two bot
+# secrets visible here; they are never referenced from any file in this repository.
+#
+# The caller has to hand over `toJSON(needs)` explicitly. A called (reusable) workflow gets
+# the caller's `github` context but NOT its `needs` context — inside this file `needs` would
+# only name this file's own jobs, so the caller passes its result map in as a string input.
+#
+# Why a reusable workflow instead of an inline step in each workflow: the signing algorithm,
+# the card layout and the retry behaviour should not drift between ci.yml, agent-smoke.yml and
+# release.yml. One implementation, one place to fix.
+#
+# If the bot is not configured (for example a pull request from a fork, which cannot read
+# repository secrets), the job is a deliberate skip with a notice — never a red build.
+
+on:
+  workflow_call:
+    inputs:
+      needs-json:
+        description: "The caller's toJSON(needs) — the job results this card summarises"
+        required: false
+        type: string
+        default: ""
+      notify-on:
+        description: "Post on 'failure' only, or on 'always'"
+        required: false
+        type: string
+        default: failure
+      status:
+        description: "Explicit status (success|failure|cancelled|neutral); derived from needs-json when empty"
+        required: false
+        type: string
+        default: ""
+      note:
+        description: "Extra markdown line appended to the card"
+        required: false
+        type: string
+        default: ""
+      link:
+        description: "Primary button target; defaults to the current run URL"
+        required: false
+        type: string
+        default: ""
+      python-version:
+        description: "Python used for the sender (standard library only)"
+        required: false
+        type: string
+        default: "3.12"
+    secrets:
+      FEISHU_WEBHOOK_URL:
+        required: false
+      FEISHU_SIGN_SECRET:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Feishu notification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Check the bot is configured
+        id: configured
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+        # A fork's pull request cannot read a repository secret. That is expected, so it is
+        # reported as a notice and the sending step is skipped instead of failing the run.
+        run: |
+          if [ -n "$FEISHU_WEBHOOK_URL" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::FEISHU_WEBHOOK_URL is not configured for this run (fork PR?); skipping the notification."
+          fi
+
+      - name: Send the card
+        if: steps.configured.outputs.configured == 'true'
+        env:
+          # The secrets are read here and handed to the script through the environment; they
+          # are masked by the runner (`***`) and the script logs only a fingerprint.
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
+          NEEDS_JSON: ${{ inputs.needs-json }}
+          NOTIFY_ON: ${{ inputs.notify-on }}
+          NOTIFY_STATUS: ${{ inputs.status }}
+          NOTIFY_NOTE: ${{ inputs.note }}
+          NOTIFY_LINK: ${{ inputs.link }}
+        run: python3 scripts/notify-feishu.py
