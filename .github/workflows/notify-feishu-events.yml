@@ -1,0 +1,86 @@
+name: Feishu Notify (repository events)
+
+# Repository-level events that never run a build: issues, pull requests, comments, reviews,
+# stars, forks, releases and discussions. Each one becomes a card in the Feishu group via
+# scripts/notify-feishu-event.py (same bot, same signature, same fail-open behaviour as the
+# build notifier).
+#
+# The job is listed here rather than in a reusable workflow because event payloads differ
+# wildly by type and this file only has to route them; the sender and the transport are
+# still shared with the build card.
+#
+# Security note: `pull_request_target` is deliberately NOT used. A fork's PR cannot read
+# repository secrets (so its card is skipped, not failed), and no code from the PR is checked
+# out or executed here — the script reads only the event payload.
+#
+# workflow_dispatch + `simulate`: posts a sample card of the chosen kind, which is the way to
+# prove the channel end to end without waiting for a real star. The sample carries no
+# repository data, only a made-up event body.
+
+on:
+  issues:
+    types: [ opened, closed, reopened, assigned, unassigned, labeled, unlabeled, edited, deleted, milestoned, demilestoned ]
+  issue_comment:
+    types: [ created, edited, deleted ]
+  pull_request:
+    types: [ opened, closed, reopened, ready_for_review, converted_to_draft, synchronize, review_requested, review_request_removed, auto_merge_enabled, auto_merge_disabled, labeled, unlabeled, edited, assigned, unassigned ]
+  pull_request_review:
+    types: [ submitted, dismissed, edited ]
+  pull_request_review_comment:
+    types: [ created, edited, deleted ]
+  watch:
+    types: [ started ]
+  fork:
+  release:
+    types: [ published, prereleased, created, edited, unpublished, deleted ]
+  discussion:
+    types: [ created, edited, answered, unanswered, deleted ]
+  workflow_dispatch:
+    inputs:
+      simulate:
+        description: "不等待真实事件，直接发一张样例卡：star | fork | issue | pr | release | comment"
+        required: false
+        type: choice
+        default: star
+        options: [ star, fork, issue, pr, release, comment ]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Feishu event card
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check the bot is configured
+        id: configured
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+        run: |
+          if [ -n "$FEISHU_WEBHOOK_URL" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::FEISHU_WEBHOOK_URL is not configured for this run; skipping the notification."
+          fi
+
+      - name: Send the card
+        if: steps.configured.outputs.configured == 'true'
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          # The sender resolves the card from the event payload at GITHUB_EVENT_PATH, which the
+          # runner already placed there. A workflow_dispatch run has no such event, so the
+          # selected kind is turned into a sample payload by the script itself.
+          SIMULATE_KIND: ${{ inputs.simulate }}
+        run: python3 scripts/notify-feishu-event.py

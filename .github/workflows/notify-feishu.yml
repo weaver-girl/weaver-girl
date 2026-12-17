@@ -1,7 +1,7 @@
 name: Feishu Notify (reusable)
 
 # Reusable delivery job for the Feishu custom bot. Call it from a workflow's own `jobs:`
-# section, with `needs:` on every job whose result should be part of the summary:
+# section:
 #
 #   notify:
 #     needs: [build, quality-gate]
@@ -16,9 +16,11 @@ name: Feishu Notify (reusable)
 # case the failure notification exists for. `secrets: inherit` is what makes the two bot
 # secrets visible here; they are never referenced from any file in this repository.
 #
-# The caller has to hand over `toJSON(needs)` explicitly. A called (reusable) workflow gets
-# the caller's `github` context but NOT its `needs` context — inside this file `needs` would
-# only name this file's own jobs, so the caller passes its result map in as a string input.
+# The caller has to hand over `toJSON(needs)`. A called (reusable) workflow gets the caller's
+# `github` context but NOT its `needs` context — inside this file `needs` only names this
+# file's own jobs, so the caller passes its result map in as a string input. The per-job
+# durations and failed steps come from the run-jobs API instead (`jobs` is not readable at a
+# `with:` expression either).
 #
 # Why a reusable workflow instead of an inline step in each workflow: the signing algorithm,
 # the card layout and the retry behaviour should not drift between ci.yml, agent-smoke.yml and
@@ -68,6 +70,8 @@ on:
 
 permissions:
   contents: read
+  # Repo stats (stars/forks/watchers) and the run's artifacts come from the API.
+  actions: read
 
 jobs:
   notify:
@@ -108,4 +112,6 @@ jobs:
           NOTIFY_STATUS: ${{ inputs.status }}
           NOTIFY_NOTE: ${{ inputs.note }}
           NOTIFY_LINK: ${{ inputs.link }}
+          # `github.token` always reaches a called workflow; `secrets.inherit` does not carry it.
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/notify-feishu.py

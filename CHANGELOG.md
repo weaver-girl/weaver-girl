@@ -4,6 +4,31 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — 飞书通知升级：卡片信息补全 + 仓库事件（Issue/PR/Star/Fork/Release）（2026-12-18）
+
+- **`.github/workflows/notify-feishu.yml`（可复用工作流）**：`ci.yml`、`agent-smoke.yml`
+  失败时推送，`release.yml` 每次发布都推送（dry run 除外）。飞书自定义机器人开启「签名校验」，
+  按官方算法 `base64(HMAC-SHA256(ts+"\n"+secret, ""))` 计算 `sign` 并随请求发送。
+- **`scripts/notify-feishu.py`**：仅用标准库（无需 `pip install`）。卡片含状态色标题、
+  仓库/分支/触发方式/发起人、短 SHA + 提交标题、失败作业清单、运行与提交两个按钮。
+  webhook 与密钥只从 `FEISHU_WEBHOOK_URL` / `FEISHU_SIGN_SECRET` 两个仓库 secret 读取，
+  日志只打印指纹（公开仓库，绝不写进文件）。
+- **不影响构建结论**：未配置 secret（如 fork PR）时只发 `::notice::` 跳过；网络失败重试 3 次
+  后退避，仍失败只发 `::warning::` 且退出码 0。
+- 文档 `docs/notifications.md`：覆盖范围、secret 配置、新工作流接入模板（`if: always()`
+  与 `needs-json: ${{ toJSON(needs) }}` 两个必踩点）、本地验证命令。
+- **卡片信息补全**：构建卡新增作业表（每作业结果 + 实际耗时，失败作业列出失败步骤）、本次
+  运行的产物与大小、仓库 Star/Fork/Watch/开放 Issue 计数；作业耗时来自 run-jobs API（`jobs`
+  上下文在可复用工作流的 `with:` 里不可用，actionlint 会报 `undefined variable`）。事件卡新增
+  对象编号/状态/标签、PR 的 `head → base` 与 `+N/−M` 行、评论正文、评审结论、新 fork 去向。
+- **仓库事件通知**：新增 `notify-feishu-events.yml`，覆盖 Issues 11 种动作、Issue 评论、
+  Pull Request 15 种动作、PR 评审、评审评论、`watch/started`（Star）、Fork、Release 6 种动作、
+  Discussion；Star/Fork/Issue/PR/Release/评论六种均可由 `notify-feishu-events.yml` 的
+  `simulate` 手动发样例卡。不使用 `pull_request_target`，不检出 PR 代码。
+- **通道自检**：`notify-feishu-test.yml`（手动触发）一次发失败卡 + 成功卡 + 事件样例卡，
+  `mode: skip-check` 还会断言两条跳过路径不投递。飞书限流约 5 条/分钟，短时批量会出现
+  `code 11232`，脚本告警但不重试。
+
 ## Unreleased — 追踪级调用事件 `Event.CALL` 接到插件 (2026-12-13)
 
 `CallWeaver`（callee 身份 + 每次调用耗时 nanoseconds + 抛出物）此前只能经引擎内部

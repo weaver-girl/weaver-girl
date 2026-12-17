@@ -1,358 +1,289 @@
 #!/usr/bin/env python3
-"""Send a GitHub Actions run summary to a Feishu (Lark) custom-bot webhook.
+"""Send a GitHub Actions run summary to the Feishu (Lark) group bot.
 
-The bot is configured with "签名校验" (signature verification), so every request carries
-``timestamp`` and ``sign``:
+Called from the reusable workflow `.github/workflows/notify-feishu.yml`. Reads everything from
+the environment, so the caller never has to quote a value:
 
-    string_to_sign = timestamp + "\n" + secret
-    sign           = base64(HMAC-SHA256(key=string_to_sign, message=""))
-    timestamp      = seconds since the epoch, as a string
-
-This is Feishu's documented scheme and the one this repository's bot was verified against
-(HTTP 200, ``code: 0``). The secret never appears in output: only a fingerprint and a
-present/absent flag are logged.
-
-Inputs are read from the environment so a caller workflow never has to quote a value. All
-``GITHUB_*`` variables are supplied by the runner; the rest come from the reusable workflow:
-
-    NEEDS_JSON        toJSON(needs) from the caller job — used to derive the status and to
-                      list the jobs that failed
-    NOTIFY_ON         "failure" (post only when something went wrong) or "always"
-    NOTIFY_STATUS     optional explicit status override: success|failure|cancelled|neutral
-    NOTIFY_NOTE       optional extra line shown under the fields
-    NOTIFY_LINK       optional primary button target (defaults to the run URL)
-    FEISHU_WEBHOOK_URL / FEISHU_SIGN_SECRET
-                      the bot's webhook and signing secret
+    NEEDS_JSON        toJSON(needs) from the calling workflow — job results per job
+    JOBS_JSON         optional override for the run-jobs table (the probe uses it); when
+                      empty the run's jobs are read from the API
+    NOTIFY_ON         "failure" (only when something went wrong) or "always"
+    NOTIFY_STATUS     explicit status override: success|failure|cancelled|neutral
+    NOTIFY_NOTE       extra markdown shown under the fields
+    NOTIFY_LINK       primary button target (defaults to the run URL)
     NOTIFY_DRY_RUN    "1" prints the card instead of sending it
 
-Exit code is always 0. The notification is an observer of the build, not part of it: a missing
-secret, a bot rejection or a network failure is a `::warning::` in the job log, never a red
-result of its own. GitHub keeps the calling workflow's own conclusion as the truth.
+The card carries as much of the run as the API exposes without slowing the job down: repo
+stats, trigger, branch/ref, commit, every job with its result and duration, the failed steps of
+failed jobs, and the artifacts the run produced. Repo stats and artifacts come from the
+GitHub API with the workflow token; a failed lookup is a warning, never a missing card.
+
+Exit code is always 0 — see feishu_bot.py. GitHub keeps the workflow's own conclusion as the
+truth, and a broken bot must never turn a green build red.
 """
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 import os
 import sys
-import time
-import urllib.error
-import urllib.request
 
-# Status -> (emoji, card header colour, label, whether it is "alarming").
+# Sibling import: put this script's directory on the path explicitly so it also works under
+# isolated mode (PYTHONSAFEPATH), where the script directory is not prepended.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import feishu_bot as bot  # noqa: E402
+
 STATUS = {
     "success": ("✅", "green", "成功", False),
     "failure": ("❌", "red", "失败", True),
     "cancelled": ("⏸️", "yellow", "已取消", True),
     "neutral": ("ℹ️", "blue", "完成", False),
+    "skipped": ("⏭️", "grey", "跳过", False),
 }
 
-NEEDS_RESULT_LABEL = {
+RESULT_LABEL = {
+    "success": "成功",
     "failure": "失败",
     "cancelled": "已取消",
-    "success": "成功",
     "skipped": "跳过",
     "neutral": "中性",
+    "timed_out": "超时",
+    "action_required": "需要处理",
+}
+
+RESULT_MARK = {
+    "success": "✅",
+    "failure": "❌",
+    "cancelled": "⏸️",
+    "skipped": "⏭️",
+    "neutral": "ℹ️",
+    "timed_out": "⏰",
+    "action_required": "⚠️",
 }
 
 EVENT_LABEL = {
     "push": "推送",
     "pull_request": "Pull Request",
     "pull_request_target": "Pull Request",
+    "pull_request_review": "PR 评审",
+    "pull_request_review_comment": "PR 评审评论",
     "schedule": "定时任务",
     "workflow_dispatch": "手动触发",
     "workflow_call": "工作流调用",
     "release": "发布",
-    "tag": "打标签",
+    "issues": "Issue",
+    "workflow_run": "工作流联动",
 }
 
 
-def env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default).strip()
-
-
-def truthy(name: str) -> bool:
-    return env(name).lower() in ("1", "true", "yes", "on")
-
-
-def log(message: str) -> None:
-    # GitHub annotations keep skips and failures easy to find in the job summary.
-    print(message, flush=True)
-
-
-def notice(message: str) -> None:
-    print(f"::notice::{message}", flush=True)
-
-
-def fingerprint(value: str) -> str:
-    """A stable, non-reversible identifier for an env value, for log correlation."""
-    if not value:
-        return "(empty)"
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
-    return f"sha256:{digest} (len={len(value)})"
-
-
-def first_line(text: str, limit: int = 100) -> str:
-    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
-    if len(line) > limit:
-        line = line[: limit - 1] + "…"
-    return line
-
-
-def load_needs() -> dict:
-    raw = env("NEEDS_JSON")
+def load_json(name: str) -> dict:
+    raw = bot.env(name)
     if not raw:
         return {}
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
-        log(f"notify-feishu: NEEDS_JSON is not valid JSON; ignoring it ({raw[:120]!r})")
+        bot.warning(f"notify-feishu: {name} is not valid JSON; ignoring it ({raw[:120]!r})")
         return {}
     return parsed if isinstance(parsed, dict) else {}
 
 
+def load_jobs() -> dict:
+    """The run's own jobs from the API, kept only for durations and failed steps.
+
+    `toJSON(jobs)` cannot be passed from a calling workflow (a reusable workflow sees only its
+    own `jobs` context, and the expression is rejected at `with:`), so the sender reads the
+    API itself. An explicit JOBS_JSON still wins, which is what the channel probe uses.
+    """
+    override = load_json("JOBS_JSON")
+    if override:
+        return override
+    run_id = bot.env("GITHUB_RUN_ID")
+    repo = bot.repo_slug()
+    if not run_id:
+        return {}
+    data = bot.github_api(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100") or {}
+    jobs = data.get("jobs")
+    if not isinstance(jobs, list):
+        return {}
+    return {f"job-{job.get('id', index)}": job for index, job in enumerate(jobs) if isinstance(job, dict)}
+
+
 def derive_status(needs: dict) -> str:
-    override = env("NOTIFY_STATUS").lower()
+    override = bot.env("NOTIFY_STATUS").lower()
     if override:
         if override in STATUS:
             return override
-        log(f"::warning::notify-feishu: NOTIFY_STATUS must be one of {sorted(STATUS)} (got {override!r}); deriving it instead")
+        bot.warning(f"notify-feishu: NOTIFY_STATUS must be one of {sorted(STATUS)} "
+                    f"(got {override!r}); deriving it instead")
 
-    # needs.values() also carries each job's `outputs`; the result map is what matters.
+    # The caller's `needs` is the authoritative conclusion. The run-jobs API is used only for
+    # durations and failed steps, never for the status.
     results = {job.get("result") for job in needs.values() if isinstance(job, dict)}
-    if "failure" in results:
+    if "failure" in results or "timed_out" in results:
         return "failure"
     if "cancelled" in results:
         return "cancelled"
+    if "action_required" in results:
+        return "failure"
+    # Everything skipped or neutral usually means an upstream gate never ran the work.
+    if results and results <= {"skipped", "neutral", None}:
+        return "success"
     return "success"
 
 
-def failed_jobs(needs: dict) -> list[str]:
-    failed = []
-    for job_id, job in needs.items():
+def repo_stats() -> dict:
+    stats = bot.github_api(f"/repos/{bot.repo_slug()}")
+    if not stats:
+        return {}
+    return {
+        "stars": stats.get("stargazers_count"),
+        "forks": stats.get("forks_count"),
+        "watchers": stats.get("subscribers_count"),
+        "issues": stats.get("open_issues_count"),
+    }
+
+
+def job_rows(needs: dict, jobs: dict) -> list[str]:
+    """One line per job: mark, name, duration and the failed steps when there are any."""
+    rows: list[str] = []
+    for name, job in jobs.items():
         if not isinstance(job, dict):
             continue
-        result = job.get("result")
-        if result in ("failure", "cancelled"):
-            label = NEEDS_RESULT_LABEL.get(result, result)
-            failed.append(f"{job_id}（{label}）")
-    return failed
+        conclusion = job.get("conclusion") or "neutral"
+        mark = RESULT_MARK.get(conclusion, "•")
+        label = RESULT_LABEL.get(conclusion, conclusion)
+        started = job.get("started_at") or job.get("startedAt") or ""
+        completed = job.get("completed_at") or job.get("completedAt") or ""
+        start, end = bot.parse_time(started), bot.parse_time(completed)
+        duration = bot.fmt_duration((end - start).total_seconds()) if start and end else "—"
+        line = f"{mark} {job.get('name', name)} · {label} · {duration}"
+        # Only failed jobs need their failing steps spelled out; everything else stays one line.
+        if conclusion in ("failure", "timed_out", "cancelled"):
+            broken = [
+                step.get("name", "?")
+                for step in (job.get("steps") or [])
+                if isinstance(step, dict) and step.get("conclusion") in ("failure", "timed_out")
+            ]
+            if broken:
+                shown = "、".join(broken[:3])
+                more = f" 等 {len(broken)} 步" if len(broken) > 3 else ""
+                line += f"\n> 失败步骤：{shown}{more}"
+        rows.append(line)
+    return rows
 
 
-def event_commit_message() -> str:
-    """Best-effort commit/PR/release title from the event payload."""
-    path = env("GITHUB_EVENT_PATH")
-    if not path or not os.path.exists(path):
-        return ""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return ""
-    head = payload.get("head_commit") or {}
-    if isinstance(head, dict) and head.get("message"):
-        return first_line(str(head["message"]))
-    pr = payload.get("pull_request") or {}
-    if isinstance(pr, dict) and pr.get("title"):
-        return first_line(str(pr["title"]))
-    release = payload.get("release") or {}
-    if isinstance(release, dict) and release.get("name"):
-        return first_line(str(release["name"]))
-    return ""
-
-
-def field(label: str, value: str) -> dict:
-    return {
-        "is_short": True,
-        "text": {"tag": "lark_md", "content": f"**{label}**\n{value}"},
-    }
-
-
-def build_card(status: str, needs: dict) -> dict:
-    emoji, colour, label, _ = STATUS[status]
-    server = env("GITHUB_SERVER_URL", "https://github.com")
-    repo = env("GITHUB_REPOSITORY", "unknown/unknown")
-    run_id = env("GITHUB_RUN_ID")
-    workflow = env("GITHUB_WORKFLOW", "workflow")
-    run_url = env("NOTIFY_LINK") or f"{server}/{repo}/actions/runs/{run_id}"
-    branch = env("GITHUB_REF_NAME") or env("GITHUB_REF") or "—"
-    sha = env("GITHUB_SHA")
-    short_sha = sha[:7] if sha else "—"
-    actor = env("GITHUB_ACTOR") or "—"
-    event = env("GITHUB_EVENT_NAME")
-    event_text = EVENT_LABEL.get(event, event or "—")
-    commit = event_commit_message()
-
-    elements: list[dict] = [
-        {
-            "tag": "div",
-            "fields": [
-                field("仓库", repo),
-                field("分支 / 标签", branch),
-                field("触发方式", event_text),
-                field("发起人", actor),
-            ],
-        },
-        {
-            "tag": "div",
-            "text": {
-                "tag": "lark_md",
-                "content": f"**提交**\n[{short_sha}]({server}/{repo}/commit/{sha})"
-                           + (f" · {commit}" if commit else ""),
-            },
-        },
-    ]
-
-    broken = failed_jobs(needs)
-    if broken:
-        elements.append({"tag": "hr"})
-        elements.append(
-            {
-                "tag": "div",
-                "text": {
-                    "tag": "lark_md",
-                    "content": "**未通过的作业**\n" + "\n".join(f"- {job}" for job in broken),
-                },
-            }
-        )
-
-    note = env("NOTIFY_NOTE")
-    if note:
-        elements.append(
-            {"tag": "div", "text": {"tag": "lark_md", "content": note}}
-        )
-
-    buttons = [
-        {
-            "tag": "button",
-            "text": {"tag": "plain_text", "content": "查看运行详情"},
-            "type": "danger" if STATUS[status][3] else "primary",
-            "url": run_url,
-        }
-    ]
-    if sha:
-        buttons.append(
-            {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": "查看提交"},
-                "type": "default",
-                "url": f"{server}/{repo}/commit/{sha}",
-            }
-        )
-    elements.append({"tag": "action", "actions": buttons})
-    elements.append(
-        {"tag": "note", "elements": [{"tag": "plain_text", "content": f"Weaver-Girl · GitHub Actions · {workflow}"}]}
-    )
-
-    return {
-        "config": {"wide_screen_mode": True},
-        "header": {
-            "template": colour,
-            "title": {"tag": "plain_text", "content": f"{emoji} {workflow} {label}"},
-        },
-        "elements": elements,
-    }
-
-
-def sign(secret: str, timestamp: str) -> str:
-    string_to_sign = f"{timestamp}\n{secret}".encode("utf-8")
-    digest = hmac.new(string_to_sign, msg=b"", digestmod=hashlib.sha256).digest()
-    return base64.b64encode(digest).decode("utf-8")
-
-
-def post(webhook: str, payload: dict, attempts: int = 3) -> bool:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    last_error = ""
-    for attempt in range(1, attempts + 1):
-        request = urllib.request.Request(
-            webhook,
-            data=body,
-            headers={"Content-Type": "application/json; charset=utf-8"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=15) as response:
-                text = response.read().decode("utf-8", "replace")
-                status_code = response.status
-        except urllib.error.HTTPError as error:
-            text = error.read().decode("utf-8", "replace")
-            status_code = error.code
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            last_error = f"network error on attempt {attempt}/{attempts}: {error}"
-            log(f"notify-feishu: {last_error}")
-            if attempt < attempts:
-                time.sleep(2 * attempt)
+def artifact_list() -> list[str]:
+    run_id = bot.env("GITHUB_RUN_ID")
+    repo = bot.repo_slug()
+    if not run_id:
+        return []
+    data = bot.github_api(f"/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=20") or {}
+    items = data.get("artifacts") or []
+    lines = []
+    total = data.get("total_count", len(items))
+    for artifact in items[:6]:
+        if not isinstance(artifact, dict):
             continue
+        size = artifact.get("size_in_bytes", 0) or 0
+        lines.append(f"- {artifact.get('name', '?')}（{size / 1024 / 1024:.1f} MB）")
+    if total > len(lines):
+        lines.append(f"- …共 {total} 个")
+    return lines
 
-        if status_code >= 500:
-            last_error = f"HTTP {status_code} on attempt {attempt}/{attempts}: {text[:300]}"
-            log(f"notify-feishu: {last_error}")
-            if attempt < attempts:
-                time.sleep(2 * attempt)
-            continue
 
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            parsed = {}
-        # The bot answers {"code":0,"msg":"success"} (or the older {"StatusCode":0}).
-        code = parsed.get("code", parsed.get("StatusCode", 0))
-        if status_code != 200 or code not in (0, None):
-            log(f"::warning::notify-feishu: the bot rejected the card (HTTP {status_code}, code {code}): {text[:500]}")
-            return False
-        log(f"notify-feishu: delivered (HTTP {status_code}, code {code})")
-        return True
+def build_card(needs: dict, jobs: dict) -> dict:
+    status = derive_status(needs)
+    emoji, colour, label, alarming = STATUS[status]
+    server = bot.server_url()
+    repo = bot.repo_slug()
+    run_id = bot.env("GITHUB_RUN_ID")
+    run_number = bot.env("GITHUB_RUN_NUMBER")
+    run_attempt = bot.env("GITHUB_RUN_ATTEMPT")
+    workflow = bot.env("GITHUB_WORKFLOW", "workflow")
+    run_url = bot.env("NOTIFY_LINK") or f"{server}/{repo}/actions/runs/{run_id}"
+    branch = bot.env("GITHUB_REF_NAME") or bot.env("GITHUB_REF") or "—"
+    event = bot.env("GITHUB_EVENT_NAME")
+    actor = bot.env("GITHUB_ACTOR") or "—"
+    payload = bot.read_event_payload()
 
-    log(f"::warning::notify-feishu: delivery failed after {attempts} attempts: {last_error}")
-    return False
+    elements: list[dict] = []
+
+    trigger = EVENT_LABEL.get(event, event or "—")
+    run_tag = f"#{run_number}" + (f"（重试 {run_attempt}）" if run_attempt.isdigit() and int(run_attempt) > 1 else "")
+    elements.append(bot.field_group(
+        ("仓库", f"[{repo}]({server}/{repo})"),
+        ("分支 / 标签", branch),
+        ("触发方式", trigger),
+        ("发起人", f"[{actor}]({server}/{actor})" if actor != "—" else actor),
+    ))
+
+    commit = bot.commit_line(payload)
+    if commit:
+        elements.append(bot.md(f"**提交**\n{commit}"))
+    else:
+        # The probe run has no triggering commit; say what it is instead of leaving a gap.
+        note = bot.env("NOTIFY_NOTE")
+        if note:
+            elements.append(bot.md(note))
+
+    rows = job_rows(needs, jobs)
+    if rows:
+        elements.append(bot.divider())
+        elements.append(bot.md("**作业**\n" + "\n".join(rows)))
+
+    artifacts = artifact_list()
+    if artifacts:
+        elements.append(bot.divider())
+        elements.append(bot.md("**产物**\n" + "\n".join(artifacts)))
+
+    stats = repo_stats()
+    if stats:
+        elements.append(bot.divider())
+        elements.append(bot.field_group(
+            ("⭐ Star", str(stats.get("stars", "—"))),
+            ("🍴 Fork", str(stats.get("forks", "—"))),
+            ("👀 Watch", str(stats.get("watchers", "—"))),
+            ("📋 开放 Issue", str(stats.get("issues", "—"))),
+        ))
+
+    note = bot.env("NOTIFY_NOTE")
+    if note and commit:
+        elements.append(bot.md(note))
+
+    elements.append(bot.buttons(
+        ("查看运行详情", run_url, "danger" if alarming else "primary"),
+        ("提交记录", f"{server}/{repo}/commits/{branch}" if branch != "—" else f"{server}/{repo}/commits", "default"),
+        ("Actions", f"{server}/{repo}/actions", "default"),
+    ))
+    elements.append(bot.note(
+        f"Weaver-Girl · GitHub Actions · {workflow} {run_tag} · 状态 {label}"
+    ))
+    return bot.card(f"{emoji} {workflow} {label}", colour, elements)
 
 
 def main() -> None:
-    webhook = env("FEISHU_WEBHOOK_URL")
-    secret = env("FEISHU_SIGN_SECRET")
-    notify_on = env("NOTIFY_ON", "failure").lower()
+    needs = load_json("NEEDS_JSON")
+    jobs = load_jobs()
+    notify_on = bot.env("NOTIFY_ON", "failure").lower()
 
-    # A fork's pull request cannot read the repository secrets; that is expected, not a fault.
-    if not webhook:
-        notice("notify-feishu: skipped — FEISHU_WEBHOOK_URL is not configured for this run")
+    if notify_on not in ("failure", "always"):
+        bot.warning(f"notify-feishu: NOTIFY_ON must be 'failure' or 'always' (got {notify_on!r})")
         return
-    if not secret:
-        log("::warning::notify-feishu: FEISHU_SIGN_SECRET is missing; the bot requires a signature. "
-            "Set both FEISHU_WEBHOOK_URL and FEISHU_SIGN_SECRET.")
-        return
-    log(f"notify-feishu: webhook {fingerprint(webhook)}, secret {fingerprint(secret)}")
 
-    needs = load_needs()
     status = derive_status(needs)
-    log(f"notify-feishu: status={status}, notify-on={notify_on}")
+    bot.log(f"notify-feishu: status={status}, notify-on={notify_on}, "
+            f"jobs={len(needs)} from needs, {len(jobs)} from the run")
 
     if notify_on == "failure" and status in ("success", "neutral"):
-        notice("notify-feishu: skipped — the run succeeded and notify-on is failure")
-        return
-    if notify_on not in ("failure", "always"):
-        log(f"::warning::notify-feishu: NOTIFY_ON must be 'failure' or 'always' (got {notify_on!r})")
+        bot.notice("notify-feishu: skipped — the run succeeded and notify-on is failure")
         return
 
-    card = build_card(status, needs)
-    timestamp = str(int(time.time()))
-    payload = {
-        "timestamp": timestamp,
-        "sign": sign(secret, timestamp),
-        "msg_type": "interactive",
-        "card": card,
-    }
-
-    if truthy("NOTIFY_DRY_RUN"):
-        logged = dict(payload)
-        logged["sign"] = "(omitted)"
-        log(json.dumps(logged, ensure_ascii=False, indent=2))
-        return
-
-    post(webhook, payload)
+    bot.send_card(build_card(needs, jobs))
 
 
 if __name__ == "__main__":
     main()
+    bot.sys_exit_zero_guard()
+    sys.exit(0)

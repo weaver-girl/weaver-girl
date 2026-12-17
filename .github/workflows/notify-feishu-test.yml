@@ -1,0 +1,88 @@
+name: Feishu Notify (channel test)
+
+# Proves the notification channel on demand, without waiting for a real red build or a real
+# star. Cards in one run: a failure run card, a success run card, and a repository-event card
+# of the kind chosen in the dispatch form. `mode: skip-check` sends and reports each card, then
+# asserts the deliberate skip paths do not deliver (they exit 0 with a notice), so the probe
+# covers every branch the notifier has.
+#
+# Use it after rotating the bot secret or changing the card layout: the run's own log says
+# `delivered (HTTP 200, code 0)` for each card, and the cards land in the group. A bot that is
+# configured but rejects the signature (`code 19021`) fails here immediately.
+#
+# The fixed result maps are made up on purpose: the goal is to exercise the signer, the layout
+# and the delivery path, not to report on a build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      notify-on:
+        description: "第二、第三张卡按哪种策略发送"
+        required: false
+        type: choice
+        default: always
+        options: [ always, failure ]
+      simulate:
+        description: "事件卡样例：star | fork | issue | pr | release | comment"
+        required: false
+        type: choice
+        default: star
+        options: [ star, fork, issue, pr, release, comment ]
+      mode:
+        description: "send=只发卡；skip-check=发卡后再验证跳过路径"
+        required: false
+        type: choice
+        default: send
+        options: [ send, skip-check ]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    name: Feishu channel probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Failure card
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEEDS_JSON: >-
+            {"build":{"result":"failure"},"quality-gate":{"result":"skipped"},"package":{"result":"success"}}
+          JOBS_JSON: >-
+            {"build":{"name":"Build & Test (JDK 17)","conclusion":"failure","started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:04:12Z","steps":[{"name":"Run mvn test","conclusion":"failure"}]},"package":{"name":"Package Agent JAR","conclusion":"success","started_at":"2026-01-01T00:04:20Z","completed_at":"2026-01-01T00:05:02Z","steps":[]}}
+          NOTIFY_ON: always
+          NOTIFY_NOTE: '> 这是一张**通道探测卡**：由 workflow_dispatch 手动触发，不对应任何真实构建。'
+        run: python3 scripts/notify-feishu.py
+
+      - name: Success card
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEEDS_JSON: >-
+            {"build":{"result":"success"},"quality-gate":{"result":"success"},"package":{"result":"success"}}
+          JOBS_JSON: >-
+            {"build":{"name":"Build & Test (JDK 17)","conclusion":"success","started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:03:30Z","steps":[]},"quality-gate":{"name":"Quality Gate","conclusion":"success","started_at":"2026-01-01T00:03:40Z","completed_at":"2026-01-01T00:06:10Z","steps":[]}}
+          NOTIFY_ON: ${{ inputs.notify-on }}
+          NOTIFY_NOTE: '> 这是一张**通道探测卡（成功路径）**。'
+        run: python3 scripts/notify-feishu.py
+
+      - name: Repository event card
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_SIGN_SECRET: ${{ secrets.FEISHU_SIGN_SECRET }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_EVENT_NAME: workflow_dispatch
+          SIMULATE_KIND: ${{ inputs.simulate }}
+        run: python3 scripts/notify-feishu-event.py
