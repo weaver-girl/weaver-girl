@@ -980,18 +980,65 @@ public class PointcutExpression {
       // null has no runtime type; a non-"*" pattern needs a type, so it does not match.
       return matchArgSequence(wanted, wi + 1, actual, ai + 1) && false;
     }
+    Class<?> wantedType = null;
     try {
-      Class<?> wantedType = Class.forName(w, false, value.getClass().getClassLoader());
-      if (!wantedType.isAssignableFrom(value.getClass())) {
-        return false;
-      }
+      wantedType = resolveArgumentType(w, value);
     } catch (Throwable cannotResolve) {
       // Unknown type: fall back to a name comparison on the argument's class.
-      if (!value.getClass().getName().equals(w)) {
-        return false;
-      }
+      return value.getClass().getName().equals(w)
+          && matchArgSequence(wanted, wi + 1, actual, ai + 1);
+    }
+    if (wantedType == null) {
+      return value.getClass().getName().equals(w)
+          && matchArgSequence(wanted, wi + 1, actual, ai + 1);
+    }
+    if (!wantedType.isAssignableFrom(value.getClass())) {
+      return false;
     }
     return matchArgSequence(wanted, wi + 1, actual, ai + 1);
+  }
+
+  /**
+   * Resolves one {@code args()} type name against a runtime argument.
+   *
+   * <p>Two spellings reach here that {@code Class.forName} cannot resolve: a primitive type name
+   * ({@code int}, {@code boolean}, …) — {@code Class.forName} throws for it, yet AspectJ's
+   * vocabulary allows it and the runtime value is necessarily boxed, so it maps onto its wrapper —
+   * and {@code Class} (binary {@code L…;} form) already being a valid name. The mapped type is
+   * also applied to any type whose name is the wrapper's, so {@code args(int)} and
+   * {@code args(java.lang.Integer)} decide identically against a boxed argument.
+   *
+   * @param name the type name from the pattern
+   * @param value the runtime argument (non-null)
+   * @return the type to test assignability against, or null when no type could be resolved
+   */
+  private static Class<?> resolveArgumentType(String name, Object value) throws ClassNotFoundException {
+    Class<?> primitive = ARGUMENT_PRIMITIVES.get(name);
+    if (primitive == null) {
+      return Class.forName(name, false, value.getClass().getClassLoader());
+    }
+    // The boxed argument's own type is the wrapper; when it is the mapped wrapper the match is
+    // exact, so no reflection is needed at all on the hot path.
+    if (primitive.isInstance(value)) {
+      return primitive;
+    }
+    throw new ClassNotFoundException(name);
+  }
+
+  /** Primitive type names to the wrapper class a boxed runtime argument carries. */
+  private static final java.util.Map<String, Class<?>> ARGUMENT_PRIMITIVES;
+
+  static {
+    java.util.Map<String, Class<?>> map = new java.util.HashMap<>();
+    map.put("boolean", Boolean.class);
+    map.put("byte", Byte.class);
+    map.put("char", Character.class);
+    map.put("short", Short.class);
+    map.put("int", Integer.class);
+    map.put("long", Long.class);
+    map.put("float", Float.class);
+    map.put("double", Double.class);
+    ARGUMENT_PRIMITIVES = java.util.Collections.unmodifiableMap(map);
   }
 
   /**
@@ -1286,7 +1333,17 @@ public class PointcutExpression {
       case TARGET:
       case THIS:
         // args()/target()/this() are runtime conditions on argument and target types, not static
-        // class/method matchers: an always-matching pointcut, decided by the runtime evaluator.
+        // class/method matchers: the method set is decided by the other side of an AND, and this
+        // operand contributes only its runtime check.
+        //
+        // This operand must match ANY class and ANY method. It used to match any class but no
+        // method, so `args(java.lang.String)` on its own selected no method at all, and
+        // `execution(* X.m(..)) && args(java.lang.String)` — the ordinary "only calls with this
+        // argument shape" spelling — selected nothing, because Pointcut#matches ANDs both
+        // operands and the second one's method matcher always answered false. Since
+        // matchRuntime is what evaluates the condition (it checks the method matcher first), an
+        // always-matching pair here is also what lets a standalone `args(...)` be decided at
+        // dispatch, which is how a runtime-only rule is supposed to work.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case AND:
         return left.toPointcut().and(right.toPointcut());

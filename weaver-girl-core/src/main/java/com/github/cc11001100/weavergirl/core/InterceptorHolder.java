@@ -864,8 +864,163 @@ public class InterceptorHolder {
   }
 
   /** True when this thread is inside an interceptor callback; the advice must not re-enter. */
+  /**
+   * Frames currently active on this thread, for start-of-call de-duplication.
+   *
+   * <p>A hook fires on a woven method's entry. When one woven method's body calls another woven
+   * method that was hooked by the same definition (the shapes dynamic JVM languages generate
+   * everywhere: a Clojure fn's {@code invoke} delegating to {@code invokeStatic}, a Scala
+   * companion's static forwarder calling its {@code MODULE$} instance), the same logical call
+   * fires the hook twice. This slot records "definition X is already active on this thread" so
+   * the inner one can be skipped.
+   *
+   * <p>Not cumulative by definition name: a hook that legitimately calls a second method of the
+   * same definition (a service method calling another service method) is a different call, and
+   * the depth returns to zero between them.
+   */
+  private static final ThreadLocal<String[]> ACTIVE_FRAMES = new ThreadLocal<String[]>() {
+    @Override
+    protected String[] initialValue() {
+      return new String[16];
+    }
+  };
+
+  /** How many frames one thread may nest before another hook would be treated as inner. */
+  private static final int MAX_ACTIVE_FRAMES = 16;
+
+  /**
+   * Whether {@code definitionName} is already running on this thread's call chain. If it is not,
+   * the frame is pushed and {@code true} is returned; a caller must pair a {@code true} with
+   * {@link #exitCallFrame}.
+   *
+   * @param definitionName the definition name to test and, when absent, push
+   * @return true when this is the outermost call of that definition on this thread
+   */
+  /**
+   * Marks the definitions of one woven entry as active and reports how many were new.
+   *
+   * <p>Returns the number of definitions pushed; {@link #popCallFrames} releases exactly that
+   * many. A count rather than a list is what the exit path needs: the engine's exit hook does not
+   * receive the pushed names, and the per-thread frame table is a stack, so "pop the top n" is
+   * exact as long as enter and exit are paired -- which they always are on the engine path.
+   *
+   * @param definitionNames the definitions this entry would dispatch to
+   * @return the number pushed (0 when an outer entry already covers every one of them)
+   */
+  public static int pushCallFrames(String[] definitionNames) {
+    if (definitionNames == null || definitionNames.length == 0) {
+      return 0;
+    }
+    String[] frames = ACTIVE_FRAMES.get();
+    int pushed = 0;
+    for (int n = 0; n < definitionNames.length; n++) {
+      String name = definitionNames[n];
+      boolean active = false;
+      for (int i = 0; i < frames.length; i++) {
+        if (name.equals(frames[i])) {
+          active = true;
+          break;
+        }
+      }
+      if (active) {
+        continue;
+      }
+      for (int i = 0; i < frames.length; i++) {
+        if (frames[i] == null) {
+          frames[i] = name;
+          pushed++;
+          break;
+        }
+      }
+    }
+    return pushed;
+  }
+
+  /**
+   * Releases {@code count} frames pushed by {@link #pushCallFrames}.
+   *
+   * @param count how many this entry pushed
+   */
+  public static void popCallFrames(int count) {
+    if (count <= 0) {
+      return;
+    }
+    String[] frames = ACTIVE_FRAMES.get();
+    int cleared = 0;
+    for (int i = frames.length - 1; i >= 0 && cleared < count; i--) {
+      if (frames[i] != null) {
+        frames[i] = null;
+        cleared++;
+      }
+    }
+  }
+
+  /** Per-entry frame counts, so the exit that pairs with an enter knows how many to free. */
+  private static final ThreadLocal<int[]> CALL_DEPTHS = new ThreadLocal<int[]>() {
+    @Override
+    protected int[] initialValue() {
+      return new int[16];
+    }
+  };
+  private static final ThreadLocal<int[]> CALL_DEPTH_COUNT = new ThreadLocal<int[]>() {
+    @Override
+    protected int[] initialValue() {
+      return new int[1];
+    }
+  };
+
+  /** Records that the current entry pushed {@code count} frames. */
+  public static void enterCallDepth(int count) {
+    int[] depths = CALL_DEPTHS.get();
+    int[] depth = CALL_DEPTH_COUNT.get();
+    if (depth[0] < depths.length) {
+      depths[depth[0]++] = count;
+    }
+  }
+
+  /** Frees the frames recorded by the innermost {@link #enterCallDepth}, if any. */
+  public static void exitCallDepth() {
+    int[] depths = CALL_DEPTHS.get();
+    int[] depth = CALL_DEPTH_COUNT.get();
+    if (depth[0] <= 0) {
+      return;
+    }
+    int pushed = depths[--depth[0]];
+    depths[depth[0]] = 0;
+    popCallFrames(pushed);
+  }
+
+  /** Whether any frame is active on this thread; for tests and diagnostics. */
+  public static int activeCallFrameCount() {
+    String[] frames = ACTIVE_FRAMES.get();
+    int count = 0;
+    for (int i = 0; i < frames.length; i++) {
+      if (frames[i] != null) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   public static boolean isInCallback() {
     return CALLBACK_DEPTH.get()[0] > 0;
+  }
+
+  /**
+   * The single guard every advice shell asks before doing its work: skip when the thread is inside
+   * a callback, or is one of the agent's own AI workers. Keeping the two checks here, rather than
+   * repeating them in eight advice classes, means the "agent-internal thread" rule cannot be added
+   * to one join point and silently missed on another.
+   *
+   * <p>The AI check is a thread-local read that answers {@code false} on every application thread,
+   * so a woven method pays the same one lookup it already paid for the re-entrancy guard.
+   */
+  public static boolean shouldSkip() {
+    if (isInCallback()) {
+      return true;
+    }
+    // The AI worker mark lives in the API so the pool and this advice share one slot.
+    return com.github.cc11001100.weavergirl.api.ai.AiThreads.isInternalThread();
   }
 
   /**

@@ -30,6 +30,17 @@ import java.lang.reflect.Field;
  */
 public final class SelfWeaveHooks {
 
+  /**
+   * Whether a definition already active on this thread's woven chain is skipped.
+   *
+   * <p>On by default: a dynamically compiled language forwards one logical call through several
+   * woven methods, and each hop would otherwise fire the hook. {@code
+   * -Dweavergirl.interceptor.dedup=false} restores the per-method count for an application that
+   * wants a hook to fire on every woven frame.
+   */
+  private static final boolean DEDUPE =
+      !"false".equals(System.getProperty("weavergirl.interceptor.dedup"));
+
   private SelfWeaveHooks() {}
 
   // --- Ordinary methods: STANDARD (carry) -------------------------------------------------------
@@ -76,6 +87,18 @@ public final class SelfWeaveHooks {
     try {
       if (targetClass == null) {
         return InterceptAdvice.NOTHING;
+      }
+      // Cross-method de-duplication lives here, not in the shared advice: the engine's woven
+      // call always pairs this with methodExit, whereas the advice's enter/exit are two separate
+      // static calls a test or a caller can invoke independently. A language whose compiled shape
+      // forwards one logical call through several woven methods (a Clojure fn's invoke dictating
+      // to invokeStatic, a Scala companion's static forwarder calling its MODULE$ instance) would
+      // otherwise fire the same definition once per hop. See CallFrames.
+      // The definitions that will run are only known once the dispatch view is resolved, which
+      // enterOutOfLine does; the frame is therefore pushed inside it and popped by methodExit.
+      if (DEDUPE) {
+        return InterceptAdvice.enterOutOfLineDeduped(
+            targetClass, target, arguments, methodName, descriptor);
       }
       return InterceptAdvice.enterOutOfLine(
           targetClass, target, arguments, methodName, descriptor);

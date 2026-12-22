@@ -314,6 +314,18 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         // a method that does not throw simply calls the hook and finds nothing to report.
         plans.add(
             new MethodWeaver.Plan(null, null, HOOK_OWNER, mode, hookNamesFor(mode, false)));
+      } else if (hasRuntimeConditionOnly(definition)) {
+        // A pointcut whose whole selectivity is a runtime condition — args(), target(), this(),
+        // @args(), @target(), @this(), if(), cflow(), withincode() — carries an always-matching
+        // static pointcut (any class, any method) and decides at dispatch. A wildcard plan is the
+        // only way a definition like that reaches a class at definition time: without it the class
+        // keeps no entry shell, and matchRuntime (the only place the condition is evaluated) never
+        // runs. Before this branch existed, `args(String)` on its own selected nothing and the
+        // ordinary "execution(...) && args(...)" spelling selected nothing either. Other
+        // runtime-only definitions get their selectivity from a real static matcher (an execution
+        // expression), so they are planned by the branches above.
+        plans.add(
+            new MethodWeaver.Plan(null, null, HOOK_OWNER, mode, hookNamesFor(mode, false)));
       }
       // A signature matcher is intentionally NOT planned at definition time: its pattern carries
       // parameter types, and a wildcard plan for it would weave every overload of that method name
@@ -381,7 +393,12 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    */
   public List<MethodWeaver.Plan> plansForLoaded(Class<?> loaded) {
     String dottedName = loaded.getName();
-    if (isExcluded(dottedName) || loaded.isInterface()) {
+    // An interface is not excluded outright: since Java 8 it can declare static and private
+    // methods with bodies, and those are ordinary code a framework calls directly (a @Bean
+    // factory, a Comparator helper). The per-method loop below only plans concrete methods, so an
+    // interface's abstract and default declarations contribute nothing. Default methods are
+    // reachable through the implementing class, which is what a caller holds.
+    if (isExcluded(dottedName)) {
       return null;
     }
     // Cache by generation too: a retransform of an unchanged class repeats every round, and the
@@ -424,7 +441,17 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     java.lang.reflect.Method[] methods = loaded.getDeclaredMethods();
     for (int i = 0; i < methods.length; i++) {
       java.lang.reflect.Method method = methods[i];
-      if (method.isSynthetic() || method.isBridge()) {
+      // A bridge duplicates a method this loop already sees under its real name; weaving both
+      // would fire twice per call. A synthetic accessor is compiler scaffolding for a field or
+      // constructor the real definition already covers.
+      //
+      // A lambda body is synthetic but is NOT scaffolding: it is the application's own code, and
+      // it is the one synthetic method a real framework asks to hook (a @Bean factory, a
+      // CompletableFuture callback). It is exempt because the JDK names those methods "lambda$…",
+      // a spelling no accessor uses (JVMS 4.7.8 / javac). Selecting it explicitly is the only way
+      // to reach a lambda body: the SAM class that calls it is synthesized at run time, before any
+      // definition could match it.
+      if (method.isBridge() || (method.isSynthetic() && !isLambdaBody(method.getName()))) {
         continue;
       }
       try {
@@ -520,6 +547,53 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       default:
         return false;
     }
+  }
+
+  /** The runtime-condition designator kinds: their whole selectivity is decided at dispatch. */
+  private static final java.util.Set<com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type>
+      RUNTIME_ONLY_DESIGNATORS =
+          java.util.EnumSet.of(
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.ARGS,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.TARGET,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.THIS,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.AT_ARGS,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.AT_TARGET,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.AT_THIS,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.IF,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.CFLOW,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.CFLOW_BELOW,
+              com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.WITHIN_CODE);
+
+  /**
+   * Whether a definition's pointcut is <em>entirely</em> a runtime condition.
+   *
+   * <p>The definition path plans a class by reading its name, header and method table. A pointcut
+   * made only of {@code args()}/{@code target()}/{@code this()}/{@code if()}/… carries an
+   * always-matching static pointcut (any class, any method) and contributes no method name to plan;
+   * without this the definition emitted no plan, so the class was never woven and the condition —
+   * evaluated only inside {@code matchRuntime} on a woven call — never ran. Selecting the class's
+   * methods as a wildcard is the only shape that reaches dispatch; the condition then narrows per
+   * call. A definition that also carries a real selector ({@code execution(...) && args(...)}) has
+   * an exact or pattern method matcher and is planned by the ordinary branches instead.
+   *
+   * <p>Composed expressions are walked: a conjunction is runtime-only when <em>every</em> operand
+   * is (one operand with a real selector makes the set non-wildcard); a disjunction or negation is
+   * not, because either operand can be the one that decides.
+   */
+  private static boolean hasRuntimeConditionOnly(InterceptorDefinition definition) {
+    return runtimeOnly(definition.getPointcut().getExpression());
+  }
+
+  private static boolean runtimeOnly(
+      com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression expression) {
+    if (expression == null) {
+      return false;
+    }
+    if (expression.getType()
+        == com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.Type.AND) {
+      return runtimeOnly(expression.getLeft()) && runtimeOnly(expression.getRight());
+    }
+    return RUNTIME_ONLY_DESIGNATORS.contains(expression.getType());
   }
 
   /** Whether a matcher selects a method from the class-file table. */
@@ -704,6 +778,16 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * only case the engine can express without the class's method list. Everything else is left to a
    * later round; returning null here means "not planned yet", never "weave everything".
    */
+  /**
+   * Whether a method name is a compiler-synthesized lambda body ({@code lambda$<enclosing>$<n>}).
+   *
+   * @param methodName the declared method name
+   * @return true when the method is a lambda body
+   */
+  private static boolean isLambdaBody(String methodName) {
+    return methodName != null && methodName.startsWith("lambda$");
+  }
+
   private String exactMethodName(MethodMatcher methodMatcher) {
     switch (methodMatcher.getMatchType()) {
       case EXACT_NAME:

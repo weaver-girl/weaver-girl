@@ -126,7 +126,25 @@ public class WeaverGirl {
       // whenever any interceptor is registered/unregistered at runtime.
       if (weaverGirl.registry instanceof DefaultInterceptorRegistry) {
         ((DefaultInterceptorRegistry) weaverGirl.registry)
-            .addReloadHook(() -> InterceptorHolder.invalidateSnapshot());
+            .addReloadHook(
+                () -> {
+                  InterceptorHolder.invalidateSnapshot();
+                  // A registration through the builder already retransforms
+                  // (retransformForNewDefinition); an unregister does not, and there is no other
+                  // caller to notice it. Without this, removing the last definition that selected
+                  // a class leaves the woven entry/exit shell in its bytes for the rest of the
+                  // process (measured ~49 ns/call on every call,
+                  // docs/jit-regression.md round 24). The transform then renders the class from
+                  // its definition-time bytes, so the JVM hands it back its original definition.
+                  //
+                  // The hook runs OUTSIDE the registry's mutation lock (register/unregister call
+                  // fireReloadHooks() after releasing it), so the retransform can run here. It is
+                  // a no-op when the plans did not change (plansUnchangedFor), and a Batch window
+                  // coalesces it into one call. This is the only path a definition removal has:
+                  // a builder's install() retransforms for its own registration, but nothing
+                  // retransforms for an unregister.
+                  weaverGirl.applyPendingRendererChange();
+                });
       }
 
       java.util.Map<String, String> pluginConfig = mergePluginConfig(config, weaverConfig);
@@ -789,6 +807,7 @@ public class WeaverGirl {
    */
   private void retransformForNewDefinition() {
     if (transformer != null) {
+      registryChangedAtRuntime = false; // this call is the retransform the change asked for
       reloadAndRetransform();
     }
   }
@@ -874,8 +893,23 @@ public class WeaverGirl {
     if (transformer == null) {
       return 0;
     }
-    return transformer.unweave();
+    // The transformer clears the registry itself, which fires the reload hook; that hook would
+    // otherwise retransform the very classes this call is about to reset, and report a count the
+    // second unweave would repeat (WeaverGirlBootstrapTest pins "0 when there is nothing left").
+    boolean wasUnweaving = unweaving;
+    unweaving = true;
+    try {
+      return transformer.unweave();
+    } finally {
+      unweaving = wasUnweaving;
+    }
   }
+
+  /**
+   * True while {@link #unweave()} runs: the registry is being cleared as part of the reset, so the
+   * reload hook must not start a retransform of its own.
+   */
+  private volatile boolean unweaving;
 
   /**
    * Fully detach: unweave (remove every interceptor, release the transformer, restore woven classes
@@ -889,6 +923,44 @@ public class WeaverGirl {
    *
    * @return the number of classes restored to their original bytecode
    */
+  /**
+    * Set by the registry reload hook. The hook runs inside the registry's mutation lock, so the
+    * retransform it implies is deferred to the caller that mutated the registry (a builder's
+    * install, a plugin's unregister helper) — see {@link #applyPendingRendererChange()}.
+    */
+  private volatile boolean registryChangedAtRuntime;
+
+  /**
+   * Whether a registry mutation arrived that no builder install has retransformed for yet. A
+   * registration through {@code InterceptBuilder.install()} always calls {@code
+   * retransformForNewDefinition}, which consumes this; a direct {@code registry.unregister(name)}
+   * does not, and this is what makes its un-weave reach the JVM.
+   *
+   * @return true when a retransform is owed
+   */
+  public boolean hasPendingRegistryChange() {
+    return registryChangedAtRuntime;
+  }
+
+  /**
+   * Retransforms for a registry change that arrived without a builder install (an unregister, a
+   * plugin unloading its definitions). Safe to call at any time: it is a no-op when nothing is
+   * pending, and the transformer itself answers "no plan changed" for a class whose plans did not
+   * change.
+   *
+   * @return the number of classes retransformed
+   */
+  public int applyPendingRendererChange() {
+    registryChangedAtRuntime = false;
+    if (transformer == null || unweaving) {
+      return 0;
+    }
+    // Always ask the transformer: a registration that changed plans must be applied, and a
+    // removal that changed none answers zero on its own (plansUnchangedFor). Deciding here would
+    // need the very information the transformer already has.
+    return transformer.reinstallAndRetransform();
+  }
+
   public synchronized int uninstall() {
     int restored = unweave();
     shutdown();
@@ -984,6 +1056,24 @@ public class WeaverGirl {
       return this;
     }
 
+    /**
+     * Asks the woven advice to make the caller available through
+     * {@link MethodInvocation#getCallerClass()} and its name/line siblings.
+     *
+     * <p>Deferred: the stack walk happens on the first read, not at every entry, so a hook that
+     * declares it but never reads it pays one field store per call. A hook that does read it pays
+     * one walk per invocation (measured ~780 ns on this JVM).
+     *
+     * @param enabled true to capture the caller on first read
+     * @return this builder
+     */
+    public InterceptBuilder withCallSiteTracking(boolean enabled) {
+      this.callSiteTracking = enabled;
+      return this;
+    }
+
+    private boolean callSiteTracking;
+
     public InterceptBuilder priority(int priority) {
       this.priority = priority;
       return this;
@@ -999,7 +1089,8 @@ public class WeaverGirl {
               "programmatic-" + classMatcher.getPattern() + "-" + methodMatcher.getPattern(),
               pointcut,
               interceptor,
-              priority);
+              priority)
+              .withCallSiteTracking(callSiteTracking);
       weaverGirl.registry.register(definition);
       // When the transformer is already installed, the ByteBuddy chain it built is fixed: a
       // definition registered after install is invisible to it, so a class that is already loaded

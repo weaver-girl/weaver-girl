@@ -48,6 +48,54 @@ class PerInstanceStoreTest {
     org.junit.jupiter.api.Assertions.assertNotSame(context, PerInstanceStore.getOrCreate(target));
   }
 
+  /**
+   * The lookup probe is only safe if the stored weak key answers it: ConcurrentHashMap compares the
+   * stored key with the passed one, so {@code IdentityWeakKey.equals(probe)} has to see the same
+   * referent. This pins the two directions of the equality, which is what the allocation-free
+   * lookup depends on.
+   */
+  @Test
+  void theLookupProbeEqualityGoesBothWays() {
+    Object target = new Object();
+    Object first = PerInstanceStore.getOrCreate(target);
+    // A probe is package-private state; going through the public API twice proves the second call
+    // (a probe lookup) finds the first call's entry instead of creating a second context.
+    assertSame(first, PerInstanceStore.getOrCreate(target));
+    // remove() also goes through the probe now, so a removal that finds the entry proves it: the
+    // next lookup must build a fresh context rather than return the removed one.
+    PerInstanceStore.remove(target);
+    org.junit.jupiter.api.Assertions.assertNotSame(first, PerInstanceStore.getOrCreate(target));
+  }
+
+  /** Two objects with the same identity hash and a shared equals() are still distinct targets. */
+  @Test
+  void identityKeysAreNotConflatedByEquals() {
+    PerInstanceStore.clear();
+    Object a = new SameEquals("x");
+    Object b = new SameEquals("x");
+    assertSame(PerInstanceStore.getOrCreate(a), PerInstanceStore.getOrCreate(a));
+    org.junit.jupiter.api.Assertions.assertNotSame(
+        PerInstanceStore.getOrCreate(a), PerInstanceStore.getOrCreate(b));
+  }
+
+  private static final class SameEquals {
+    private final String value;
+
+    SameEquals(String value) {
+      this.value = value;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof SameEquals && value.equals(((SameEquals) o).value);
+    }
+
+    @Override
+    public int hashCode() {
+      return value.hashCode();
+    }
+  }
+
   /** Clearing forgets every target at once. */
   @Test
   void clearingForgetsEveryTarget() {

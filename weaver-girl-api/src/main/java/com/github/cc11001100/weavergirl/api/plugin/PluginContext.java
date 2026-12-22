@@ -448,6 +448,27 @@ public interface PluginContext {
   }
 
   /**
+   * Install the taint store backend every woven advice go through: the in-memory, disk-backed or
+   * shared-memory store a plugin brings with it.
+   *
+   * <p>{@code TaintBridge} (the bootstrap-shared taint object) routes its scope/tag/lookup calls
+   * through this backend, so a plugin that needs to compress, persist or share the taint data can
+   * replace the store as a whole. The contract is the bridge's per-thread scope stack (see
+   * {@code TaintBridge.TaintStore}); {@code null} restores the bridge's own store.
+   *
+   * <p>The agent withdraws the backend when the plugin is unloaded or destroyed, restoring the
+   * default, so two plugins never both own the store. Register one backend per process: the
+   * <em>first</em> plugin that registers wins and a later one is refused with a warning.</p>
+   *
+   * @param store the backend, or null to restore the bridge's own
+   * @since 1.2.0
+   */
+  default void registerTaintStore(
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.TaintStore store) {
+    // No-op by default: only the agent's context can install a process-wide store.
+  }
+
+  /**
    * Register a taint sink check the base weaves into a method's own body.
    *
    * <p>{@link #registerInstructionProbe(InstructionProbe)} observes events; a {@link SinkSensor}
@@ -525,6 +546,95 @@ public interface PluginContext {
     }
     ExporterRegistry.register(exporter);
     ExporterRegistry.activate(exporter.name());
+  }
+
+  /**
+   * Contribute a named decision pipeline to the AI base, so a judgement this plugin produces is
+   * reachable from anywhere in the process.
+   *
+   * <p>A pipeline is the JEV-style decision model: engines tried in order, a deterministic floor
+   * last. Registering one here makes it reachable through {@code
+   * com.github.cc11001100.weavergirl.api.ai.AiServices#evaluate(String,
+   * com.github.cc11001100.weavergirl.api.ai.decision.Subject)}; the agent's implementation
+   * withdraws it when the plugin is unloaded or destroyed, and only when it is still the instance
+   * registered under that name.
+   *
+   * <p>The default implementation registers directly on the AI facade, which is all a test double
+   * can do.
+   *
+   * @param name the pipeline name callers use to select it
+   * @param pipeline the pipeline to register
+   * @since 1.2.0
+   */
+  default void registerAiDecisionPipeline(
+      String name, com.github.cc11001100.weavergirl.api.ai.decision.DecisionPipeline pipeline) {
+    com.github.cc11001100.weavergirl.api.ai.AiServices.register(name, pipeline);
+  }
+
+  /**
+   * Contribute an AI decision engine this plugin owns, so its judgement is attempted before the
+   * default deterministic floor.
+   *
+   * <p>This is the additive form: a plugin that has one generator (a model-backed engine, or a
+   * deterministic rule set of its own) does not replace the default pipeline, so several plugins
+   * can extend the same one. Engines are tried in priority order; a plugin engine should report
+   * {@code available()==false} when it cannot answer, so the default floor still decides.
+   *
+   * <p>The agent's implementation withdraws the engine when the plugin is unloaded or destroyed.
+   * The default implementation does nothing, so a test double can call this safely.
+   *
+   * @param engine the engine to add
+   * @see com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine
+   * @since 1.2.0
+   */
+  default void registerAiDecisionEngine(
+      com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine engine) {
+    // No-op by default: only the agent's context can extend the process-wide pipeline.
+  }
+
+  /**
+   * Contribute an AI decision engine under a name, replacing an earlier engine of the same name.
+   *
+   * <p>A plugin that hands the same model-backed engine a different system prompt per domain
+   * (triage, hook review, runbook selection) needs several instances; this is the named form.
+   * The agent's implementation withdraws the engine on unload, only when it is still the one
+   * registered under the name.
+   *
+   * <p>The default implementation does nothing, so a test double can call this safely.
+   *
+   * @param name the engine name callers and the snapshot use
+   * @param engine the engine to add
+   * @since 1.2.0
+   */
+  default void registerAiDecisionEngine(
+      String name, com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine engine) {
+    // No-op by default: only the agent's context can extend the process-wide pipeline.
+  }
+
+  /**
+   * Contribute a deterministic rule set to the default decision pipeline, so the default judgement
+   * understands this plugin's subject domain.
+   *
+   * <p>This is the JEV half a product most often supplies: its own signals and weights, with no
+   * model call, so it always decides. A later registration replaces an earlier one under the same
+   * name; the agent withdraws it on unload only when it is still the registered instance.
+   *
+   * @param name the engine name
+   * @param baseScore the score before any rule fires
+   * @param confirmedAt the score at or above which the verdict is CONFIRMED
+   * @param suspiciousAt the score at or above which the verdict is SUSPICIOUS
+   * @param rules the rules, or null for none
+   * @see com.github.cc11001100.weavergirl.api.ai.decision.SignalRuleEngine
+   * @since 1.2.0
+   */
+  default void registerAiSignalRules(
+      String name,
+      double baseScore,
+      double confirmedAt,
+      double suspiciousAt,
+      java.util.List<com.github.cc11001100.weavergirl.api.ai.decision.SignalRuleEngine.SignalRule>
+          rules) {
+    // No-op by default: only the agent's context can extend the process-wide pipeline.
   }
 
   /**

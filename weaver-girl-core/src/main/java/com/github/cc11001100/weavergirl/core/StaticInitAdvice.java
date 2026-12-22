@@ -47,7 +47,7 @@ public class StaticInitAdvice {
       if (!InterceptorHolder.isInterceptionEnabled()) {
         return null;
       }
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return null;
       }
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
@@ -158,7 +158,7 @@ public class StaticInitAdvice {
         return null;
       }
       // Re-entrancy guard: a callback that constructs another woven type must not re-enter.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return null;
       }
       InterceptorRegistry registry = InterceptorHolder.getRegistry();

@@ -10,6 +10,7 @@ module com.github.cc11001100.weavergirl.core {
     requires org.yaml.snakeyaml;
 
     exports com.github.cc11001100.weavergirl.core;
+    exports com.github.cc11001100.weavergirl.core.ai;
     exports com.github.cc11001100.weavergirl.core.alert;
     exports com.github.cc11001100.weavergirl.core.circuit;
     exports com.github.cc11001100.weavergirl.core.compat;

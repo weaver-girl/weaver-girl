@@ -59,7 +59,18 @@ public class PluginClassLoader extends URLClassLoader {
     // The JDK's own com.sun.net.httpserver etc.: a plugin must not shadow these either.
     set.add("com.sun");
     PARENT_FIRST_PACKAGES = Collections.unmodifiableSet(set);
+    // The AI hook-reviewer slot must be one Class across every plugin loader: the runtime-ai
+    // applier and the governance plugin that installs a reviewer are separate capability jars,
+    // and a second copy of the holder would mean the reviewer registers into a slot the applier
+    // never reads. The package it lives in (core.ai) shares its parent with core.transformer,
+    // which stays child-first, so this one class is listed individually.
+    java.util.Set<String> exact = new java.util.HashSet<>();
+    exact.add("com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder");
+    PARENT_FIRST_CLASSES = Collections.unmodifiableSet(exact);
   }
+
+  /** Exact class names (and their nested classes) resolved parent-first; see the static block. */
+  private static final java.util.Set<String> PARENT_FIRST_CLASSES;
 
   public PluginClassLoader(URL[] urls, ClassLoader parent) {
     super(urls, parent);
@@ -151,6 +162,14 @@ public class PluginClassLoader extends URLClassLoader {
    * (e.g. {@code ...apiX}), which would be routed to the parent by accident.
    */
   private boolean isParentFirst(String name) {
+    if (PARENT_FIRST_CLASSES.contains(name)) {
+      return true;
+    }
+    // A nested class resolves with its enclosing class, e.g. AiHookReviewerHolder$AiHookReviewer.
+    int dollar = name.indexOf('$');
+    if (dollar > 0 && PARENT_FIRST_CLASSES.contains(name.substring(0, dollar))) {
+      return true;
+    }
     for (String prefix : PARENT_FIRST_PACKAGES) {
       if (name.equals(prefix) || name.startsWith(prefix + ".")) {
         return true;

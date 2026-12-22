@@ -90,6 +90,13 @@ public class DefaultPluginContext implements PluginContext {
   private final List<InterceptorEventTransformer> eventTransformers = new CopyOnWriteArrayList<>();
   private final List<MetricProcessor> metricProcessors = new CopyOnWriteArrayList<>();
 
+  /** Named AI decision pipelines this plugin contributed, withdrawn with it. */
+  private final List<AiPipelineNotice> aiPipelines = new CopyOnWriteArrayList<>();
+
+  /** AI decision engines and rule sets this plugin contributed, withdrawn with it. */
+  private final List<com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine> aiEngines =
+      new CopyOnWriteArrayList<>();
+
   public DefaultPluginContext(
       InterceptorRegistry registry, Map<String, String> config, String pluginName) {
     this(registry, config, pluginName, null);
@@ -288,6 +295,31 @@ public class DefaultPluginContext implements PluginContext {
   private final List<CallSiteSensor> callSiteSensors = new CopyOnWriteArrayList<>();
 
   @Override
+  public void registerTaintStore(
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.TaintStore store) {
+    if (store == null) {
+      if (taintStoreOwner == null || taintStoreOwner.equals(pluginName)) {
+        com.github.cc11001100.weavergirl.api.taint.TaintBridge.installStore(null);
+        taintStoreOwner = null;
+      }
+      return;
+    }
+    if (taintStoreOwner != null && !taintStoreOwner.equals(pluginName)) {
+      log.warn("taint store already installed by " + taintStoreOwner
+          + "; refusing a second backend from " + pluginName);
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.installStore(store);
+    taintStoreOwner = pluginName;
+    log.info("taint store backend installed by " + pluginName);
+  }
+
+  /**
+   * Who owns the installed backend (process-wide), so a second plugin cannot replace it silently.
+   * Static on purpose: the backend is one per process, while a context is one per plugin.
+   */
+  private static volatile String taintStoreOwner;
+
   public void registerSinkSensor(SinkSensor sensor) {
     if (sensor == null || !isExtensionEnabled(sensor) || containsInstance(sinkSensors, sensor)) {
       return;
@@ -347,6 +379,54 @@ public class DefaultPluginContext implements PluginContext {
     if (exporter != null && exporter.name() != null && !containsInstance(dataExporters, exporter)) {
       dataExporters.add(exporter);
     }
+  }
+
+  @Override
+  public void registerAiDecisionPipeline(
+      String name,
+      com.github.cc11001100.weavergirl.api.ai.decision.DecisionPipeline pipeline) {
+    if (name == null || name.trim().isEmpty() || pipeline == null) {
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.ai.AiServices.register(name, pipeline);
+    aiPipelines.add(new AiPipelineNotice(name, pipeline));
+  }
+
+  @Override
+  public void registerAiDecisionEngine(
+      com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine engine) {
+    if (engine == null || containsInstance(aiEngines, engine)) {
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.ai.AiServices.addEngine(engine);
+    aiEngines.add(engine);
+  }
+
+  @Override
+  public void registerAiDecisionEngine(
+      String name, com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine engine) {
+    // A named engine is the same instance the unnamed form would add; the name is the caller's
+    // label for it in a snapshot, and the engine's own name() is what a judgement records. The
+    // identity-based withdrawal below is unchanged, so a replacement under the same name is still
+    // left in place by the older plugin's unload.
+    registerAiDecisionEngine(engine);
+  }
+
+  @Override
+  public void registerAiSignalRules(
+      String name,
+      double baseScore,
+      double confirmedAt,
+      double suspiciousAt,
+      java.util.List<com.github.cc11001100.weavergirl.api.ai.decision.SignalRuleEngine.SignalRule>
+          rules) {
+    if (name == null || name.trim().isEmpty()) {
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine engine =
+        com.github.cc11001100.weavergirl.api.ai.AiServices.addSignalRules(
+            name, baseScore, confirmedAt, suspiciousAt, rules);
+    aiEngines.add(engine);
   }
 
   @Override
@@ -498,6 +578,27 @@ public class DefaultPluginContext implements PluginContext {
           ExtensionPerformanceTracker.KIND_METRIC_PROCESSOR, processorName(processor));
     }
     metricProcessors.clear();
+    for (AiPipelineNotice notice : aiPipelines) {
+      // Only withdraw our instance: a replacement registered later under the same name stays.
+      com.github.cc11001100.weavergirl.api.ai.AiServices.unregister(notice.name, notice.pipeline);
+    }
+    aiPipelines.clear();
+    for (com.github.cc11001100.weavergirl.api.ai.decision.DecisionEngine engine : aiEngines) {
+      com.github.cc11001100.weavergirl.api.ai.AiServices.removeEngine(engine);
+    }
+    aiEngines.clear();
+  }
+
+  /** A named pipeline this context contributed, so it can be withdrawn by identity. */
+  private static final class AiPipelineNotice {
+    private final String name;
+    private final com.github.cc11001100.weavergirl.api.ai.decision.DecisionPipeline pipeline;
+
+    AiPipelineNotice(
+        String name, com.github.cc11001100.weavergirl.api.ai.decision.DecisionPipeline pipeline) {
+      this.name = name;
+      this.pipeline = pipeline;
+    }
   }
 
   private static String transformerName(InterceptorEventTransformer transformer) {

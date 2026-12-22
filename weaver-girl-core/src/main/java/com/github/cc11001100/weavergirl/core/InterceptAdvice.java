@@ -46,6 +46,9 @@ public class InterceptAdvice {
    */
   public static final Object NOTHING = new Object();
 
+  /** No frames pushed: the call was either not de-duplicated or fully covered by an outer frame. */
+
+
   /**
    * Carries the per-call state from enter to exit.
    *
@@ -90,8 +93,11 @@ public class InterceptAdvice {
      * to the return-value snapshot path, which needs the return type but must not trigger a
      * reflective lookup when snapshot recording is off.
      */
-    public final String methodDescriptor;
-
+        public final String methodDescriptor;
+    /**
+     * Definition frames this call pushed for cross-method de-duplication; popped on exit.
+     * Empty when the call was fully covered by an outer frame.
+     */
     /** Public because the inlined advice constructs it in the application's package. */
     public EnterState(
         MethodInvocation invocation,
@@ -111,6 +117,7 @@ public class InterceptAdvice {
       this.cflowEntered = cflowEntered;
       this.dispatch = dispatch;
       this.generation = generation;
+
     }
 
     /**
@@ -166,7 +173,7 @@ public class InterceptAdvice {
     if (!InterceptorHolder.isInterceptionEnabled()) {
       return NOTHING;
     }
-    if (InterceptorHolder.isInCallback()) {
+    if (InterceptorHolder.shouldSkip()) {
       return NOTHING;
     }
     // siteCache is a one-entry fast path for a call site that repeats the same (class, method).
@@ -204,6 +211,42 @@ public class InterceptAdvice {
       Object[] arguments,
       String weaverGirlMethodName,
       String weaverGirlMethodDescriptor) {
+    return enterOutOfLine(targetClass, target, arguments, weaverGirlMethodName,
+        weaverGirlMethodDescriptor, false);
+  }
+
+  /**
+   * Entry path for the engine's woven hook, with cross-method de-duplication available.
+   *
+   * <p>The engine always pairs this call with {@link #exitOutOfLine}, so a frame pushed here is
+   * always released. The Byte Buddy advice path calls {@link #enterOutOfLine} without the flag:
+   * its enter and exit are separate static methods a caller (or a test) may invoke in isolation,
+   * and a frame that is never popped would make every later call on that thread look nested.
+   *
+   * @param targetClass the class that declared the intercepted method
+   * @param target the receiver, or null for a static method
+   * @param arguments the method arguments
+   * @param weaverGirlMethodName the intercepted method name (a constant in the woven code)
+   * @param weaverGirlMethodDescriptor the intercepted method's JVM descriptor (also a constant)
+   * @return {@code NOTHING}, a skip-carrying {@link MethodInvocation}, or an {@link EnterState}
+   */
+  public static Object enterOutOfLineDeduped(
+      Class<?> targetClass,
+      Object target,
+      Object[] arguments,
+      String weaverGirlMethodName,
+      String weaverGirlMethodDescriptor) {
+    return enterOutOfLine(targetClass, target, arguments, weaverGirlMethodName,
+        weaverGirlMethodDescriptor, true);
+  }
+
+  private static Object enterOutOfLine(
+      Class<?> targetClass,
+      Object target,
+      Object[] arguments,
+      String weaverGirlMethodName,
+      String weaverGirlMethodDescriptor,
+      boolean dedupe) {
     try {
       // Global kill-switch: one volatile read; when disabled, incur zero dispatch cost.
       // NOTHING rather than null: the exit advice then bails out immediately instead of taking
@@ -214,7 +257,7 @@ public class InterceptAdvice {
       // Re-entrancy guard: a hook calling another intercepted method on this thread must not be
       // intercepted again, or a hook that touches a woven type recurses until StackOverflowError.
       // Checked before dispatch so the nested call pays one ThreadLocal read and nothing else.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return NOTHING;
       }
       InterceptorRegistry registry = InterceptorHolder.getRegistry();
@@ -231,12 +274,41 @@ public class InterceptAdvice {
       // Cache miss: resolve through the normal path, then hand off to the shared body.
       InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
       InterceptorHolder.publishSiteCache(className, methodName, dispatch);
+      if (dedupe && dispatch.definitions.length > 0) {
+        // One logical call may traverse several woven methods (a Clojure fn's invoke ->
+        // invokeStatic, a Scala companion's static forwarder -> its MODULE$ instance). A definition
+        // already active on this thread's chain is an inner hop: deliver nothing here, and let the
+        // outer exit release the frame.
+        String[] names = new String[dispatch.definitions.length];
+        for (int i = 0; i < names.length; i++) {
+          names[i] = dispatch.definitions[i].getName();
+        }
+        int pushed = InterceptorHolder.pushCallFrames(names);
+        if (pushed == 0) {
+          return NOTHING;
+        }
+        // The exit that pairs with this entry must free exactly this many frames; it does not
+        // know how many, so the per-call depth stack carries the count.
+        InterceptorHolder.enterCallDepth(pushed);
+      }
       if (dispatch.definitions.length == 0 || !dispatch.hasStandardDefs) {
         return NOTHING;
       }
-      return enterWithView(
+      Object entered = enterWithView(
           targetClass, target, arguments, weaverGirlMethodName, weaverGirlMethodDescriptor,
           dispatch);
+      if (entered == NOTHING && dedupe) {
+        // Frames were pushed above, but this enter produced no carrier for exit to hand back.
+        // The exit tail skips a NOTHING carrier (it is deliberately a no-op marker), so the pop
+        // that should pair with the push would never run: the names stay active on this thread
+        // for the rest of the process, and every later call of the same method is treated as an
+        // inner hop of a call that already returned. Measured: the second call of a method whose
+        // hooks only have a before callback never fired again on that thread.
+        //
+        // Release the frames here, so a NOTHING carrier is exactly "nothing pushed".
+        InterceptorHolder.exitCallDepth();
+      }
+      return entered;
     } catch (Throwable e) {
       return null;
     }
@@ -293,12 +365,14 @@ public class InterceptAdvice {
       MethodInvocation invocation = MethodInvocation.forWovenCall(
           targetClass, methodName, weaverGirlMethodDescriptor, target, arguments);
 
-      // Call-site capture is opt-in per definition: a stack walk plus a Class.forName costs about
-      // 1 µs per call, so only a hook that actually reads getCallerClass() asks for it. Delegated to
-      // InterceptorHolder because ByteBuddy rejects an advice method that references
-      // getStackTrace.
+
+      // Call-site capture is opt-in per definition AND deferred: a full stack walk costs ~780 ns
+      // and StackWalker's caller read ~455 ns on this machine, while almost no hook reads the
+      // caller. The advice therefore only records the request; the first getCallerClass()/name/line
+      // read performs the walk once (see MethodInvocation.requestCallerCapture). Almost every
+      // invocation now pays one boolean store instead of the walk.
       if (dispatch.tracksCallSite) {
-        InterceptorHolder.captureCaller(invocation);
+        invocation.requestCallerCapture(dispatch.methodKey);
       }
 
       // cflow tracking: push current method onto the cflow stack before evaluating
@@ -504,6 +578,25 @@ public class InterceptAdvice {
    * @param weaverGirlMethodDescriptor the intercepted method's JVM descriptor
    */
   public static void exitOutOfLine(
+      Object enterValue,
+      Class<?> targetClass,
+      Object target,
+      Object[] arguments,
+      Object[] replaced,
+      String weaverGirlMethodName,
+      String weaverGirlMethodDescriptor) {
+    try {
+      exitOutOfLine0(
+          enterValue, targetClass, target, arguments, replaced,
+          weaverGirlMethodName, weaverGirlMethodDescriptor);
+    } finally {
+      // Paired with the de-duplicated enter: free the frames this entry pushed. A plain
+      // enterOutOfLine never pushed any, so the pop is a cheap no-op for that path.
+      InterceptorHolder.exitCallDepth();
+    }
+  }
+
+  private static void exitOutOfLine0(
       Object enterValue,
       Class<?> targetClass,
       Object target,

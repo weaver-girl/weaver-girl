@@ -1367,6 +1367,14 @@ public class WeaverTransformer {
         registry.getAllDefinitions().size());
   }
 
+  /**
+   * True while a restore pass runs. {@code install()} also calls
+   * {@link #retransformNewlyMatching()}, so one reload reaches this method twice; the inner call
+   * must not offer the classes the outer one is already restoring (one retransform each is the
+   * cost).
+   */
+  private boolean restoring;
+
   /** The engine instance when the self-designed path is active, otherwise null. */
   private volatile com.github.cc11001100.weavergirl.weave.SelfTransformer selfTransformer;
 
@@ -1915,6 +1923,7 @@ public class WeaverTransformer {
     }
     Class<?>[] allLoaded = instrumentation.getAllLoadedClasses();
     List<Class<?>> toRetransform = new ArrayList<>();
+    List<Class<?>> toRestore = new ArrayList<>();
     for (Class<?> clazz : allLoaded) {
       String className = clazz.getName();
       if (isNeverRewritten(className)
@@ -1932,6 +1941,22 @@ public class WeaverTransformer {
                   .matchForClass(className, clazz)
               : registry.getInterceptorsForClass(className);
       if (matching.isEmpty()) {
+        // Nothing selects this class any more — but if it was woven earlier, its bytes still carry
+        // the entry/exit shell (the advice no longer fires, yet every call pays for the dispatch).
+        // A definition that was unregistered (a plugin disabled, a dynamic rule removed) must hand
+        // the class back its original bytecode, and the only way to do that is to submit it once
+        // with no plans: `transform` then returns the class file the JVM handed it, which restores
+        // the original definition (measured: an unhooked class stayed at 279 vs 230 ns/call
+        // baseline for the rest of the process lifetime — docs/jit-regression.md round 24).
+        //
+        // This deliberately differs from "the plan shrank but still has a plan" (a second of two
+        // hooks was removed): there the surviving hook needs the shell, so the class must keep it.
+        // Here no hook is left, and nothing needs the shell.
+        if (selfTransformer != null
+            && com.github.cc11001100.weavergirl.weave.SelfTransformer.wovenClass(
+                    className.replace('.', '/')) != null) {
+          toRestore.add(clazz);
+        }
         continue;
       }
       if (selfTransformer != null) {
@@ -1966,6 +1991,28 @@ public class WeaverTransformer {
     int retransformed = retransformInBatches(toRetransform);
     if (retransformed > 0) {
       log.info("Retransformed {} newly-matching classes", retransformed);
+    }
+    // Only the outermost flush may restore: a coalesced window can hold an unregister followed by
+    // a re-register, and restoring on the intermediate state would un-weave a class the same window
+    // is about to weave again -- two whole-class invalidations where one (or none) was needed.
+    // A restore is also pointless while the app is mid-change: the caller asked for the final
+    // state, not each step of it.
+    if (!toRestore.isEmpty() && !restoring && !coalescing) {
+      // A class no definition selects any more keeps its woven shell unless it is un-woven here.
+      // The engine renders these from their definition-time bytes (a retransform otherwise hands it
+      // the already-woven bytes), so the JVM gets the original class file back. One call, then the
+      // class's compiled code is invalidated once and recompiles against the original bytecode.
+      restoring = true;
+      int restored;
+      try {
+        restored = selfTransformer.restore(toRestore.toArray(new Class<?>[0]));
+      } finally {
+        restoring = false;
+      }
+      if (restored > 0) {
+        log.info("Un-weaved {} classes no definition selects any more", restored);
+      }
+      retransformed += restored;
     }
     return retransformed;
   }

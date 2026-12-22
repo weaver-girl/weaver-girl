@@ -47,7 +47,7 @@ public class ConstructorAdvice {
         return null;
       }
       // Re-entrancy guard: a callback that constructs another woven type must not re-enter.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return null;
       }
       InterceptorHolder.incrementInterceptorInvocationCount();
@@ -70,9 +70,10 @@ public class ConstructorAdvice {
       // not a scan of every definition.
       InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
 
-      // Opt-in per definition; see InterceptAdvice for why the stack walk is not unconditional.
+      // Opt-in per definition and deferred; see InterceptAdvice for why the walk is neither
+      // unconditional nor immediate.
       if (dispatch.tracksCallSite) {
-        InterceptorHolder.captureCaller(invocation);
+        invocation.requestCallerCapture(dispatch.methodKey);
       }
 
       // cflow tracking: push current constructor onto the cflow stack before evaluating
