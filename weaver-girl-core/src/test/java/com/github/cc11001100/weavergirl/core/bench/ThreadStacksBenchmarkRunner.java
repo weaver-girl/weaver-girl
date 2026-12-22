@@ -44,6 +44,13 @@ public final class ThreadStacksBenchmarkRunner {
     if (include != null && !include.isEmpty()) {
       builder.include(include);
     }
+    // -Djmh.prof=gc measures allocation per operation, which is invisible in an avgt score:
+    // a helper that allocates 100 bytes but is fast can still be the reason a request path
+    // produces garbage. -Djmh.prof=lprof adds the JIT profile.
+    String prof = System.getProperty("jmh.prof");
+    if (prof != null && !prof.isEmpty()) {
+      builder.addProfiler(prof);
+    }
     new Runner(builder.build()).run();
   }
 }

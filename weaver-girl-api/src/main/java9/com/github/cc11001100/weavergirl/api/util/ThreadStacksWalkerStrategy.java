@@ -10,16 +10,18 @@ import java.lang.StackWalker.StackFrame;
  * <p>Why it is worth a whole extra class: {@code Throwable} always walks to the bottom of the stack
  * before the caller can look at the first frame, and a product asks for the caller on the hot path
  * (every finding, every intercepted call a hook inspects). Measured on Corretto 21, ns per read at
- * real stack depth (a chain of distinct classes, so the JIT cannot fold it; host load 9+, so treat
- * the numbers as ratios):
+ * real stack depth (a chain of distinct classes, so the JIT cannot fold it; forked JMH):
  *
  * <pre>
- *   depth     new Throwable()   bounded walk (limit)   walk stops at the target
- *     8           ~2150             ~1000–1100              ~1400
- *    40           ~7400             ~1100–1500              ~1800
- *   200          ~33600             ~1600–2100              ~2300
- *   600          ~94000             ~2700–3300              ~4200
+ *   depth   new Throwable()   capture(5)   firstExternal
+ *     8         ~4750            ~1900         ~1390
+ *   200        ~28200            ~2050         ~1430
+ *   600        ~79300            ~1930         ~1490
  * </pre>
+ *
+ * <p>A full walk is <em>not</em> this class's job: measured at every depth it is 1.8–2× slower than
+ * a {@code Throwable}, because it builds each frame through a stream. {@code ThreadStacks} therefore
+ * routes full reads to the {@code Throwable} and only bounded reads here.
  *
  * <p>The bound does not make a walk free — entering the walker costs ~650–700 ns before a single
  * frame is read, and that floor applies to every variant. What the bound buys is that the floor
@@ -54,7 +56,15 @@ final class ThreadStacksWalkerStrategy implements ThreadStacks.CaptureStrategy {
    */
   private static final StackWalker WALKER = StackWalker.getInstance();
 
-  /** The one frame between the walk's first record and the {@code ThreadStacks} entry point. */
+  /**
+   * The frames to skip so the first record is the {@code ThreadStacks} entry point.
+   *
+   * <p>A {@code Throwable} omits the frame that constructs it, so {@code capture()}'s own array
+   * starts at {@code capture} itself. A walker's first record is the method that called {@code
+   * walk} — this strategy's {@code capture}, not {@code ThreadStacks.capture}. Skipping that one
+   * strategy frame puts the walker's frame 0 at {@code ThreadStacks.capture}, the same place a
+   * Throwable puts it; the two runtimes then hand back the identical sequence.
+   */
   private static final int OWN_FRAMES = 1;
 
   @Override
@@ -101,11 +111,16 @@ final class ThreadStacksWalkerStrategy implements ThreadStacks.CaptureStrategy {
                 .limit(limit)
                 // The filter runs before the element is built: a frame that is skipped never costs
                 // a StackTraceElement allocation, which is half the work on the deep stacks this
-                // exists for.
+                // exists for. The class name is read ONCE per frame into a local: a prior version
+                // called frame.getClassName() twice per frame (the target comparison and the skip
+                // rule), and each call resolves the class name against the frame's declaring
+                // class — not free.
                 .filter(
-                    frame ->
-                        (targetClassName == null || !targetClassName.equals(frame.getClassName()))
-                            && !ThreadStacks.isInfrastructure(frame.getClassName()))
+                    frame -> {
+                      String className = frame.getClassName();
+                      return (targetClassName == null || !targetClassName.equals(className))
+                          && !ThreadStacks.isInfrastructure(className);
+                    })
                 .findFirst()
                 .map(StackFrame::toStackTraceElement)
                 .orElse(null));

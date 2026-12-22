@@ -21,11 +21,10 @@ import java.util.Arrays;
  * host load 9+, so treat these as ratios rather than absolutes):
  *
  * <pre>
- *   depth     new Throwable()   firstExternal   firstExternal(budget)   capture()
- *     8           ~2150             ~1920              ~1440               ~4600
- *    40           ~7400             ~2280              ~1840              ~13900
- *   200          ~33600             ~3400              ~2330              ~59700
- *   600          ~94000             ~5900              ~4200             ~171000
+ *   depth   new Throwable()   firstExternal   capture(5)   capture()
+ *     8         ~4750              ~1390        ~1900      ~4900
+ *   200        ~28200              ~1430        ~2050     ~35700
+ *   600        ~79300              ~1490        ~1930     ~86800
  * </pre>
  *
  * <p>Read the table as three statements:
@@ -43,7 +42,12 @@ import java.util.Arrays;
  *       the answer is infrastructure — a finding inside a woven {@code java.lang.String} — the
  *       search visits them all, and its cost tracks depth plus one
  *       {@link #isInfrastructure(String)} per frame. {@link #DEFAULT_SEARCH_BUDGET} is what caps
- *       that shape, and the budget column above is that same search bounded.
+ *       that shape.
+ *   <li><b>A full read does not use the walker.</b> A walker pays for a bounded stop; on a
+ *       whole-stack read it builds every frame through a stream and measured 1.8–2× slower than a
+ *       {@code Throwable}, which fills the array natively. {@link #capture()} and {@link #depth()}
+ *       therefore take the {@code Throwable} on every runtime; only {@link #capture(int)} with a
+ *       positive bound walks.
  * </ul>
  *
  * <p>The structural optimisations, then, are the caller's to make:
@@ -197,9 +201,17 @@ public final class ThreadStacks {
    */
   public static StackTraceElement[] capture(int maxDepth) {
     CaptureStrategy walker = WALKER;
-    if (walker != null) {
+    if (walker != null && maxDepth > 0) {
+      // A bounded read: the walker stops at maxDepth frames and never visits the rest. On a deep
+      // stack that is the whole win — measured 1.9 µs flat against 28 µs for a full Throwable
+      // at 200 frames.
       return walker.capture(maxDepth);
     }
+    // A full read. Throwable on every runtime, including Java 9+: it fills the array natively in
+    // one pass, while a full StackWalker walk builds each frame through a stream — measured
+    // ~1.8–2x slower at both 8 and 200 frames. (A walker also omits Hidden frames — reflection
+    // glue — which would make its frame sequence differ from the Java 8 path; one code path per
+    // shape keeps every runtime handing back the same array.)
     StackTraceElement[] all = new Throwable().getStackTrace();
     if (maxDepth <= 0 || all.length <= maxDepth) {
       return all;
@@ -276,10 +288,10 @@ public final class ThreadStacks {
    * @return every frame, never null
    */
   public static StackTraceElement[] capture() {
-    CaptureStrategy walker = WALKER;
-    if (walker != null) {
-      return walker.capture(0);
-    }
+    // Always the Throwable on a full read: it fills the array natively in one pass, while a full
+    // StackWalker walk builds every frame through a stream — measured ~1.8-2x slower at 8 and 200
+    // frames. Bounded reads ({@link #capture(int)}) still use the walker, where stopping early is
+    // what pays. Frame 0 is this method itself on both paths, so callers see no difference.
     return new Throwable().getStackTrace();
   }
 
@@ -293,10 +305,9 @@ public final class ThreadStacks {
    * @return the depth, including this call's own frame
    */
   public static int depth() {
-    CaptureStrategy walker = WALKER;
-    if (walker != null) {
-      return walker.depth();
-    }
+    // Throwable on every runtime: a counting StackWalker walk costs the same as a Throwable
+    // capture at depth (measured 24 µs vs 28 µs at 200 frames) and omits Hidden frames, which
+    // would make depth() disagree with {@link #capture()} on the same stack. One path, one number.
     return new Throwable().getStackTrace().length;
   }
 
@@ -407,14 +418,24 @@ public final class ThreadStacks {
     if (className == null || className.isEmpty()) {
       return true;
     }
-    // The first character decides which entries are worth testing, which is what keeps this
-    // affordable when it runs once per frame: most application packages are ruled out by a
-    // single char comparison instead of thirteen startsWith calls.
+    // A one-character switch keeps this affordable: it runs once per frame of every scan, and
+    // most application packages are ruled out by a single char comparison instead of thirteen
+    // startsWith calls. Measured 2.7 ns (jdk-style frame) / 4.7 ns (application frame) per call.
+    // (An earlier 21 ns reading was a benchmark artifact, not this method: it was an
+    // @Setup(Level.Invocation) counter, which costs about that much on its own.)
     switch (className.charAt(0)) {
       case 'j':
-        return className.startsWith("java.")
-            || className.startsWith("javax.")
-            || className.startsWith("jdk.");
+        // "java.", "javax." and "jdk." share the leading 'j'. Narrow by the next character
+        // before comparing: an application package that merely starts with 'j' (joda.*,
+        // jersey.*) then fails one cheap check instead of three startsWith calls. The order is
+        // the frequency on a real stack: java.lang., javax.*, jdk.internal.
+        if (className.startsWith("java.")) {
+          return true;
+        }
+        if (className.length() > 4 && className.charAt(3) == 'a') {
+          return className.startsWith("javax.");
+        }
+        return className.length() > 3 && className.charAt(2) == 'k' && className.startsWith("jdk.");
       case 's':
         return className.startsWith("sun.");
       case 'c':
@@ -427,6 +448,12 @@ public final class ThreadStacks {
       case 'n':
         return className.startsWith("net.bytebuddy.");
       case 'o':
+        // Six prefixes, but they all share "org."; testing that once and then the second
+        // word saves five redundant comparisons on a non-matching org.* name — the common
+        // case (an org.* application package).
+        if (!className.startsWith("org.")) {
+          return false;
+        }
         return className.startsWith("org.junit.")
             || className.startsWith("org.testng.")
             || className.startsWith("org.opentest4j.")

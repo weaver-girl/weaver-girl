@@ -5,6 +5,10 @@ module com.github.cc11001100.weavergirl.api {
     requires java.instrument;
     requires jdk.httpserver;
     exports com.github.cc11001100.weavergirl.api;
+    exports com.github.cc11001100.weavergirl.api.ai;
+    exports com.github.cc11001100.weavergirl.api.ai.decision;
+    exports com.github.cc11001100.weavergirl.api.ai.json;
+    exports com.github.cc11001100.weavergirl.api.ai.llm;
     exports com.github.cc11001100.weavergirl.api.alert;
     exports com.github.cc11001100.weavergirl.api.annotation;
     exports com.github.cc11001100.weavergirl.api.config;

@@ -18,6 +18,10 @@ public class MatcherBenchmark {
   private ClassMatcher patternMatcher;
   private MethodMatcher exactMethodMatcher;
   private MethodMatcher patternMethodMatcher;
+  private MethodMatcher signatureMatcher;
+  private MethodMatcher constructorMatcher;
+  private Class<?>[] twoArgs;
+  private Class<?>[] twoArgsMiss;
 
   @Setup
   public void setup() {
@@ -25,6 +29,13 @@ public class MatcherBenchmark {
     patternMatcher = ClassMatcher.byNamePattern("com\\.example\\..*Service");
     exactMethodMatcher = MethodMatcher.byName("execute");
     patternMethodMatcher = MethodMatcher.byNamePattern("exec.*");
+    // The dispatch-time signature path: every intercepted invocation that the engine decided by
+    // name re-checks the pointcut with parameter types, and a SIGNATURE matcher parses its pattern
+    // on each of those calls.
+    signatureMatcher = MethodMatcher.bySignature("process", "java.lang.String,int");
+    constructorMatcher = MethodMatcher.byConstructor("java.lang.String");
+    twoArgs = new Class<?>[] {String.class, int.class};
+    twoArgsMiss = new Class<?>[] {String.class, long.class};
   }
 
   @Benchmark
@@ -55,5 +66,29 @@ public class MatcherBenchmark {
   @Benchmark
   public boolean methodMatcher_patternMatch() {
     return patternMethodMatcher.matches("execute");
+  }
+
+  /** The signature path, hit: pattern parse plus one Class.getName() per parameter every call. */
+  @Benchmark
+  public boolean methodMatcher_signatureMatch() {
+    return signatureMatcher.matches("process", twoArgs);
+  }
+
+  /** The signature path, miss on the last parameter type. */
+  @Benchmark
+  public boolean methodMatcher_signatureMiss() {
+    return signatureMatcher.matches("process", twoArgsMiss);
+  }
+
+  /** A constructor matcher with one parameter type: the shape @OnConstructor dispatch uses. */
+  @Benchmark
+  public boolean methodMatcher_constructorMatch() {
+    return constructorMatcher.matches("<init>", new Class<?>[] {String.class});
+  }
+
+  /** The extraction the engine performs per invocation before it calls the matcher. */
+  @Benchmark
+  public String[] parameterTypeNamesExtraction() {
+    return new String[] {twoArgs[0].getName(), twoArgs[1].getName()};
   }
 }
