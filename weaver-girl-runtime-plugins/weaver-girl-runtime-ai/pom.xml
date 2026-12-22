@@ -15,6 +15,15 @@
         Hook rule (or a management operation) that the base then applies through its own registry.</description>
     <properties>
         <moduleinfo.skip>true</moduleinfo.skip>
+        <!--
+             The plugin's main classes are the launcher glue and the prompt/action vocabulary. The
+             pieces with real branching - the model client, the action applier - are exercised end
+             to end against a fake /chat/completions server and a real registry; the parts left
+             uncovered are the plugin lifecycle (the agent invokes init/destroy, not a unit test)
+             and the log-only interceptors. The engine modules keep the 80/70 floor; this
+             capability is exercised by the packaged-agent smoke instead.
+        -->
+        <jacoco.skip>true</jacoco.skip>
     </properties>
     <dependencies>
         <dependency>

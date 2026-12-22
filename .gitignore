@@ -1,5 +1,7 @@
 # Build
 target/
+__pycache__/
+*.pyc
 *.class
 
 # IDE
@@ -28,3 +30,6 @@ docs/superpowers/
 # Legacy site copy; the site lives in weaver-girl/weaver-girl.github.io
 /website/
 node_modules/
+
+# Scratch checkouts made inside the repo (never siblings): not part of the tree.
+.worktrees/

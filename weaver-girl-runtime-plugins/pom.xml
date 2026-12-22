@@ -38,6 +38,7 @@
         <module>weaver-girl-runtime-jmx</module>
         <module>weaver-girl-runtime-taint</module>
         <module>weaver-girl-runtime-ai</module>
+        <module>weaver-girl-runtime-ai-governance</module>
     </modules>
 
     <build>
