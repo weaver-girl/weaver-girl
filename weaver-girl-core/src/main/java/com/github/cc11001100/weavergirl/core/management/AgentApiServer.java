@@ -100,8 +100,12 @@ public class AgentApiServer {
     // a Hook action and applied. 503 when the ai-control capability is not enabled, so a caller
     // learns why instead of getting a silent no-op.
     server.createContext("/ai/command", guarded(this::handleAiCommand));
-
-
+    // The recent AI judgements, for an operator: who asked, the verdict and the engine's rationale.
+    // The subject's payload is never included; only its id and category.
+    server.createContext("/ai/decisions", guarded(this::handleAiDecisions));
+    // The process-wide AI switch: GET reports it, POST {"enabled":true|false} flips it. A refused
+    // call is the operator's lever for "stop spending now" without unloading the capability.
+    server.createContext("/ai/state", guarded(this::handleAiState));
 
     // The executor is set by EndpointBinding.create: bounded, daemon threads.
     server.start();
@@ -157,8 +161,121 @@ public class AgentApiServer {
     json.append("\"transformedClasses\":").append(monitor.getTransformedClassCount()).append(",");
     json.append("\"totalIntercepts\":").append(monitor.getTotalInterceptCount()).append(",");
     json.append("\"faultCount\":").append(diagnostics.getFaults().size());
+    // The AI bases, when the capability is loaded. Absent (not false) when nothing is installed,
+    // so an operator can tell "AI is off" from "AI is on and quiet".
+    java.util.Map<String, Object> ai =
+        com.github.cc11001100.weavergirl.api.ai.AiServices.snapshot();
+    // A model call ledger can exist even when the bases are installed but currently switched off,
+    // so the section is also emitted for a switched-off AI or any recorded call.
+    if (Boolean.TRUE.equals(ai.get("available"))
+        || Boolean.TRUE.equals(ai.get("pipeline"))
+        || (ai.get("contributedEngines") instanceof Number
+            && ((Number) ai.get("contributedEngines")).intValue() > 0)
+        || Boolean.FALSE.equals(ai.get("enabled"))
+        || hasRecordedModelCalls(ai)) {
+      json.append(",\"ai\":");
+      appendAiSnapshot(json, ai);
+    }
     json.append("}");
+    sendJson(exchange, json.toString());
+  }
 
+  /** Renders the AI facade snapshot as a JSON object; the model name only, never a credential. */
+  private static void appendAiSnapshot(StringBuilder json, java.util.Map<String, Object> ai) {
+    json.append("{");
+    json.append("\"available\":").append(Boolean.TRUE.equals(ai.get("available"))).append(",");
+    json.append("\"model\":\"").append(esc(String.valueOf(ai.get("model")))).append("\",");
+    json.append("\"pipeline\":").append(Boolean.TRUE.equals(ai.get("pipeline"))).append(",");
+    Object contributed = ai.get("contributedEngines");
+    json.append("\"contributedEngines\":")
+        .append(contributed instanceof Number ? ((Number) contributed).intValue() : 0);
+    Object recent = ai.get("recentDecisions");
+    json.append(",\"recentDecisions\":")
+        .append(recent instanceof Number ? ((Number) recent).intValue() : 0);
+    json.append(",\"enabled\":").append(!Boolean.FALSE.equals(ai.get("enabled")));
+    Object queued = ai.get("queued");
+    json.append(",\"queued\":").append(queued instanceof Number ? ((Number) queued).intValue() : 0);
+    Object dropped = ai.get("dropped");
+    json.append(",\"dropped\":")
+        .append(dropped instanceof Number ? ((Number) dropped).longValue() : 0L);
+    json.append(",\"propagateContext\":")
+        .append(!Boolean.FALSE.equals(ai.get("propagateContext")));
+    json.append(",\"modelCalls\":");
+    Object calls = ai.get("modelCalls");
+    json.append(calls instanceof java.util.Map ? modelCallsJson((java.util.Map<?, ?>) calls) : "{}");
+    json.append("}");
+  }
+
+  /** True when at least one requester has a recorded model call. */
+  private static boolean hasRecordedModelCalls(java.util.Map<String, Object> ai) {
+    Object calls = ai.get("modelCalls");
+    return calls instanceof java.util.Map && !((java.util.Map<?, ?>) calls).isEmpty();
+  }
+
+  /** Renders the per-requester model-call totals; values are counts only, never a prompt or key. */
+  private static String modelCallsJson(java.util.Map<?, ?> calls) {
+    StringBuilder out = new StringBuilder("{");
+    boolean first = true;
+    for (java.util.Map.Entry<?, ?> entry : calls.entrySet()) {
+      if (!first) {
+        out.append(',');
+      }
+      first = false;
+      out.append("\"").append(esc(String.valueOf(entry.getKey()))).append("\":");
+      if (!(entry.getValue() instanceof java.util.Map)) {
+        out.append("{}");
+        continue;
+      }
+      java.util.Map<?, ?> row = (java.util.Map<?, ?>) entry.getValue();
+      out.append("{\"model\":\"").append(esc(String.valueOf(row.get("model"))));
+      out.append("\",\"calls\":").append(numeric(row.get("calls")));
+      out.append(",\"failures\":").append(numeric(row.get("failures")));
+      out.append(",\"durationMs\":").append(numeric(row.get("durationMs")));
+      out.append("}");
+    }
+    return out.append("}").toString();
+  }
+
+  /** A recorded counter as a JSON number, 0 for a missing or non-numeric value. */
+  private static long numeric(Object value) {
+    return value instanceof Number ? ((Number) value).longValue() : 0L;
+  }
+
+  /**
+   * Handles {@code GET /ai/decisions}: the recent judgements, oldest first.
+   *
+   * <p>Every record names the requester, the pipeline, the subject's id and category (never its
+   * payload), the verdict, the confidence and the engine's rationale — what an audit trail needs to
+   * answer "why was this suppressed" without holding application values.
+   */
+  private void handleAiDecisions(HttpExchange exchange) throws IOException {
+    if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+      sendError(exchange, 405, "GET required");
+      return;
+    }
+    java.util.List<com.github.cc11001100.weavergirl.api.ai.AiServices.DecisionRecord> records =
+        com.github.cc11001100.weavergirl.api.ai.AiServices.recentDecisions();
+    StringBuilder json = new StringBuilder("{\"decisions\":[");
+    for (int i = 0; i < records.size(); i++) {
+      if (i > 0) {
+        json.append(',');
+      }
+      com.github.cc11001100.weavergirl.api.ai.AiServices.DecisionRecord record = records.get(i);
+      json.append("{");
+      json.append("\"timestamp\":").append(record.timestamp()).append(',');
+      json.append("\"requester\":\"").append(esc(record.requester())).append("\",");
+      json.append("\"pipeline\":\"").append(esc(record.pipeline())).append("\",");
+      json.append("\"subjectId\":\"").append(esc(record.subjectId())).append("\",");
+      json.append("\"category\":\"").append(esc(record.category())).append("\",");
+      json.append("\"verdict\":\"").append(esc(record.verdict())).append("\",");
+      json.append("\"confidence\":").append(record.confidence()).append(',');
+      json.append("\"actionable\":").append(record.actionable()).append(',');
+      json.append("\"engine\":\"").append(esc(record.engine())).append("\",");
+      json.append("\"rationale\":\"").append(esc(record.rationale())).append("\",");
+      json.append("\"undecided\":").append(record.isUndecided());
+      json.append("}");
+    }
+    json.append("],\"count\":").append(records.size()).append("}");
     sendJson(exchange, json.toString());
   }
 
@@ -491,6 +608,10 @@ public class AgentApiServer {
    * capability uses. Without a registered service the endpoint answers {@code 503}; a model or
    * pointcut failure answers {@code 400} with the reason; a success answers {@code 200} with a
    * JSON result.
+   *
+   * <p>This is the one place where a refused AI is a {@code 503} rather than a silent null: the
+   * caller asked explicitly for the model to do something, so "AI is switched off" is the answer,
+   * not "nothing happened".
    */
   private void handleAiCommand(HttpExchange exchange) throws IOException {
     if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -520,6 +641,71 @@ public class AgentApiServer {
     // The body is the same shape on success and failure (a caller parses one envelope); only the
     // HTTP status distinguishes them, so a failed action is a 400 carrying the reason.
     sendJsonWithStatus(exchange, result.isSuccess() ? 200 : 400, json.toString());
+  }
+
+  /**
+   * Handles {@code GET /ai/state} and {@code POST /ai/state}: report or flip the process-wide AI
+   * switch. Only the switch is exposed here — the base is installed and uninstalled by the
+   * capability plugin, not by an HTTP caller — so a deployment can stop model spend at runtime and
+   * resume it, and nothing else about the installation changes.
+   */
+  private void handleAiState(HttpExchange exchange) throws IOException {
+    if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+      StringBuilder json = new StringBuilder("{");
+      json.append("\"enabled\":").append(com.github.cc11001100.weavergirl.api.ai.AiServices.isEnabled());
+      json.append(",\"propagateContext\":")
+          .append(com.github.cc11001100.weavergirl.api.ai.AiServices.isContextPropagation());
+      json.append("}");
+      sendJson(exchange, json.toString());
+      return;
+    }
+    if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+      sendError(exchange, 405, "GET or POST required");
+      return;
+    }
+    String body = readRequestBody(exchange);
+    // requestField only reads a JSON *string* value; this body carries a boolean literal.
+    Boolean requested = jsonBoolean(body, "enabled");
+    if (requested == null) {
+      sendError(exchange, 400, "missing or invalid 'enabled' (true|false)");
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.ai.AiServices.setEnabled(requested);
+    StringBuilder json = new StringBuilder("{");
+    json.append("\"enabled\":").append(requested);
+    json.append("}");
+    sendJson(exchange, json.toString());
+  }
+
+  /**
+   * The boolean literal at {@code "key"} in a small JSON body ({@code "enabled":true}), or null
+   * when it is missing or not a boolean. The string-valued {@code requestField} is not usable here:
+   * this endpoint's body carries a bare literal.
+   */
+  private static Boolean jsonBoolean(String body, String key) {
+    if (body == null) {
+      return null;
+    }
+    String quotedKey = "\"" + key + "\"";
+    int keyAt = body.indexOf(quotedKey);
+    if (keyAt < 0) {
+      return null;
+    }
+    int colon = body.indexOf(':', keyAt + quotedKey.length());
+    if (colon < 0) {
+      return null;
+    }
+    int i = colon + 1;
+    while (i < body.length() && Character.isWhitespace(body.charAt(i))) {
+      i++;
+    }
+    if (body.startsWith("true", i)) {
+      return Boolean.TRUE;
+    }
+    if (body.startsWith("false", i)) {
+      return Boolean.FALSE;
+    }
+    return null;
   }
 
   /** The first registered AI control service, or null when the capability is not loaded. */

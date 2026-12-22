@@ -163,6 +163,11 @@ public final class AgentClassLoader extends URLClassLoader {
     set.add("com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks");
     set.add("com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks");
     set.add("com.github.cc11001100.weavergirl.core.transformer.FieldAccessHooks");
+    // The AI hook-reviewer slot the runtime-ai applier reads and a governance plugin writes. The
+    // applier runs on the isolated loader; the reviewer is installed by a capability plugin through
+    // the agent's own default context (which loads `core` from this isolated loader). Both ends
+    // must see one instance, so the slot is parent-first like the other landing points.
+    set.add("com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder");
     PARENT_FIRST_CLASSES = Collections.unmodifiableSet(set);
   }
 
