@@ -882,6 +882,68 @@ public final class TaintPropagation {
   }
 
   /**
+   * {@code String.repeat(int)}: the result is the receiver laid down {@code count} times in a row,
+   * so every slice of the receiver reappears at the same relative offset in each copy. The mapping
+   * is exact — a clean prefix of the receiver stays a clean prefix in every copy, and a payload that
+   * sat in one place now sits in {@code count} places — which is why the whole-result fallback is
+   * the wrong answer here: it would mark text the application never repeated from attacker data.
+   *
+   * <p>A slice that is a whole-object mark ({@code [0,0)}, how a linked carrier projects its
+   * sources) cannot be offset per copy; it covers the whole result instead, which is the honest
+   * coarse answer for "this value's origin is a carrier I cannot slice".
+   *
+   * @param result the repeated string
+   * @param source the receiver
+   * @param count how many times the receiver was laid down (a non-positive count is a no-op)
+   * @return false when the mapping cannot be rebuilt (the caller then records a whole-value mark)
+   * @since 1.1.0
+   */
+  public static boolean propagateRepeat(CharSequence result, CharSequence source, int count) {
+    if (result == null || source == null) {
+      return false;
+    }
+    if (count <= 0 || source.length() <= 0) {
+      // Both are exact, empty answers rather than a failed rebuild: repeat(0) is the empty
+      // string and a repeat of the empty receiver is the empty string. Returning true here keeps
+      // the caller from stamping a whole-value mark on a value that holds no attacker text.
+      TaintBridge.setRanges(result, null);
+      return true;
+    }
+    int span = source.length();
+    // A clean source has nothing to copy: probing first keeps the common case from allocating.
+    if (!TaintBridge.hasAnyMark(source)) {
+      TaintBridge.setRanges(result, null);
+      return true;
+    }
+    ArrayList<TaintBridge.Range> ranges = TaintBridge.lookup(source);
+    if (ranges == null || ranges.isEmpty()) {
+      return false;
+    }
+    int length = result.length();
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    for (int copy = 0; copy < count; copy++) {
+      int shift = copy * span;
+      for (int i = 0; i < ranges.size(); i++) {
+        TaintBridge.Range range = ranges.get(i);
+        if (range.end <= range.start) {
+          // A whole-object mark: it belongs to the whole repeated text, not to one offset.
+          if (range.source != null && !range.source.isEmpty() && !hasSource(out, range.source)) {
+            out.add(new TaintBridge.Range(0, length, range.source));
+          }
+          continue;
+        }
+        int start = Math.max(range.start, 0);
+        int end = Math.min(range.end, span);
+        if (start < end) {
+          out.add(new TaintBridge.Range(start + shift, end + shift, range.source));
+        }
+      }
+    }
+    TaintBridge.setRangesBounded(result, out);
+    return true;
+  }
+
+  /**
    * {@code String.replace(CharSequence, CharSequence)}: the result is the receiver with every
    * occurrence of one literal replaced by another, so its offsets can be rebuilt by walking the
    * replacement. Passing the literal values lets a piece of the receiver that was cut away lose its
@@ -1214,6 +1276,64 @@ public final class TaintPropagation {
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyWhole(out, source, 0);
     TaintBridge.addRanges(carrier, out);
+  }
+
+  /**
+   * {@code String.lines()} / {@code String.splitAsStream()}: the stream's elements are windows of
+   * the receiver, but the split happens inside the JDK, before any element exists, so no advice can
+   * see the pieces. The stream object itself is therefore linked to the receiver — the same shape
+   * {@code setVia} uses for a {@code Reader} or {@code InputStream} — and every terminal operation
+   * that materializes elements projects the link onto them.
+   *
+   * <p>The link is recorded unconditionally: a stream over a clean literal answers nothing when
+   * resolved, so the cost of a clean receiver is one {@code vias} entry that resolves to null, not
+   * a false mark.
+   *
+   * @param stream the stream the JDK returned
+   * @param source the string it walks
+   * @since 1.1.0
+   */
+  public static void propagateLinesStream(Object stream, CharSequence source) {
+    if (stream == null || source == null || stream == source) {
+      return;
+    }
+    // The receiver's marks go onto the stream as whole-object marks ([0,0)). They are replaced by
+    // the elements' own windows as each terminal hands an element out; until then they are what
+    // makes a stream over attacker text answer "tainted" and a stream over a literal answer clean.
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyWhole(out, source, 0);
+    TaintBridge.addRanges(stream, out);
+  }
+
+  /**
+   * A materialized element of a stream that came out of a receiver ({@code lines()},
+   * {@code splitAsStream()}): the element is a window of the receiver, so it inherits the
+   * receiver's marks as a whole value. The split happens inside the JDK, so the element's own
+   * offsets cannot be mapped back onto the receiver; inheriting the whole value keeps the flow, and
+   * a line of a clean literal stays clean because the carrier yields nothing.
+   *
+   * <p>The copy is eager rather than a second {@code setVia} link: the link shape is
+   * {@code (0,0,"",carrier)}, which a textual sink never reports (only {@code hasAnyMark} sees it).
+   * Copying the carrier's sources onto the element as {@code [0,length)} is what makes the element
+   * answer like the receiver it was cut from.
+   *
+   * @param element the element the terminal operation produced
+   * @param stream the stream it was taken from
+   * @since 1.1.0
+   */
+  public static void propagateStreamElement(Object element, Object stream) {
+    if (element == null || stream == null || element == stream) {
+      return;
+    }
+    int length =
+        element instanceof CharSequence
+            ? ((CharSequence) element).length()
+            : element instanceof Object[] ? ((Object[]) element).length : 0;
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyWhole(out, stream, length);
+    if (!out.isEmpty()) {
+      TaintBridge.setRanges(element, out);
+    }
   }
 
   /**

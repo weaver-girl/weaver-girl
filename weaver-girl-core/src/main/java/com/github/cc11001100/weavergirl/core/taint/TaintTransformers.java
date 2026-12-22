@@ -46,6 +46,11 @@ public final class TaintTransformers {
           .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("strip")))
           .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("stripLeading")))
           .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("stripTrailing")))
+          // repeat(n) lays the receiver down n times: each copy re-uses the receiver's slices at a
+          // shifted offset, so the rebuild is exact rather than a whole-result stamp. Java 11+.
+          .visit(
+              Advice.to(TaintAdvice.StringRepeatAdvice.class)
+                  .on(named("repeat").and(takesArguments(int.class))))
           // subSequence(begin,end) is a window of the receiver: slices move instead of the whole
           // result being stamped.
           .visit(
@@ -150,9 +155,45 @@ public final class TaintTransformers {
           .visit(
               Advice.to(TaintAdvice.StringCodePointsAdvice.class)
                   .on(named("chars").and(takesArguments(0))))
+          // lines()/splitAsStream() hand out a reference stream whose elements are windows of the
+          // receiver; the split happens inside the JDK, so the stream is linked to the receiver
+          // and the terminal's elements inherit it (see StreamElementTransformer).
+          .visit(
+              Advice.to(TaintAdvice.StringLinesAdvice.class)
+                  .on(named("lines").and(takesArguments(0))))
+          .visit(
+              Advice.to(TaintAdvice.StringLinesAdvice.class)
+                  .on(named("splitAsStream").and(takesArguments(java.util.regex.Pattern.class))))
           // intern() is native; the advice never runs, and the call-site transformer
           // (TaintInternTransformer) is what carries the flow to the pooled instance.
           ;
+    }
+  }
+
+  /**
+   * The reference-stream terminals a linked stream ({@code String.lines()}, {@code splitAsStream})
+   * is read through. Only the terminal that hands elements to the application is woven: an
+   * arbitrary {@code map}/{@code filter} body is application code whose own hooks cover it, and
+   * stamping there would mark values the pipeline transformed.
+   *
+   * <p>{@code ReferencePipeline} is the abstract base every reference stream extends, so weaving
+   * it covers the JDK's head/pipeline pair and a call the application makes whether or not a
+   * intermediate stage intervened (the link travels on the stream object).
+   */
+  public static class ReferenceStreamTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(
+          Advice.to(TaintAdvice.ReferenceStreamAdvice.class)
+              .on(
+                  named("toArray")
+                      .or(named("findFirst"))
+                      .or(named("findAny"))
+                      .or(named("reduce"))
+                      .or(named("collect"))));
     }
   }
 

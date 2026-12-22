@@ -4,6 +4,34 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+
+## Unreleased — 字符串操作覆盖审计：补齐 `repeat` 与 `lines()` 两处真实传播缺口（2026-12-22）
+
+用真实 agent（`taint=true`）对 40+ 个常用字符串 API 逐个探针（标记输入 → 检查结果是否仍带污点
+→ 再交给 SQL 汇观察是否 REPORT），并对照干净输入排除假阳性。结论：
+
+- **已有的针对性优化确认有效**（全部走精确切片而非整值涂抹）：`substring`/`subSequence` 窗口、
+  `trim`/`strip*` 去掉的空白不计、`replace(char,char)`/`replace(CharSequence,CharSequence)` 重建映射、
+  `split` 字面量分隔符逐片定位、`StringBuilder` 增删改查平移切片、`+`/`concat` 模板对齐、
+  `format`/`join` 整值继承、`toCharArray`/`getBytes`/`chars()`/`codePoints()`、`charAt` 数字注册、
+  `intern` 调用点改写、`Matcher.replaceAll`、URL/Base64 编解码、`length` 派生。干净值上均已零分配早退。
+- **两处真实缺口（本案修复）**：
+  1. **`String.repeat(int)` 完全没织入**：重复后的文本在汇点变干净（是传播漏报，不只是精度问题）。
+     修复：`StringRepeatAdvice` + `propagateRepeat`，按「每个副本把原切片平移 `copy*len`」重建，
+     精确而不是整值涂抹——干净前缀在每个副本里仍干净；`[0,0)` 整值标记退化为覆盖整个结果。
+  2. **`String.lines()` 的元素全干净**：JDK 内部切分，任何 advice 都看不到片段。
+     修复：`lines()`/`splitAsStream()` 出口把流对象链到 receiver（`setVia`），
+     `ReferencePipeline` 的 `toArray`/`findFirst`/`findAny`/`reduce`/`collect` 出口把链投影到元素
+     （`propagateStreamElement`，窗口整体继承；干净来源解析为空、零误报）。
+- **记录但不修的取舍**：`startsWith`/`endsWith`/`contains`/`equals`/`matches`/`isBlank`/`isEmpty`/
+  `indexOf`/`lastIndexOf`/`compareTo`/`hashCode` 返回 boolean/int，值本身不能携带标记；只有 `length` 与
+  `charAt`/`codePointAt` 进数字注册表。`translateEscapes` 整体判定；`stripIndent`/`indent`
+  走通用 `propagateTransform` 整值继承——能报但丢精度，非漏报。
+
+验证：`RepeatAndStreamPropagationTest` 9/9（含切片级断言、干净对照、多切片有界）；`api` 全量 1149 项 0 失败；
+真实 agent 探针下 `repeat`/`lines()` 均改为 `sink=REPORT`，其余 12 类汇点保持 REPORT；
+`StringCutpointBenchmark`（Java 21，2×预热 3×测量）各档与改动前同噪声内。
+
 ## Unreleased — 飞书通知升级：卡片信息补全 + 仓库事件（Issue/PR/Star/Fork/Release）（2026-12-18）
 
 - **`.github/workflows/notify-feishu.yml`（可复用工作流）**：`ci.yml`、`agent-smoke.yml`

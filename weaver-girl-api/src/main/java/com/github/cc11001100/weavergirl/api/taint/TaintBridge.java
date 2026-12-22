@@ -883,6 +883,23 @@ public final class TaintBridge {
   }
 
   /**
+   * Replace a value's slices with {@code ranges}, folding and capping them first.
+   *
+   * <p>The bounded counterpart of {@link #setRanges}: a helper that can legitimately produce more
+   * spans than {@link #MAX_RANGES_PER_VALUE} (a {@code repeat} of a many-sliced value lays every
+   * slice down once per copy) must not put an unbounded list in the scope. Same-source touching
+   * spans fold first; only then is the hard cap applied, preferring the widest spans, so
+   * tainted-ness and the overall coverage are kept while the count stays bounded.
+   */
+  static void setRangesBounded(Object value, ArrayList<Range> ranges) {
+    if (ranges != null && ranges.size() > MAX_RANGES_PER_VALUE) {
+      ArrayList<Range> folded = foldSameSource(ranges);
+      ranges = folded.size() > MAX_RANGES_PER_VALUE ? coalesce(folded) : folded;
+    }
+    setRanges(value, ranges);
+  }
+
+  /**
    * The most ranges kept on one value before they are coalesced. This is the ASan lesson applied
    * to intervals: the shadow is bounded. A statement or JSON body assembled from many request
    * parts otherwise accumulates one slice per part forever, which both slows every later lookup and

@@ -111,6 +111,11 @@ public final class TaintInstrumentation {
           .with(AgentBuilder.TypeStrategy.Default.REDEFINE)
           .type(named("java.util.stream.IntPipeline"))
           .transform(new TaintTransformers.IntPipelineTransformer())
+          // A reference stream built over attacker text (String.lines()/splitAsStream()): its
+          // terminals produce elements that are windows of the receiver, so the terminal's result
+          // is stamped from the stream link.
+          .type(named("java.util.stream.ReferencePipeline"))
+          .transform(new TaintTransformers.ReferenceStreamTransformer())
           .type(named("java.lang.Integer"))
           .transform(new TaintTransformers.NumberTransformer())
           .type(named("java.lang.Long"))

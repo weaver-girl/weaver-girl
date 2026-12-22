@@ -1313,6 +1313,53 @@ public final class TaintAdvice {
   }
 
   /**
+   * {@code String.repeat(int)}: the result is the receiver laid down {@code count} times, so each
+   * copy's slices are the receiver's slices shifted by {@code copy * receiver.length()}. The exact
+   * rebuild keeps a clean prefix clean in every copy; the whole-value fallback would mark text the
+   * application never repeated from attacker data.
+   *
+   * <p>The {@code repeat} overload that takes no count (none exists today) is not woven; the matcher
+   * pins {@code takesArguments(int.class)} so a future signature change cannot silently mis-bind.
+   */
+  public static class StringRepeatAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This String self,
+        @Advice.Argument(0) int count,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null) {
+          return;
+        }
+        // repeat(0) and a repeat of the empty receiver are the empty string — an exact empty
+        // answer, not a failed rebuild. propagateRepeat answers true for them and clears the
+        // target, so a value holding no attacker text is never stamped whole.
+        if (!TaintPropagation.propagateRepeat(result, self, count)) {
+          // The mapping could not be rebuilt (a source whose shape the slice model cannot
+          // project): keep the flow with a whole-value mark instead of dropping it.
+          TaintPropagation.propagateTransform(result, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
    * {@code String.trim()} / {@code strip*()}: the result is a window of the receiver, so the slices
    * move instead of being re-stamped whole. Knowing which characters the JDK removed is what lets a
    * payload that lived only in the removed whitespace drop its mark.
@@ -1484,6 +1531,71 @@ public final class TaintAdvice {
         }
       } finally {
         TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code String.lines()} / {@code String.splitAsStream()}: the stream the JDK returns walks the
+   * receiver, but the split happens inside the JDK before any element exists. The stream object is
+   * linked to the receiver; a terminal operation then projects the link onto the elements (see
+   * {@link ReferenceStreamAdvice}).
+   */
+  public static class StringLinesAdvice {
+    @Advice.OnMethodExit
+    public static void exit(
+        @Advice.This String self, @Advice.Return java.util.stream.Stream<?> result) {
+      if (self == null || result == null) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateLinesStream(result, self);
+      } catch (Throwable ignored) {
+        // a JDK class's exit path must never throw into the application
+      }
+    }
+  }
+
+  /**
+   * Materializing terminals of a reference stream: {@code toArray}, {@code findFirst}/{@code
+   * findAny}, {@code reduce}, {@code collect(Collector)}. The element produced is a window of
+   * whatever the stream is linked to ({@code String.lines()}), so it inherits that value's marks.
+   *
+   * <p>Only these terminals are woven. An arbitrary {@code map}/{@code filter} body is application
+   * code the application's own hooks cover; guessing here would mark values the pipeline
+   * transformed.
+   */
+  public static class ReferenceStreamAdvice {
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object stream,
+        @Advice.Return Object result) {
+      if (thrown != null || stream == null || result == null) {
+        return;
+      }
+      try {
+        if (result instanceof java.util.Optional) {
+          java.util.Optional<?> optional = (java.util.Optional<?>) result;
+          if (optional.isPresent()) {
+            TaintPropagation.propagateStreamElement(optional.get(), stream);
+          }
+          return;
+        }
+        if (result instanceof Object[]) {
+          for (Object element : (Object[]) result) {
+            TaintPropagation.propagateStreamElement(element, stream);
+          }
+        } else if (result instanceof java.util.Collection) {
+          for (Object element : (java.util.Collection<?>) result) {
+            TaintPropagation.propagateStreamElement(element, stream);
+          }
+        } else {
+          // reduce over a string accumulator: the single result is the stream's text.
+          TaintPropagation.propagateStreamElement(result, stream);
+        }
+      } catch (Throwable ignored) {
+        // see above
       }
     }
   }
