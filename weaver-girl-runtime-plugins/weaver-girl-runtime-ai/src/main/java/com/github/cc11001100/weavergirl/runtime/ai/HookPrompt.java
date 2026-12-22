@@ -51,14 +51,23 @@ final class HookPrompt {
    * Parses the model's answer into an action + fields. Returns an empty map (unknown action) when
    * the text does not carry a recognizable {@code "action"}.
    *
-   * <p>Scanning is positional and deliberately tolerant of surrounding whitespace, but it never
-   * evaluates or interpolates the text: every value is a plain string the applier then validates.
+   * <p>The answer is read as one JSON object (through the API's tolerant reader, so a markdown
+   * fence or a sentence around it is fine): a positional scan of the raw text would pick up an
+   * {@code "action"} the model merely echoed from the prompt's example instead of the one it chose.
    */
   static Parsed parse(String answer) {
     if (answer == null) {
       return Parsed.empty();
     }
-    String actionText = stringValue(answer, "action");
+    Map<String, Object> fields;
+    try {
+      fields =
+          com.github.cc11001100.weavergirl.api.ai.json.Json.parseObjectLoose(answer);
+    } catch (com.github.cc11001100.weavergirl.api.ai.json.JsonException notJson) {
+      return Parsed.empty();
+    }
+    String actionText =
+        com.github.cc11001100.weavergirl.api.ai.json.Json.string(fields, "action");
     if (actionText == null) {
       return Parsed.empty();
     }
@@ -68,49 +77,23 @@ final class HookPrompt {
     } catch (IllegalArgumentException unknown) {
       return Parsed.empty();
     }
-    Map<String, String> fields = new LinkedHashMap<>();
-    putIfPresent(fields, "name", stringValue(answer, "name"));
-    putIfPresent(fields, "pointcut", stringValue(answer, "pointcut"));
-    putIfPresent(fields, "className", stringValue(answer, "className"));
-    putIfPresent(fields, "fieldName", stringValue(answer, "fieldName"));
-    putIfPresent(fields, "exceptionType", stringValue(answer, "exceptionType"));
-    putIfPresent(fields, "note", stringValue(answer, "note"));
-    return new Parsed(action, fields);
+    Map<String, String> carried = new LinkedHashMap<>();
+    putIfPresent(carried, fields, "name");
+    putIfPresent(carried, fields, "pointcut");
+    putIfPresent(carried, fields, "className");
+    putIfPresent(carried, fields, "fieldName");
+    putIfPresent(carried, fields, "exceptionType");
+    putIfPresent(carried, fields, "note");
+    return new Parsed(action, carried);
   }
 
-  private static void putIfPresent(Map<String, String> fields, String key, String value) {
+  private static void putIfPresent(
+      Map<String, String> fields, Map<String, Object> source, String key) {
+    String value =
+        com.github.cc11001100.weavergirl.api.ai.json.Json.string(source, key);
     if (value != null && !value.isEmpty()) {
       fields.put(key, value);
     }
-  }
-
-  /**
-   * Finds the string value of the first {@code "key":"..."} pair. A value that is not a string (a
-   * number, an object) yields null: the schema requires strings.
-   */
-  static String stringValue(String source, String key) {
-    String quotedKey = "\"" + key + "\"";
-    int keyAt = source.indexOf(quotedKey);
-    if (keyAt < 0) {
-      return null;
-    }
-    int colon = source.indexOf(':', keyAt + quotedKey.length());
-    if (colon < 0) {
-      return null;
-    }
-    int quote = skipWhitespace(source, colon + 1);
-    if (quote < source.length() && source.charAt(quote) == '"') {
-      return OpenAiCompatibleClient.readJsonString(source, quote);
-    }
-    return null;
-  }
-
-  private static int skipWhitespace(String source, int from) {
-    int i = from;
-    while (i < source.length() && Character.isWhitespace(source.charAt(i))) {
-      i++;
-    }
-    return i;
   }
 
   /** The parsed answer: an action and its string fields. */

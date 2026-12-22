@@ -39,8 +39,71 @@ class AiControlServiceEndToEndTest {
       llm.stop(0);
       llm = null;
     }
+    com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.clear();
     InterceptorHolder.setRegistry(null);
     InterceptorHolder.setRetransformHook(null);
+  }
+
+  @Test
+  void aRefusedHookNeverReachesTheRegistry() throws Exception {
+    // A reviewer that refuses every proposal stands in for the governance plugin's audit rules.
+    com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.AiHookReviewer refusing =
+        new com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.AiHookReviewer() {
+          @Override
+          public String review(
+              String hookName,
+              String pointcut,
+              String className,
+              String fieldName,
+              String adviceMode) {
+            return "refused by the reviewer";
+          }
+        };
+    assertTrue(com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.install(refusing));
+    String endpoint =
+        startLlm(
+            "{\"action\":\"ADD_HOOK\",\"name\":\"refused-hook\","
+                + "\"pointcut\":\"execution(* com.example..Controller.*(..))\"}");
+    AiControlService service = new AiControlServiceImpl(endpoint, null, "m", 5000);
+
+    AiControlService.Result result = service.handle("watch the controllers");
+
+    assertTrue(!result.isSuccess(), "a reviewed-away hook must not be applied");
+    assertTrue(result.getError().contains("refused"), result.getError());
+    assertTrue(findByPrefix("refused-hook") == null, "nothing was registered");
+  }
+
+  @Test
+  void aPassingReviewChangesNothing() throws Exception {
+    com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.AiHookReviewer approving =
+        new com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.AiHookReviewer() {
+          @Override
+          public String review(
+              String hookName,
+              String pointcut,
+              String className,
+              String fieldName,
+              String adviceMode) {
+            return null;
+          }
+        };
+    assertTrue(com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.install(approving));
+    String endpoint =
+        startLlm(
+            "{\"action\":\"ADD_HOOK\",\"name\":\"approved-hook\","
+                + "\"pointcut\":\"execution(* com.example..Controller.*(..))\"}");
+    AiControlService service = new AiControlServiceImpl(endpoint, null, "m", 5000);
+
+    AiControlService.Result result = service.handle("watch the controllers");
+
+    assertTrue(result.isSuccess(), result.getError());
+    assertNotNull(findByPrefix("approved-hook"));
+  }
+
+  /** The value as the payload of a JSON string literal, quotes excluded. */
+  private static String escape(String value) {
+    String quoted = com.github.cc11001100.weavergirl.api.ai.json.Json.quote(value);
+    return quoted.substring(1, quoted.length() - 1);
   }
 
   /** Starts a fake /v1/chat/completions that always answers {@code content}. */
@@ -51,7 +114,7 @@ class AiControlServiceEndToEndTest {
         exchange -> {
           byte[] body =
               ("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\""
-                      + OpenAiCompatibleClient.escape(content)
+                      + escape(content)
                       + "\"}}]}")
                   .getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().set("Content-Type", "application/json");

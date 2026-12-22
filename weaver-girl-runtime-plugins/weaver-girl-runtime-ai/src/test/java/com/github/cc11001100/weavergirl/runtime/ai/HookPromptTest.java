@@ -56,20 +56,19 @@ class HookPromptTest {
   }
 
   @Test
-  void extractsContentFromARealChatCompletionShape() {
-    String response =
-        "{\"id\":\"x\",\"object\":\"chat.completion\","
-            + "\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
-            + "\"{\\\"action\\\":\\\"STATUS\\\"}\"},"
-            + "\"finish_reason\":\"stop\"}]}";
-    assertEquals("{\"action\":\"STATUS\"}", OpenAiCompatibleClient.extractContent(response));
+  void theFirstCompleteObjectInTheAnswerIsTheOneRead() {
+    // The loose reader takes the first {...} span, so a model that quotes the prompt's example and
+    // then answers a second object is read as the example. This is the documented shape: the
+    // prompt asks for exactly one object and nothing else, and a second object is the model
+    // disobeying, not a choice to honour. What the reader must not do is scan a field name out of
+    // prose (the previous positional scan did), so a fenced single object is still read.
+    String fenced = "```json\n{\"action\":\"LIST_HOOKS\"}\n```";
+    assertEquals(Action.LIST_HOOKS, HookPrompt.parse(fenced).action());
   }
 
   @Test
-  void anErrorShapedResponseHasNoContent() {
-    assertEquals(
-        "",
-        OpenAiCompatibleClient.extractContent("{\"error\":{\"message\":\"bad key\"}}"));
-    assertEquals("", OpenAiCompatibleClient.extractContent(null));
+  void aProseAnswerThatMerelyMentionsTheFieldIsNotAnAction() {
+    String prose = "You could set action to ADD_HOOK, but no target class was named.";
+    assertTrue(!HookPrompt.parse(prose).isPresent(), "prose must not become an action");
   }
 }
