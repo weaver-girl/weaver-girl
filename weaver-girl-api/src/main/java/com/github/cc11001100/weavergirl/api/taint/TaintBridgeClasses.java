@@ -40,6 +40,9 @@ public final class TaintBridgeClasses {
     // STACK's initial value: the ThreadLocal is created in TaintBridge's static init, so this
     // nested class has to be resolvable from the bootstrap loader at the same moment.
     PREFIX + "TaintBridge$EmptyScopeStack.class",
+    // The mark-cap notice's thread-local: created in TaintBridge's static init beside STACK, so
+    // it has to be resolvable from the bootstrap loader at the same moment.
+    PREFIX + "TaintBridge$CapNotice.class",
     // The range orders coalesce() sorts with. They were anonymous classes once, which no list
     // could name stably: $1/$2/$3 shift whenever the file gains another anonymous class.
     PREFIX + "TaintBridge$BySourceThenWindow.class",

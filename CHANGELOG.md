@@ -4,6 +4,43 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — 长变形链的污点存储：`setRanges` 绕过了 marks 上限，30k append 钉住 446 MB（2026-12-23）
+
+「同一个字符串被反复操作」是 IAST 最典型的形态。实测发现 per-scope marks 表只堵了一半：
+
+- 3 万次 `acc = acc + "x"`（每步传播 advice 写一个中间值）在完整 GC 后仍保留 **446 MB**；
+  同样循环的干净字符串保留 0 MB。中间 String 被 `marks` 的强身份键全部钉住。
+- `MAX_MARKS_PER_SCOPE`（产品按堆预算折算填入，约 400 B/值）只作用于 `tag`；
+  **`setRanges`（每个传播 advice 的出口）完全绕过上限**，实测 cap=2000 时表停在 30021 条。
+- 反过来，`underCap` 满了就**直接拒收新值**，于是很长的链尾值完全干净、sink 不报——真实漏报。
+
+修复是把上限改成**可回收的上限**：
+
+- `Scope` 增加 `evictable`：按来源标签登记**单源**候选（一个标签最多 8 个见证）。多源值永不登记，
+  它是若干标签共存的唯一见证，删掉就丢源。
+- `setRanges` 到 cap 时先 `reclaimMarkSpace`（同源候选留最新、删旧），仍不够再 `evictOneRedundantMark`；
+  两步都只删「另一个条目仍携带该标签」的值，所以**任何来源标签都不会因裁剪丢失**。
+  `setRanges` 永不拒绝写入：链尾的值必须能到 sink。`underCap` 拒收前也先 reclaim。
+
+实测（`-Xmx2g`，30k append，cap=2000，完整 GC 后）：保留 **446 MB → 7 MB**，表 30021 → 2000 条；
+链尾 `hasAnyMark=true`、切片 `[0,8)` 指向源、SQL 汇 `REPORT`；双源链 `[0,1) a / [1,2) b` 两标签都在。
+真实 HTTP：`/morph-chain?q=1 OR 1=1` 变形 30000 次后仍产出 `sql-injection CRITICAL 41..49`，
+把 `store.maxTrackedValues` 压到 500 也照样报。
+
+**三个踩过的坑**（注释都留在源码里）：
+
+1. 边遍历 `IdentityHashMap.entrySet()` 边 `remove` → `ConcurrentModificationException`，被 advice 的
+   catch 吞掉，reclaim 从未真正执行。
+2. 在织入期遍历 `entrySet` → `ClassCircularityError: java/util/IdentityHashMap$EntrySet`：
+   bootstrap 附加清单里没有这个 JDK 类。reclaim 只能读自己登记在 `Scope` 里的 `HashMap`/`ArrayList`。
+3. 新增的 `ThreadLocal` 写成匿名类会占掉 `$1` 编号，`TaintBridgeClassesTest` 立刻变红——
+   改为具名 `CapNotice` 并加入 `TaintBridgeClasses.RESOURCES`。
+
+回归：`CapDeformationChainTest` 5/5；`api` 全量 1016 项 0 失败（干净检出，HEAD 基线）。
+
+> **另注**：`~/.m2` 里那份旧的 `weaver-girl-agent-1.1.0.jar` 会让字符串链完全失传（同一探针
+> `ranges=0`），用源码树 `weaver-girl-agent/target/` 那份才正常。联调一律用源码树的 jar。
+
 
 ## Unreleased — 字符串操作覆盖审计：补齐 `repeat` 与 `lines()` 两处真实传播缺口（2026-12-22）
 

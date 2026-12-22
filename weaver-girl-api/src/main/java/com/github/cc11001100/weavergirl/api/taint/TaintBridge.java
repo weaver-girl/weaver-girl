@@ -229,6 +229,22 @@ public final class TaintBridge {
       return (v * 0x9E3779B97F4A7C15L) ^ (src << 24) ^ sink;
     }
     /**
+     * Eviction candidates for the per-scope mark cap, keyed by source label.
+     *
+     * <p>Reclaim must not walk {@code marks.entrySet()}: an {@code IdentityHashMap}'s entry set is
+     * one of the JDK classes the bootstrap append has NOT put beside the bridge, and iterating it
+     * from a woven advice throws {@code ClassCircularityError}. So the bridge records candidates as
+     * they are written (a single-source value is appended here under its label), and only a table
+     * already past the cap consults the list. {@link ArrayList} (bootstrap-resolvable) is the only
+     * structure used inside the reclaim.
+     *
+     * <p>{@code null} until the first single-source write; a scope that never reaches the cap
+     * never allocates it.
+     */
+    HashMap<String, ArrayList<Object>> evictable;
+
+
+    /**
      * Process-unique id, assigned when the scope opens. An exporter de-duplicating per request
      * needs an identity even when the thread has no trace span (a pool worker has a scope but no
      * span); this is it, and it dies with the scope.
@@ -238,6 +254,214 @@ public final class TaintBridge {
 
   private static final java.util.concurrent.atomic.AtomicLong SCOPE_IDS =
       new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * The per-scope cap on marked values. Zero means unbounded (the default). A mark is an
+   * identity-table entry plus a range list — measured ~400 B per distinct value in a servlet
+   * request — so a batch job that tags a million strings would cost hundreds of MB inside the
+   * application's heap. A deployment sets this cap (the open-iast product does, from its memory
+   * budget) and the bridge degrades gracefully: past the cap one reclaim runs (same-source
+   * intermediates merge, and the entry at the end of a chain, written by {@link #setRanges}, is
+   * never refused), and only when nothing can be merged is a NEW value not marked.
+   *
+   * @param maxMarksPerScope the cap, or 0 for unbounded
+   * @since 1.2.0
+   */
+  public static void setMaxMarksPerScope(int maxMarksPerScope) {
+    MAX_MARKS_PER_SCOPE = maxMarksPerScope > 0 ? maxMarksPerScope : 0;
+  }
+
+  /** The cap installed by {@link #setMaxMarksPerScope(int)}, or 0. */
+  public static int maxMarksPerScope() {
+    return MAX_MARKS_PER_SCOPE;
+  }
+
+  /** The cap. volatile: a plugin sets it once at startup, and the advice reads it on every tag. */
+  private static volatile int MAX_MARKS_PER_SCOPE = 0;
+
+  /** Whether this scope has already printed its cap notice (one line, not one per value). */
+  private static final ThreadLocal<boolean[]> CAP_NOTICE = new CapNotice();
+
+  /**
+   * The cap notice's thread-local storage. A named subclass, not an anonymous one: every nested
+   * class of the bridge is appended to the bootstrap loader by an explicit resource list, and an
+   * anonymous {@code $1}/{@code $2} numbering shifts whenever the file gains or loses another
+   * anonymous class ({@link TaintBridgeClasses} has a test that fails on exactly that).
+   */
+  static final class CapNotice extends ThreadLocal<boolean[]> {
+    @Override
+    protected boolean[] initialValue() {
+      return new boolean[1];
+    }
+  }
+
+  /**
+   * Whether a NEW value may be added to {@code scope} under the cap. A value already in the table
+   * always may (it is an update, not growth).
+   *
+   * <p>Past the cap the answer is not a flat "no": one {@link #reclaimMarkSpace} runs first. A
+   * deformation chain ({@code acc = acc + "x"} in a loop) marks one intermediate String per step,
+   * all carrying the same source; those intermediates are values the application dropped on the
+   * next line, and pinning them is what makes a long chain cost hundreds of MB. Only when nothing
+   * can be merged does a new value get refused — and the value at the end of the chain still
+   * reaches a sink through {@link #setRanges}, which never refuses a write.
+   */
+  private static boolean underCap(Scope scope, Object value) {
+    int cap = MAX_MARKS_PER_SCOPE;
+    if (cap <= 0 || scope.marks.size() < cap) {
+      return true;
+    }
+    if (scope.marks.containsKey(value)) {
+      return true;
+    }
+    if (reclaimMarkSpace(scope, cap)) {
+      return true;
+    }
+    boolean[] noticed = CAP_NOTICE.get();
+    if (!noticed[0]) {
+      noticed[0] = true;
+      System.err.println("[weaver-girl] taint scope reached " + cap
+          + " marked values and nothing could be merged; new values are not marked for the rest "
+          + "of this request");
+    }
+    return false;
+  }
+
+  /**
+   * Cuts {@code scope.marks} back under the cap by folding same-source intermediate values.
+   *
+   * <p>An append loop ({@code acc = acc + "x"} per iteration) marks one intermediate String per
+   * step, and every one of them carries exactly one source label. Those intermediates are values
+   * the application dropped on the next line, so most of them can be reclaimed without losing a
+   * single source label: the surviving value for each source keeps the label.
+   *
+   * <p>Only values whose every span names one source are candidates. A value with several sources
+   * is never dropped: it is the only place those labels coexist, so dropping it would lose one.
+   *
+   * <p>The reclaim is bounded: it inspects at most {@code cap / 4 + 64} entries, then stops. It is
+   * a graceful degradation, not a guarantee.
+   *
+   * <p>The candidates are collected first and removed afterwards. Removing during the walk of the
+   * same {@code IdentityHashMap} throws {@code ConcurrentModificationException}, which the advice
+   * around the call swallows as a degraded marking — i.e. a reclaim that never runs while the
+   * message claims a value was dropped.
+   *
+   * @return true when at least one entry was reclaimed
+   */
+  private static boolean reclaimMarkSpace(Scope scope, int cap) {
+    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
+    if (bySource == null || bySource.isEmpty()) {
+      return false;
+    }
+    // Keep one value per source label: the label survives, so a later sink on the surviving value
+    // still names the origin. Everything else is a same-source intermediate that can go.
+    //
+    // The scan is bounded so the reclaim itself can never become the hot path: at most this many
+    // source groups per call, and the loop stops as soon as the table is back under the cap.
+    int groupsLeft = (cap / 4) + 64;
+    for (ArrayList<Object> members : bySource.values()) {
+      if (--groupsLeft < 0) {
+        break;
+      }
+      if (members.size() < 2) {
+        continue;
+      }
+      // Drop oldest-first; the newest member stays (a chain's newest intermediate is closest to
+      // the value the application still holds).
+      while (members.size() > 1) {
+        Object candidate = members.remove(0);
+        scope.marks.remove(candidate);
+        if (scope.marks.size() < cap) {
+          return true;
+        }
+      }
+    }
+    return scope.marks.size() < cap;
+  }
+
+  /** The only source label of a ranges list when every span names that one source, else null. */
+  private static String singleSourceOf(ArrayList<Range> ranges) {
+    if (ranges == null || ranges.isEmpty()) {
+      return null;
+    }
+    String only = null;
+    for (int i = 0; i < ranges.size(); i++) {
+      Range range = ranges.get(i);
+      String source = range.source;
+      if (source == null || source.isEmpty()) {
+        return null;
+      }
+      if (only == null) {
+        only = source;
+      } else if (!only.equals(source)) {
+        return null;
+      }
+    }
+    return only;
+  }
+
+  /** How many same-source witnesses one label keeps for eviction before it drops the oldest. */
+  private static final int EVICTABLE_WITNESSES = 8;
+
+  /**
+   * Records {@code value} as an eviction candidate under its single source label.
+   *
+   * <p>Only single-source values are candidates: a multi-source value is the sole witness of the
+   * coexistence of its labels, so dropping it would lose one. Nothing is recorded once the label's
+   * list already holds a value — one witness per label is enough for reclaim to free space.
+   */
+  private static void rememberEvictable(Scope scope, Object value, ArrayList<Range> ranges) {
+    int cap = MAX_MARKS_PER_SCOPE;
+    if (cap <= 0) {
+      return;
+    }
+    String single = singleSourceOf(ranges);
+    if (single == null) {
+      return;
+    }
+    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
+    if (bySource == null) {
+      bySource = new HashMap<String, ArrayList<Object>>();
+      scope.evictable = bySource;
+    }
+    ArrayList<Object> group = bySource.get(single);
+    if (group == null) {
+      group = new ArrayList<Object>(4);
+      bySource.put(single, group);
+    }
+    // Bound the witness list itself: past this many same-source values, older ones are redundant.
+    if (group.size() >= EVICTABLE_WITNESSES) {
+      group.remove(0);
+    }
+    group.add(value);
+  }
+
+  /**
+   * The last resort when {@link #reclaimMarkSpace} cannot make room: drop one entry that carries a
+   * single source label which another entry in the table still carries. No source label is lost, so
+   * a later sink on the surviving value still names the origin; only a specific intermediate becomes
+   * unmarked, which is the documented precision cost of a cap.
+   *
+   * <p>Returns without doing anything when every entry is multi-source (each is the only witness of
+   * some label), which is the case the cap cannot trim without losing a source.
+   */
+  private static void evictOneRedundantMark(Scope scope) {
+    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
+    if (bySource == null) {
+      return;
+    }
+    for (ArrayList<Object> members : bySource.values()) {
+      if (members.size() < 2) {
+        continue;
+      }
+      // A second same-source value exists: the label is not lost by dropping the older one.
+      Object candidate = members.remove(0);
+      scope.marks.remove(candidate);
+      return;
+    }
+  }
+
+
 
   /** Deep copy of the scope stack, top scope first. Object keys keep identity. */
   static final class SnapshotData {
@@ -372,6 +596,9 @@ public final class TaintBridge {
       return;
     }
     Scope top = stack.peekFirst();
+    if (!underCap(top, value)) {
+      return;
+    }
     int len = value instanceof CharSequence ? ((CharSequence) value).length() : 0;
     ArrayList<Range> ranges = top.marks.get(value);
     if (ranges == null) {
@@ -860,7 +1087,21 @@ public final class TaintBridge {
       top.marks.remove(value);
       return;
     }
+    // A deformation chain writes one intermediate value per step through here (append/concat/sub
+    // advice), and without a cap on this entry the intermediates are exactly what pins hundreds of
+    // MB in a long chain (measured: 30k appends retained 446 MB after a full GC). This entry is
+    // still not allowed to REJECT the write — the value at the end of a chain must reach a sink —
+    // so the cap is enforced by reclaiming (same-source intermediates merge) and, only when
+    // reclaim cannot make room, by evicting the least likely-needed mark: one that carries one
+    // source whose label another entry still carries.
+    int cap = MAX_MARKS_PER_SCOPE;
+    if (cap > 0 && top.marks.size() >= cap && !top.marks.containsKey(value)) {
+      if (!reclaimMarkSpace(top, cap)) {
+        evictOneRedundantMark(top);
+      }
+    }
     top.marks.put(value, ranges);
+    rememberEvictable(top, value, ranges);
   }
 
   /**
