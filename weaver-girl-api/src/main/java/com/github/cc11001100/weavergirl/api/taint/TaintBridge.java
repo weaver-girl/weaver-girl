@@ -86,12 +86,28 @@ public final class TaintBridge {
    * {@code setRanges} and {@code lookupNumber} all deoptimized in the same millisecond.
    * Keeping the deque non-null removes the never-taken branch, so there is nothing to speculate
    * about.
+   *
+   * <p>The <em>empty</em> answer is a separate folded branch: the startup traffic that warms every
+   * helper sees {@code ArrayDeque.isEmpty()} answer true on every call, so C2 compiles
+   * {@code isEmpty()} itself ({@code head == tail}) with only that value and flips on the first
+   * populated scope. Measured on a minimal reproduction of the shape
+   * ({@code docs/examples/DequeFlip.java}): {@code java.util.ArrayDeque.isEmpty} is made not
+   * entrant the moment a scope opens. There is no structural fix that keeps the deque non-empty
+   * without a scope, so the mitigation is the install-time warm-up's interleaving (see
+   * {@code TaintWarmup}); the residual trap is on a JDK method, not on the bridge's own code.
    */
   private static final ThreadLocal<ArrayDeque<Scope>> STACK = new EmptyScopeStack();
-  private static final ThreadLocal<int[]> DEPTH = new ThreadLocal<int[]>();
+
+  /**
+   * This thread's re-entrancy depth ({@link #tryEnter()}). Named subclass, initialised in
+   * {@code initialValue()} — see {@link #STACK} for why both matter. The {@code null} read is not
+   * emitted: a thread's first advice call allocates inside {@code ThreadLocal}, where HotSpot
+   * initialises it, so there is no nullable return for C2 to fold.
+   */
+  private static final ThreadLocal<int[]> DEPTH = new PerThreadCounter();
 
   /** Nesting counter for value rendering: a toString sink reached from a render must not recurse. */
-  private static final ThreadLocal<int[]> RENDER_DEPTH = new ThreadLocal<int[]>();
+  private static final ThreadLocal<int[]> RENDER_DEPTH = new PerThreadCounter();
 
   /**
    * Nesting counter for observer dispatch.
@@ -103,10 +119,16 @@ public final class TaintBridge {
    * stops that recursion without suppressing a genuine sequential finding (the depth returns to
    * zero before the next call site runs).
    */
-  private static final ThreadLocal<int[]> DISPATCH_DEPTH = new ThreadLocal<int[]>();
-  /** Frames for command-sink advice. Nested exec/start stay inside the outer frame until exit. */
-  private static final ThreadLocal<ArrayDeque<Boolean>> EXEC_FRAMES =
-      new ThreadLocal<ArrayDeque<Boolean>>();
+  private static final ThreadLocal<int[]> DISPATCH_DEPTH = new PerThreadCounter();
+
+  /**
+   * Frames for command-sink advice. Nested exec/start stay inside the outer frame until exit.
+   *
+   * <p>Same shape as {@link #STACK}: never null, opened only by the advice that ends it. A new
+   * thread's first {@code Runtime.exec} had a {@code null}-returning read here too, which C2 folded
+   * into a {@code null_check} trap as soon as the startup traffic warmed this method without it.
+   */
+  private static final ThreadLocal<ArrayDeque<Boolean>> EXEC_FRAMES = new ExecFrames();
   private static final CopyOnWriteArrayList<SinkObserver> OBSERVERS =
       new CopyOnWriteArrayList<SinkObserver>();
 
@@ -120,8 +142,76 @@ public final class TaintBridge {
 
   private TaintBridge() {}
 
-  /** Receives one detail per tainted slice of a sink argument. */
+  /**
+   * The taint store's pluggable backend: a plugin may replace the default per-thread store with
+   * its own (a graph store, a disk-backed tier, a shared-memory one), and every woven advice and
+   * the bridge's own helpers go through it.
+   *
+   * <p>The contract is the bridge's per-thread scope stack: one deque of scopes per thread,
+   * LIFO, each scope a value-to-slices map. An implementation that keeps that shape unchanged (a
+   * compressed map, a graph, an off-heap tier inside a scope) needs no weaving change; one that
+   * changes the shape gets the same call sequence a woven advice issues.
+   *
+   * <p>The default implementation is the bridge's own; {@link TaintBridge#installStore} swaps it
+   * process-wide, so a plugin registers <b>before the first request</b>.
+   *
+   * @since 1.2.0
+   */
+  public interface TaintStore {
+    /** Pushes a fresh scope for this thread. */
+    void openScope();
+
+    /** Pops this thread's innermost scope. */
+    void closeScope();
+
+    /** Whether this thread has at least one open scope. */
+    boolean hasScope();
+
+    /** The innermost scope's id, or 0 when none is open. */
+    long currentScopeId();
+
+    /** Marks {@code value} with {@code source} in the innermost scope. */
+    void tag(Object value, String source);
+
+    /** Whether {@code value} carries any mark in this thread's scopes. */
+    boolean isTainted(Object value);
+
+    /** Whether {@code value} carries any mark; the cheap form {@code isTainted} delegates to. */
+    boolean hasAnyMark(Object value);
+
+    /** The slices {@code value} carries, or null when it has none. */
+    java.util.ArrayList<Range> lookup(Object value);
+
+    /** Removes every mark from {@code value} across this thread's scopes; true when one was removed. */
+    boolean clear(Object value);
+
+    /** Copies this thread's scopes into a transportable snapshot. */
+    Object capture();
+
+    /** Replaces this thread's scopes with a snapshot from {@link #capture()}. */
+    void restore(Object snapshot);
+
+    /** Copies every source label in this thread's open scopes into {@code into}. */
+    void collectLabels(java.util.Set<String> into);
+  }
+
+  /**
+   * Builds one slice for a backend's {@link TaintStore#lookup} answer: the SPI's {@code Range}
+   * constructor is package-private (its {@code via} field is an internal link), so a backend that
+   * lives in another package needs this factory.
+   *
+   * @param start the slice's start offset in the value
+   * @param end the slice's end offset (exclusive)
+   * @param source the source label
+   * @return the slice
+   * @since 1.2.0
+   */
+  public static Range range(int start, int end, String source) {
+    return new Range(start, end, source);
+  }
+
   public interface SinkObserver {
+    /** Receives one detail per tainted slice of a sink argument. */
     void onFinding(String sourceLabel, String sinkKind, String argument, int start, int end);
   }
 
@@ -191,6 +281,31 @@ public final class TaintBridge {
         new IdentityHashMap<Object, ArrayList<Range>>();
 
     /**
+     * Eviction candidates for {@link #setRanges}'s cap, keyed by source label.
+     *
+     * <p>Reclaim must not walk {@code marks.entrySet()}: an {@code IdentityHashMap}'s entry set is
+     * one of those JDK classes the bootstrap append has NOT put beside the bridge, and iterating it
+     * from a woven advice throws {@code ClassCircularityError}. So the bridge records candidates as
+     * they are written: a value with exactly one source is appended here under that label, and only
+     * once the table is past the cap does {@link #setRanges} consult this list. {@link ArrayList}
+     * (bootstrap-resolvable) is the only structure used.
+     *
+     * <p>{@code null} until the first single-source write; a scope that never reaches the cap
+     * never allocates it.
+     */
+    HashMap<String, ArrayList<Object>> evictable;
+
+    /**
+     * The CharSequence a {@code java.util.regex.Matcher} was created over.
+     *
+     * <p>{@code Matcher.input()} is Java 9+, and the woven JDK class has to stay runnable on 8;
+     * recording the argument of {@code Pattern.matcher(CharSequence)} here is what lets the
+     * replace advice find the value a regex rewrite consumed (Scala's {@code Regex.replaceAllIn}
+     * is exactly that call).
+     */
+    final IdentityHashMap<Object, Object> matcherInputs = new IdentityHashMap<Object, Object>();
+
+    /**
      * {@code (value, source)} pairs this request declared safe for one sink family: an encoder that
      * makes the value harmless for XSS but not for SQL marks the pair authoritative for
      * {@code "xss"} only, and the sink check skips that source there while still reporting it
@@ -229,22 +344,6 @@ public final class TaintBridge {
       return (v * 0x9E3779B97F4A7C15L) ^ (src << 24) ^ sink;
     }
     /**
-     * Eviction candidates for the per-scope mark cap, keyed by source label.
-     *
-     * <p>Reclaim must not walk {@code marks.entrySet()}: an {@code IdentityHashMap}'s entry set is
-     * one of the JDK classes the bootstrap append has NOT put beside the bridge, and iterating it
-     * from a woven advice throws {@code ClassCircularityError}. So the bridge records candidates as
-     * they are written (a single-source value is appended here under its label), and only a table
-     * already past the cap consults the list. {@link ArrayList} (bootstrap-resolvable) is the only
-     * structure used inside the reclaim.
-     *
-     * <p>{@code null} until the first single-source write; a scope that never reaches the cap
-     * never allocates it.
-     */
-    HashMap<String, ArrayList<Object>> evictable;
-
-
-    /**
      * Process-unique id, assigned when the scope opens. An exporter de-duplicating per request
      * needs an identity even when the thread has no trace span (a pool worker has a scope but no
      * span); this is it, and it dies with the scope.
@@ -255,14 +354,111 @@ public final class TaintBridge {
   private static final java.util.concurrent.atomic.AtomicLong SCOPE_IDS =
       new java.util.concurrent.atomic.AtomicLong();
 
+  /** Deep copy of the scope stack, top scope first. Object keys keep identity. */
+  static final class SnapshotData {
+    final ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes;
+
+    SnapshotData(ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes) {
+      this.scopes = scopes;
+    }
+  }
+
   /**
-   * The per-scope cap on marked values. Zero means unbounded (the default). A mark is an
-   * identity-table entry plus a range list — measured ~400 B per distinct value in a servlet
-   * request — so a batch job that tags a million strings would cost hundreds of MB inside the
-   * application's heap. A deployment sets this cap (the open-iast product does, from its memory
-   * budget) and the bridge degrades gracefully: past the cap one reclaim runs (same-source
-   * intermediates merge, and the entry at the end of a chain, written by {@link #setRanges}, is
-   * never refused), and only when nothing can be merged is a NEW value not marked.
+   * The store every call goes through. Defaults to the bridge's own per-thread stack; a plugin
+   * replaces it with {@link #installStore}.
+   */
+  private static volatile TaintStore STORE = null;
+
+  /** The default backend: the bridge's own per-thread scope stack. */
+  private static final TaintStore DEFAULT_STORE = new TaintStore() {
+    @Override
+    public void openScope() {
+      TaintBridge.openScope();
+    }
+
+    @Override
+    public void closeScope() {
+      TaintBridge.closeScope();
+    }
+
+    @Override
+    public boolean hasScope() {
+      return TaintBridge.hasScope();
+    }
+
+    @Override
+    public long currentScopeId() {
+      return TaintBridge.currentScopeId();
+    }
+
+    @Override
+    public void tag(Object value, String source) {
+      TaintBridge.tag(value, source);
+    }
+
+    @Override
+    public boolean isTainted(Object value) {
+      return TaintBridge.isTainted(value);
+    }
+
+    @Override
+    public boolean hasAnyMark(Object value) {
+      return TaintBridge.hasAnyMark(value);
+    }
+
+    @Override
+    public java.util.ArrayList<Range> lookup(Object value) {
+      return TaintBridge.lookup(value);
+    }
+
+    @Override
+    public boolean clear(Object value) {
+      return TaintBridge.clear(value);
+    }
+
+    @Override
+    public Object capture() {
+      return TaintBridge.capture();
+    }
+
+    @Override
+    public void restore(Object snapshot) {
+      TaintBridge.restore(snapshot);
+    }
+
+    @Override
+    public void collectLabels(java.util.Set<String> into) {
+      TaintBridge.collectCurrentScopeLabels(into);
+    }
+  };
+
+  /**
+   * Installs a store backend process-wide. A plugin calls this before its first request; the
+   * default is restored with {@code installStore(null)}.
+   *
+   * @param store the backend, or null for the bridge's own per-thread store
+   * @since 1.2.0
+   */
+  public static void installStore(TaintStore store) {
+    STORE = store;
+  }
+
+  /** The installed backend (never null). */
+  public static TaintStore store() {
+    TaintStore s = STORE;
+    return s == null ? DEFAULT_STORE : s;
+  }
+
+  /**
+   * The most values one request scope may mark before new marks are refused. 0 = unbounded
+   * (the default: a base used without an IAST product keeps its old semantics).
+   *
+   * <p>A mark is an identity-table entry plus a range list — measured ~400 B per distinct value
+   * in a servlet request, so a batch job that tags a million strings costs 400 MB inside the
+   * application's heap. A deployment sets this cap (the open-iast product does, from its config)
+   * and the bridge enforces a graceful degradation: past the cap a NEW value is not marked (one
+   * line on stderr, once per scope), while a value already marked keeps updating. Detection of
+   * a value's own flow is the last thing to go, and the process is not failed.
    *
    * @param maxMarksPerScope the cap, or 0 for unbounded
    * @since 1.2.0
@@ -276,35 +472,32 @@ public final class TaintBridge {
     return MAX_MARKS_PER_SCOPE;
   }
 
-  /** The cap. volatile: a plugin sets it once at startup, and the advice reads it on every tag. */
+  /**
+   * The cap. volatile: a plugin sets it once at startup, and the advice reads it on every tag.
+   * Read on the hot path only when non-zero (the default is 0, one field read).
+   */
   private static volatile int MAX_MARKS_PER_SCOPE = 0;
 
   /** Whether this scope has already printed its cap notice (one line, not one per value). */
-  private static final ThreadLocal<boolean[]> CAP_NOTICE = new CapNotice();
-
-  /**
-   * The cap notice's thread-local storage. A named subclass, not an anonymous one: every nested
-   * class of the bridge is appended to the bootstrap loader by an explicit resource list, and an
-   * anonymous {@code $1}/{@code $2} numbering shifts whenever the file gains or loses another
-   * anonymous class ({@link TaintBridgeClasses} has a test that fails on exactly that).
-   */
-  static final class CapNotice extends ThreadLocal<boolean[]> {
+  private static final ThreadLocal<boolean[]> CAP_NOTICE = new ThreadLocal<boolean[]>() {
     @Override
     protected boolean[] initialValue() {
       return new boolean[1];
     }
-  }
+  };
 
   /**
    * Whether a NEW value may be added to {@code scope} under the cap. A value already in the table
    * always may (it is an update, not growth).
    *
-   * <p>Past the cap the answer is not a flat "no": one {@link #reclaimMarkSpace} runs first. A
-   * deformation chain ({@code acc = acc + "x"} in a loop) marks one intermediate String per step,
-   * all carrying the same source; those intermediates are values the application dropped on the
-   * next line, and pinning them is what makes a long chain cost hundreds of MB. Only when nothing
-   * can be merged does a new value get refused — and the value at the end of the chain still
-   * reaches a sink through {@link #setRanges}, which never refuses a write.
+   * <p>Past the cap the answer is not a flat "no": one <em>reclaim</em> runs first. A deformation
+   * chain ({@code acc = acc + "x"} in a loop, {@code sb.append(p)} per iteration) marks one
+   * intermediate String per step, all carrying the same source labels; the intermediates are values
+   * the application dropped on the next line, and pinning them is what makes a long chain cost
+   * hundreds of MB. The reclaim merges the same-source entries, so the chain keeps its coverage
+   * while the table stays bounded. Only when nothing can be merged does a new value get refused —
+   * and then the value at the end of the chain still reaches a sink through {@link #setRanges}
+   * (which is not capped), so the flow is not silently lost.
    */
   private static boolean underCap(Scope scope, Object value) {
     int cap = MAX_MARKS_PER_SCOPE;
@@ -400,78 +593,6 @@ public final class TaintBridge {
     return only;
   }
 
-  /** How many same-source witnesses one label keeps for eviction before it drops the oldest. */
-  private static final int EVICTABLE_WITNESSES = 8;
-
-  /**
-   * Records {@code value} as an eviction candidate under its single source label.
-   *
-   * <p>Only single-source values are candidates: a multi-source value is the sole witness of the
-   * coexistence of its labels, so dropping it would lose one. Nothing is recorded once the label's
-   * list already holds a value — one witness per label is enough for reclaim to free space.
-   */
-  private static void rememberEvictable(Scope scope, Object value, ArrayList<Range> ranges) {
-    int cap = MAX_MARKS_PER_SCOPE;
-    if (cap <= 0) {
-      return;
-    }
-    String single = singleSourceOf(ranges);
-    if (single == null) {
-      return;
-    }
-    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
-    if (bySource == null) {
-      bySource = new HashMap<String, ArrayList<Object>>();
-      scope.evictable = bySource;
-    }
-    ArrayList<Object> group = bySource.get(single);
-    if (group == null) {
-      group = new ArrayList<Object>(4);
-      bySource.put(single, group);
-    }
-    // Bound the witness list itself: past this many same-source values, older ones are redundant.
-    if (group.size() >= EVICTABLE_WITNESSES) {
-      group.remove(0);
-    }
-    group.add(value);
-  }
-
-  /**
-   * The last resort when {@link #reclaimMarkSpace} cannot make room: drop one entry that carries a
-   * single source label which another entry in the table still carries. No source label is lost, so
-   * a later sink on the surviving value still names the origin; only a specific intermediate becomes
-   * unmarked, which is the documented precision cost of a cap.
-   *
-   * <p>Returns without doing anything when every entry is multi-source (each is the only witness of
-   * some label), which is the case the cap cannot trim without losing a source.
-   */
-  private static void evictOneRedundantMark(Scope scope) {
-    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
-    if (bySource == null) {
-      return;
-    }
-    for (ArrayList<Object> members : bySource.values()) {
-      if (members.size() < 2) {
-        continue;
-      }
-      // A second same-source value exists: the label is not lost by dropping the older one.
-      Object candidate = members.remove(0);
-      scope.marks.remove(candidate);
-      return;
-    }
-  }
-
-
-
-  /** Deep copy of the scope stack, top scope first. Object keys keep identity. */
-  static final class SnapshotData {
-    final ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes;
-
-    SnapshotData(ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes) {
-      this.scopes = scopes;
-    }
-  }
-
   public static void addObserver(SinkObserver observer) {
     if (observer != null) {
       OBSERVERS.add(observer);
@@ -487,11 +608,10 @@ public final class TaintBridge {
     // `ready` is not checked here: the class cannot be executing a method while its own static
     // initialiser has failed, so the field is necessarily true on every call that reaches this
     // line. Reading a volatile on the hottest path in the engine for a constant was pure cost.
+    // DEPTH is never null (see its declaration): the per-thread array is allocated inside
+    // ThreadLocal's own initialValue(), on this thread's first call, so there is no nullable
+    // return for C2 to fold into a null_check trap on a newly started application thread.
     int[] depth = DEPTH.get();
-    if (depth == null) {
-      depth = new int[] {0};
-      DEPTH.set(depth);
-    }
     if (depth[0] > 0) {
       return false;
     }
@@ -500,10 +620,7 @@ public final class TaintBridge {
   }
 
   public static void leave() {
-    int[] depth = DEPTH.get();
-    if (depth != null) {
-      depth[0] = 0;
-    }
+    DEPTH.get()[0] = 0;
   }
 
   /**
@@ -541,36 +658,38 @@ public final class TaintBridge {
    */
   public static boolean beginExecObservation() {
     boolean entered = tryEnter();
-    ArrayDeque<Boolean> frames = EXEC_FRAMES.get();
-    if (frames == null) {
-      frames = new ArrayDeque<Boolean>();
-      EXEC_FRAMES.set(frames);
-    }
-    frames.addFirst(Boolean.valueOf(entered));
+    // Never null (see EXEC_FRAMES): no nullable read to fold.
+    EXEC_FRAMES.get().addFirst(Boolean.valueOf(entered));
     return entered;
   }
 
   /** Pops the command-sink frame and releases the guard only if this frame acquired it. */
   public static void endExecObservation() {
     ArrayDeque<Boolean> frames = EXEC_FRAMES.get();
-    if (frames == null || frames.isEmpty()) {
+    if (frames.isEmpty()) {
       return;
     }
     boolean entered = frames.removeFirst().booleanValue();
-    if (frames.isEmpty()) {
-      EXEC_FRAMES.remove();
-    }
     if (entered) {
       leave();
     }
   }
 
   public static void openScope() {
+    if (STORE != null) {
+      store().openScope();
+      return;
+    }
+    CAP_NOTICE.get()[0] = false; // a new request gets its own one-line notice budget
     // The deque is never null (see STACK); opening a scope only pushes onto it.
     STACK.get().addFirst(new Scope());
   }
 
   public static void closeScope() {
+    if (STORE != null) {
+      store().closeScope();
+      return;
+    }
     ArrayDeque<Scope> stack = STACK.get();
     if (!stack.isEmpty()) {
       stack.removeFirst();
@@ -589,6 +708,10 @@ public final class TaintBridge {
    */
   public static void tag(Object value, String source) {
     if (value == null || source == null) {
+      return;
+    }
+    if (STORE != null) {
+      store().tag(value, source);
       return;
     }
     ArrayDeque<Scope> stack = STACK.get();
@@ -793,6 +916,9 @@ public final class TaintBridge {
 
   /** Whether this thread currently has a request scope. A cheap gate before doing any work. */
   public static boolean hasScope() {
+    if (STORE != null) {
+      return store().hasScope();
+    }
     return !STACK.get().isEmpty();
   }
 
@@ -804,6 +930,9 @@ public final class TaintBridge {
    * @since 1.0.0
    */
   public static long currentScopeId() {
+    if (STORE != null) {
+      return store().currentScopeId();
+    }
     ArrayDeque<Scope> stack = STACK.get();
     if (stack.isEmpty()) {
       return 0L;
@@ -812,6 +941,9 @@ public final class TaintBridge {
   }
 
   public static boolean isTainted(Object value) {
+    if (STORE != null) {
+      return store().isTainted(value);
+    }
     return hasAnyMark(value);
   }
 
@@ -824,6 +956,9 @@ public final class TaintBridge {
    * {@code IdentityHashMap} probe per scope answers the question.
    */
   public static boolean hasAnyMark(Object value) {
+    if (STORE != null) {
+      return store().hasAnyMark(value);
+    }
     if (value == null) {
       return false;
     }
@@ -831,21 +966,57 @@ public final class TaintBridge {
     if (stack.isEmpty()) {
       return false;
     }
-    // Fast path for the common shape: one request scope. The enhanced-for iterator would allocate
-    // one object on every taint check; peekFirst does not. Nested scopes (a servlet filter opening
-    // one inside another) fall through to the full walk.
     if (stack.size() == 1) {
       Scope only = stack.peekFirst();
-      return only != null
+      if (only != null
           && (hasRange(only.marks.get(value))
               || hasRange(only.interned.get(value))
-              || hasRange(only.vias.get(value)));
+              || hasTaintedVia(only.vias.get(value)))) {
+        return true;
+      }
+      Object shared = sharedCarrierOf(value);
+      return shared != null && hasAnyMark(shared);
     }
     for (Scope scope : stack) {
       if (hasRange(scope.marks.get(value))
           || hasRange(scope.interned.get(value))
-          || hasRange(scope.vias.get(value))) {
+          || hasTaintedVia(scope.vias.get(value))) {
         return true;
+      }
+    }
+    // A cross-thread link (a CompletableFuture completion value) counts when it resolves to a
+    // real source; this is the cold fallback the per-thread tables do not cover.
+    Object shared = sharedCarrierOf(value);
+    return shared != null && hasAnyMark(shared);
+  }
+
+  /**
+   * A {@code vias} entry is a link, not a mark: a reader built over a clean literal is linked to
+   * that literal but must not be tainted. The link counts only when it resolves to a real source —
+   * a labelled slice or a carrier whose own lookup yields one. A link that resolves to nothing
+   * (its carrier carries no interval) is not attacker data.
+   */
+  private static boolean hasTaintedVia(ArrayList<Range> links) {
+    if (links == null || links.isEmpty()) {
+      return false;
+    }
+    for (int i = 0; i < links.size(); i++) {
+      Range link = links.get(i);
+      if (link.source != null && !link.source.isEmpty()) {
+        return true;
+      }
+      if (link.via == null) {
+        continue;
+      }
+      ArrayList<Range> inner = lookup(link.via);
+      if (inner == null) {
+        continue;
+      }
+      for (int j = 0; j < inner.size(); j++) {
+        String source = inner.get(j).source;
+        if (source != null && !source.isEmpty()) {
+          return true;
+        }
       }
     }
     return false;
@@ -895,6 +1066,10 @@ public final class TaintBridge {
     if (into == null) {
       return;
     }
+    if (STORE != null) {
+      store().collectLabels(into);
+      return;
+    }
     ArrayDeque<Scope> scopes = STACK.get();
     if (scopes.isEmpty()) {
       return;
@@ -929,6 +1104,9 @@ public final class TaintBridge {
   public static boolean clear(Object value) {
     if (value == null) {
       return false;
+    }
+    if (STORE != null) {
+      return store().clear(value);
     }
     ArrayDeque<Scope> stack = STACK.get();
     if (stack.isEmpty()) {
@@ -983,9 +1161,54 @@ public final class TaintBridge {
     if (value == null) {
       return null;
     }
+    if (STORE != null) {
+      return store().lookup(value);
+    }
     ArrayDeque<Scope> stack = STACK.get();
     if (stack.isEmpty()) {
       return null;
+    }
+    // The overwhelmingly common shape is one scope (a request thread with no nested filter). The
+    // walk below performs three IdentityHashMap lookups per scope; two of them (interned, vias)
+    // exist only for the rare interning/stream carrier. Answer the one-scope case from `marks`
+    // alone first, so a clean value costs one hash lookup and an allocation-free miss.
+    if (stack.size() == 1) {
+      Scope only = stack.peekFirst();
+      ArrayList<Range> found = only.marks.get(value);
+      if (found != null && !found.isEmpty()) {
+        // One scope and a real mark: there is nothing to merge ACROSS scopes. The full loop below
+        // would re-look-up this same `found` and `addAll` it into a fresh list — one redundant
+        // identity lookup plus one copy of exactly these ranges (measured: 64.6 -> 18.4 ns on a
+        // marked value). Return them directly. The stored list is never mutated by a caller
+        // (lookup's contract is read-only), and only the rare interned/vias arms can add anything.
+        // Their maps are empty for almost every request, so ONE combined check guards them.
+        if (only.interned.isEmpty() && only.vias.isEmpty()) {
+          return found;
+        }
+        ArrayList<Range> interned = only.interned.get(value);
+        ArrayList<Range> linked = only.vias.get(value);
+        if ((interned == null || interned.isEmpty()) && (linked == null || linked.isEmpty())) {
+          return found;
+        }
+        // A carrier/link exists alongside the mark: fall through so it is merged in.
+      } else {
+        ArrayList<Range> interned = only.interned.get(value);
+        if (interned == null || interned.isEmpty()) {
+          ArrayList<Range> linked = only.vias.get(value);
+          if (linked == null || linked.isEmpty()) {
+            // No per-thread carrier or link. A cross-thread link (a CompletableFuture stage) is
+            // the one remaining answer; check it before taking the clean-value fast exit.
+            Object shared = sharedCarrierOf(value);
+            if (shared != null) {
+              ArrayList<Range> fromShared = resolveVia(lookup(shared));
+              if (fromShared != null && !fromShared.isEmpty()) {
+                return fromShared;
+              }
+            }
+            return null; // no carrier, no link: the clean-value fast answer
+          }
+        }
+      }
     }
     ArrayList<Range> merged = null;
     for (Scope scope : stack) {
@@ -1013,8 +1236,63 @@ public final class TaintBridge {
         merged.addAll(linked);
       }
     }
-    return resolveVia(merged);
+    ArrayList<Range> resolved = resolveVia(merged);
+    if (resolved == null || resolved.isEmpty()) {
+      // No per-thread answer: fall back to a cross-thread link (a CompletableFuture completion
+      // value produced on a pool thread and read on the request thread). Cold path only.
+      Object shared = sharedCarrierOf(value);
+      if (shared != null) {
+        return resolveVia(lookup(shared));
+      }
+    }
+    return resolved;
   }
+
+  /**
+   * The carriers {@code value} was linked to via {@link #setVia}, unresolved. Unlike {@link
+   * #lookup}, this does not project the carrier's marks, so a caller can still see the intermediary
+   * and record a further link on it (the write half of a buffered stream chain needs the sink, not
+   * the sink's current marks). Returns {@code null} when {@code value} is not linked.
+   */
+  public static ArrayList<Object> linkedCarriers(Object value) {
+    if (value == null) {
+      return null;
+    }
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
+      return null;
+    }
+    ArrayList<Object> out = null;
+    for (Scope scope : stack) {
+      ArrayList<Range> linked = scope.vias.get(value);
+      if (linked == null || linked.isEmpty()) {
+        continue;
+      }
+      if (out == null) {
+        out = new ArrayList<Object>(linked.size());
+      }
+      for (int i = 0; i < linked.size(); i++) {
+        Object carrier = linked.get(i).via;
+        if (carrier != null && !out.contains(carrier)) {
+          out.add(carrier);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Resolve depth for this thread: a via cycle (A links to B which links back to A) would recurse
+   * forever, so the walk is bounded. Beyond the bound the link is treated as a plain carrier.
+   *
+   * <p>Initialised like {@link #STACK}, by a named type the bootstrap list can name: an anonymous
+   * {@code ThreadLocal} here produces {@code TaintBridge$1}, which the bootstrap list cannot list
+   * stably and did not — the first {@code lookup} on a through-a-buffer value then failed with
+   * {@code NoClassDefFoundError} inside the woven advice.
+   */
+  private static final ThreadLocal<int[]> VIA_DEPTH = new PerThreadCounter();
+
+  private static final int MAX_VIA_DEPTH = 16;
 
   /**
    * A slice recorded {@code via} an intermediary is answered from the intermediary's current
@@ -1023,6 +1301,24 @@ public final class TaintBridge {
    * outlives the carrier, which is what a stored/streamed value needs.
    */
   private static ArrayList<Range> resolveVia(ArrayList<Range> merged) {
+    if (merged == null) {
+      return null;
+    }
+    int[] depth = VIA_DEPTH.get();
+    if (depth[0] >= MAX_VIA_DEPTH) {
+      // A cycle (A -> B -> A): stop unwinding and answer with the slices as-is. Their source is
+      // already whatever the chain produced up to here.
+      return merged;
+    }
+    depth[0]++;
+    try {
+      return resolveViaInner(merged);
+    } finally {
+      depth[0]--;
+    }
+  }
+
+  private static ArrayList<Range> resolveViaInner(ArrayList<Range> merged) {
     if (merged == null) {
       return null;
     }
@@ -1045,27 +1341,43 @@ public final class TaintBridge {
       }
       ArrayList<Range> inner = lookup(range.via);
       if (inner == null || inner.isEmpty()) {
-        out.add(new Range(range.start, range.end, range.source));
+        // The carrier resolves to nothing: a reader built over a clean literal, or a link whose
+        // carrier carries no interval. Only a link that had its own real source survives; an
+        // unlabelled placeholder answers nothing, so a clean value linked through it stays clean.
+        if (range.source != null && !range.source.isEmpty()) {
+          out.add(new Range(range.start, range.end, range.source));
+        }
         continue;
       }
       int offset = range.start;
       int span = range.end - range.start;
       for (int j = 0; j < inner.size(); j++) {
         Range child = inner.get(j);
-        if (child.end > child.start) {
-          // A sliced intermediary: project its window onto the link's own interval.
+        if (child.source == null || child.source.isEmpty()) {
+          // A child that is itself an unresolved link carries no origin of its own. Its marks were
+          // projected already by the recursive lookup above, so a source-less child means the
+          // carrier chain ended without an author. Skipping it keeps the empty marker out of the
+          // answer and leaves only real sources.
+          continue;
+        }
+        if (span == 0) {
+          // The link is a whole-object re-export (a serialized stream, a buffer): the derived
+          // value is the carrier's whole content, so it inherits the carrier's sources as a
+          // whole-object mark regardless of how the carrier recorded them. This is the shape
+          // ObjectInputStream -> bytes -> ObjectOutputStream -> value takes; projecting a sliced
+          // carrier onto a zero-length link would compute [0,0) and drop the source.
+          out.add(new Range(offset, offset, child.source));
+        } else if (child.end > child.start) {
+          // A sliced intermediary with a positive link: project its window onto the link's own
+          // interval.
           int start = offset + Math.max(0, child.start);
           int end = offset + Math.max(child.start, Math.min(child.end, span));
           if (start < end) {
             out.add(new Range(start, end, child.source));
           }
-        } else if (span > 0) {
+        } else {
           // A whole-object mark on the intermediary covers the whole linked window.
           out.add(new Range(offset, offset + span, child.source));
-        } else {
-          // Both sides are whole-object (a byte[] buffer linked to a byte[] result): the derived
-          // value is tainted as a whole object, which is what a zero-length range means.
-          out.add(new Range(offset, offset, child.source));
         }
       }
     }
@@ -1103,6 +1415,68 @@ public final class TaintBridge {
     top.marks.put(value, ranges);
     rememberEvictable(top, value, ranges);
   }
+
+  /**
+   * Records {@code value} as an eviction candidate under its single source label.
+   *
+   * <p>Only single-source values are candidates: a multi-source value is the sole witness of the
+   * coexistence of its labels, so dropping it would lose one. Nothing is recorded once the label's
+   * list already holds a value — one witness per label is enough for reclaim to free space.
+   */
+  private static void rememberEvictable(Scope scope, Object value, ArrayList<Range> ranges) {
+    int cap = MAX_MARKS_PER_SCOPE;
+    if (cap <= 0) {
+      return;
+    }
+    String single = singleSourceOf(ranges);
+    if (single == null) {
+      return;
+    }
+    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
+    if (bySource == null) {
+      bySource = new HashMap<String, ArrayList<Object>>();
+      scope.evictable = bySource;
+    }
+    ArrayList<Object> group = bySource.get(single);
+    if (group == null) {
+      group = new ArrayList<Object>(4);
+      bySource.put(single, group);
+    }
+    // Bound the witness list itself: past this many same-source values, older ones are redundant.
+    if (group.size() >= EVICTABLE_WITNESSES) {
+      group.remove(0);
+    }
+    group.add(value);
+  }
+
+  /** How many same-source witnesses one label keeps for eviction before it drops the oldest. */
+  private static final int EVICTABLE_WITNESSES = 8;
+
+  /**
+   * The last resort when {@link #reclaimMarkSpace} cannot make room: drop one entry that carries a
+   * single source label which another entry in the table still carries. No source label is lost, so
+   * a later sink on the surviving value still names the origin; only a specific intermediate becomes
+   * unmarked, which is the documented precision cost of a cap.
+   *
+   * <p>Returns without doing anything when every entry is multi-source (each is the only witness of
+   * some label), which is the case the cap cannot trim without losing a source.
+   */
+  private static void evictOneRedundantMark(Scope scope) {
+    HashMap<String, ArrayList<Object>> bySource = scope.evictable;
+    if (bySource == null) {
+      return;
+    }
+    for (ArrayList<Object> members : bySource.values()) {
+      if (members.size() < 2) {
+        continue;
+      }
+      // A second same-source value exists: the label is not lost by dropping the older one.
+      Object candidate = members.remove(0);
+      scope.marks.remove(candidate);
+      return;
+    }
+  }
+
 
   /**
    * Replace the ranges of a mutable value (a {@code StringBuilder} after {@code delete},
@@ -1367,12 +1741,8 @@ public final class TaintBridge {
     //  - a toString that is itself a sink would recurse. The render depth stops it: a nested emit
     //    during a render reports nothing, and the outer call still does.
     int[] nesting = RENDER_DEPTH.get();
-    if (nesting != null && nesting[0] > 0) {
+    if (nesting[0] > 0) {
       return;
-    }
-    if (nesting == null) {
-      nesting = new int[] {0};
-      RENDER_DEPTH.set(nesting);
     }
     nesting[0]++;
     String argument;
@@ -1422,12 +1792,8 @@ public final class TaintBridge {
       // Reporting it would recurse (an IAST observer's reporting path can itself touch a woven
       // sink); the outer call has the flow and reports it.
       int[] dispatchDepth = DISPATCH_DEPTH.get();
-      if (dispatchDepth != null && dispatchDepth[0] > 0) {
+      if (dispatchDepth[0] > 0) {
         continue;
-      }
-      if (dispatchDepth == null) {
-        dispatchDepth = new int[] {0};
-        DISPATCH_DEPTH.set(dispatchDepth);
       }
       dispatchDepth[0]++;
       try {
@@ -1828,6 +2194,85 @@ public final class TaintBridge {
     }
   }
 
+  /**
+   * Cross-thread links: a {@code CompletableFuture}'s completion value is produced on a pool
+   * thread and read back on the request thread, so a per-thread {@code Scope} link cannot carry
+   * it. The entry is weak on both sides (a completed future and its value are short-lived), and
+   * it is consulted only when the per-thread link resolves to nothing — a cold fallback, not the
+   * hot path.
+   */
+  private static final java.util.Map<Object, Object> SHARED_VIAS =
+      new java.util.concurrent.ConcurrentHashMap<Object, Object>();
+
+  /** Record that {@code value} re-exports {@code carrier}'s marks across threads (weak). */
+  public static void setViaShared(Object value, Object carrier) {
+    if (value == null || carrier == null || value == carrier || !hasScope()) {
+      return;
+    }
+    // A String can be an interned constant shared process-wide ("safe", "true"): linking it here
+    // would mark it for every later request. The cross-thread table is for a future/stage object,
+    // never for text.
+    if (value instanceof CharSequence) {
+      return;
+    }
+    // Drop the stale entries first: their referents are likely collected by now, and the table
+    // would otherwise grow for the JVM's lifetime. An explicit loop, not removeIf: a lambda in
+    // this bootstrap-injected class would pull in LambdaMetafactory.
+    java.util.Iterator<Object> it = SHARED_VIAS.values().iterator();
+    while (it.hasNext()) {
+      Object entry = it.next();
+      if (entry instanceof WeakValue && ((WeakValue) entry).get() == null) {
+        it.remove();
+      }
+    }
+    if (SHARED_VIAS.size() > 4096) {
+      SHARED_VIAS.clear();
+    }
+    SHARED_VIAS.put(new WeakKey(value), new WeakValue(carrier));
+  }
+
+  /** The cross-thread carrier of {@code value}, or {@code null} when none was recorded. */
+  public static Object sharedCarrierOf(Object value) {
+    // The table is empty for almost every request (only a CompletableFuture completion fills it),
+    // so the empty check keeps the hot path from paying a hash lookup per value.
+    if (SHARED_VIAS.isEmpty() || value == null) {
+      return null;
+    }
+    Object found = SHARED_VIAS.get(new WeakKey(value));
+    return found instanceof WeakValue ? ((WeakValue) found).get() : null;
+  }
+
+  /** A weak identity key: a future must not be pinned alive by the link table. */
+  static final class WeakKey extends java.lang.ref.WeakReference<Object> {
+    private final int hash;
+
+    WeakKey(Object referent) {
+      super(referent);
+      this.hash = System.identityHashCode(referent);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (!(other instanceof WeakKey)) {
+        return false;
+      }
+      Object mine = get();
+      return mine != null && mine == ((WeakKey) other).get();
+    }
+  }
+
+  /** A weak carrier reference. */
+  static final class WeakValue extends java.lang.ref.WeakReference<Object> {
+    WeakValue(Object referent) {
+      super(referent);
+    }
+  }
+
   private static boolean hasLabel(ArrayList<Range> ranges, String label) {
     for (int i = 0; i < ranges.size(); i++) {
       if (label.equals(ranges.get(i).source)) {
@@ -1931,7 +2376,30 @@ public final class TaintBridge {
     }
   }
 
+  /**
+   * The parse source recorded in the current scope, or the last one recorded on this thread.
+   * A DOM parse has no per-node window link, so the document's parse source is remembered scope
+   * wide and a later {@code getTextContent()} resolves the attacker text through it.
+   */
+  private static final ThreadLocal<Object> PARSE_SOURCE = new ThreadLocal<Object>();
+
+  /** Remember {@code source} as this thread's parse source (a parser saw attacker bytes). */
+  public static void recordParseSource(Object source) {
+    if (!hasScope() || source == null || !hasAnyMark(source)) {
+      return;
+    }
+    PARSE_SOURCE.set(source);
+  }
+
+  /** The last parse source recorded on this thread, or {@code null}. */
+  public static Object recordedParseSource() {
+    return hasScope() ? PARSE_SOURCE.get() : null;
+  }
+
   public static Object capture() {
+    if (STORE != null) {
+      return store().capture();
+    }
     ArrayDeque<Scope> stack = STACK.get();
     ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes =
         new ArrayList<IdentityHashMap<Object, ArrayList<Range>>>();
@@ -1947,6 +2415,10 @@ public final class TaintBridge {
   }
 
   public static void restore(Object snapshot) {
+    if (STORE != null) {
+      store().restore(snapshot);
+      return;
+    }
     // Clearing rather than removing the thread-local keeps STACK non-null for this thread, which
     // is what every taint helper's JIT profile is compiled against (see STACK).
     if (!(snapshot instanceof SnapshotData)) {
@@ -1963,7 +2435,11 @@ public final class TaintBridge {
       Scope scope = new Scope();
       IdentityHashMap<Object, ArrayList<Range>> saved = data.scopes.get(i);
       for (Map.Entry<Object, ArrayList<Range>> entry : saved.entrySet()) {
-        scope.marks.put(entry.getKey(), cloneRanges(entry.getValue()));
+        // A {@link Range} is immutable (every field final), and the snapshot's lists are built by
+        // capture and never handed back to the thread that owns them, so the restored scope can
+        // share them: only the outer map is copied. Deep-copying here measured a second full
+        // clone of every mark on every activate, which is half of a hand-off's cost.
+        scope.marks.put(entry.getKey(), new ArrayList<Range>(entry.getValue()));
       }
       stack.addLast(scope);
     }
@@ -1986,11 +2462,45 @@ public final class TaintBridge {
   }
 
   /**
+   * A one-slot per-thread counter ({@code DEPTH}, {@code RENDER_DEPTH}, {@code DISPATCH_DEPTH}).
+   *
+   * <p>Named, not anonymous (the bootstrap list names it), and initialised here rather than at the
+   * call site. The call-site shape ({@code get(); if (x == null) new int[1]; set(x);}) hands C2 a
+   * nullable return whose non-null path had never been taken on a freshly started thread; the
+   * first advice call on such a thread then failed that speculation ({@code null_check},
+   * {@code make_not_entrant} — measured on the first request after a quiet startup as soon as a
+   * pool thread was warm). Allocating inside {@code initialValue()} removes the nullable return.
+   */
+  static final class PerThreadCounter extends ThreadLocal<int[]> {
+    @Override
+    protected int[] initialValue() {
+      return new int[1];
+    }
+  }
+
+  /** Both halves use it; see {@link #EXEC_FRAMES}. */
+  static final class ExecFrames extends ThreadLocal<ArrayDeque<Boolean>> {
+    @Override
+    protected ArrayDeque<Boolean> initialValue() {
+      return new ArrayDeque<Boolean>();
+    }
+  }
+
+  /**
    * Whether this thread's stack exists at all. Package-private for the test that pins the invariant
    * every taint helper's compiled profile depends on; a null stack is a bug, not a state.
    *
    * @return true when the thread-local stack is non-null
    */
+  /**
+   * This thread's scope deque, for helpers in this package that need the innermost scope.
+   *
+   * @return the deque, never null
+   */
+  static ArrayDeque<Scope> scopeStack() {
+    return STACK.get();
+  }
+
   static boolean emptyStackIsNeverNull() {
     return STACK.get() != null;
   }

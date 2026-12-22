@@ -38,17 +38,29 @@ public final class TaintBridgeClasses {
     PREFIX + "TaintBridge$Scope.class",
     PREFIX + "TaintBridge$SnapshotData.class",
     // STACK's initial value: the ThreadLocal is created in TaintBridge's static init, so this
-    // nested class has to be resolvable from the bootstrap loader at the same moment.
+    // nested class has to be resolvable from the bootstrap loader at the same moment. The same
+    // goes for the per-thread counters and the exec-frame deque below.
     PREFIX + "TaintBridge$EmptyScopeStack.class",
-    // The mark-cap notice's thread-local: created in TaintBridge's static init beside STACK, so
-    // it has to be resolvable from the bootstrap loader at the same moment.
-    PREFIX + "TaintBridge$CapNotice.class",
+    PREFIX + "TaintBridge$PerThreadCounter.class",
+    // The cross-thread link table's weak references (CompletableFuture completion values).
+    PREFIX + "TaintBridge$WeakKey.class",
+    PREFIX + "TaintBridge$WeakValue.class",
+    PREFIX + "TaintBridge$ExecFrames.class",
     // The range orders coalesce() sorts with. They were anonymous classes once, which no list
-    // could name stably: $1/$2/$3 shift whenever the file gains another anonymous class.
+    // could name stably: $1/$2/$3 shift whenever the file gains another anonymous class (the
+    // $1 here once did exactly that, and broke the first lookup on a through-a-buffer value).
     PREFIX + "TaintBridge$BySourceThenWindow.class",
     PREFIX + "TaintBridge$WidestFirst.class",
     PREFIX + "TaintBridge$ByWindow.class",
     PREFIX + "TaintBridge$SinkObserver.class",
+    // The pluggable store SPI and the bridge's own default backend: the default backend is an
+    // anonymous class of the bridge, created in its static init, so both must be resolvable there.
+    PREFIX + "TaintBridge$TaintStore.class",
+    // The DEFAULT_STORE anonymous implementation (TaintBridge$1): the bridge's static init
+    // creates it, so it is in the same bootstrap moment as EmptyScopeStack.
+    PREFIX + "TaintBridge$1.class",
+    // The cap notice's ThreadLocal (TaintBridge$2): created in the bridge's static init.
+    PREFIX + "TaintBridge$2.class",
     PREFIX + "TaintBridge$WrappedRunnable.class",
     PREFIX + "TaintBridge$WrappedCallable.class",
     PREFIX + "TaintPropagation.class",

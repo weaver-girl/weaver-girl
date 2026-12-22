@@ -70,4 +70,35 @@ class TaintWarmupTest {
     }
     assertFalse(TaintBridge.hasScope());
   }
+
+  /**
+   * A request chain opens two scopes (a filter, then the servlet it dispatches to). Every helper
+   * has a single-scope fast path and a walk only nested scopes take, so the walk is a third profile
+   * shape. The warm-up used to feed only "empty" and "one scope"; measured 2026-12-16, the walk was
+   * first compiled inside the first nested request and {@code TaintBridge.hasAnyMark} (bci 30,
+   * the {@code size()==1} arm) was deoptimized three runs out of three at that moment, never
+   * before it. The warm-up now opens a nested second scope, so this pins the shape that produces it.
+   */
+  @Test
+  void aWarmupFeedsTheNestedScopeShapeARequestChainReaches() throws Exception {
+    warm();
+    // The nested pass has to be part of the warm-up itself: a warm-up that never opens two scopes
+    // leaves the walk compiled on the single-scope answer, and the first nested request (filter →
+    // servlet) is exactly where the deopt was measured. Removing the pass must fail here.
+    assertTrue(TaintWarmup.nestedScopesWarmed(), "the warm-up never opened a nested scope");
+    TaintBridge.openScope();
+    TaintBridge.openScope();
+    try {
+      String outer = new String("warmup-nested-outer");
+      TaintBridge.tag(outer, TaintBridge.PARAMETER_PREFIX + "nested-outer");
+      // The inner (servlet) lookup must find the outer (filter) mark through the full walk.
+      assertTrue(
+          TaintBridge.hasAnyMark(outer),
+          "a mark on the outer scope is visible from the nested scope");
+    } finally {
+      TaintBridge.closeScope();
+      TaintBridge.closeScope();
+    }
+    assertFalse(TaintBridge.hasScope(), "both scopes must be closed");
+  }
 }

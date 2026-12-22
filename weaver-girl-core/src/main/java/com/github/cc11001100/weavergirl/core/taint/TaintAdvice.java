@@ -170,6 +170,42 @@ public final class TaintAdvice {
     }
   }
 
+  /**
+   * {@code Character.toChars(int)}: the code point came from attacker text (registered by
+   * {@code charAt}/{@code codePoints}), and the characters it renders are that text again. The
+   * array whole-inherits the code point's registration, so the per-character rebuild
+   * ({@code codePoints().forEach(cp -> append(Character.toChars(cp)))}), the hex/unicode encoders,
+   * and a later {@code new String(chars)} all keep the flow.
+   */
+  public static class CharacterToCharsAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.Argument(0) int codePoint,
+        @Advice.Return char[] result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateNumberToCharArray(result, codePoint);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
   /** {@code StringBuilder/StringBuffer.append(char)}: stamp the one-char window from the registry. */
   public static class StringBuilderAppendCharAdvice {
     @Advice.OnMethodEnter
@@ -1855,6 +1891,75 @@ public final class TaintAdvice {
    * {@code replace} is. When the pattern is a real regex the walk does not line up and the
    * whole-value mark stands.
    */
+  /**
+   * {@code java.util.regex.Pattern.matcher(CharSequence)}: records the input for the replace
+   * advice, which cannot read it back (the matcher's accessor is Java 9+).
+   */
+  public static class PatternMatcherAdvice {
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return Object result) {
+      if (thrown != null || result == null || args == null || args.length == 0 || args[0] == null) {
+        return;
+      }
+      try {
+        TaintPropagation.rememberMatcherInput(result, args[0]);
+      } catch (Throwable ignored) {
+        // Recording the input is an optimisation for the replace hook; never fail the call.
+      }
+    }
+  }
+
+  /**
+   * {@code java.util.regex.Matcher.replaceAll}/{@code replaceFirst}: the result is the matcher's
+   * own input with the matches rewritten, so the flow comes from {@code input()}, not from an
+   * argument.
+   *
+   * <p>This is the hop Scala's {@code Regex.replaceAllIn(CharSequence, String)} is: it is
+   * {@code pattern.matcher(in).replaceAll(repl)} and nothing else. The same shape appears in
+   * Kotlin's {@code Regex.replace} and in Java's own {@code Pattern.matcher(x).replaceAll}. The
+   * String-form hook could not see any of them, which is why a value scrubbed through a regex
+   * reached the sink clean.
+   */
+  public static class MatcherReplaceAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This java.util.regex.Matcher self,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null || self == null) {
+          return;
+        }
+        // The result offsets cannot be mapped back onto the input (a regex rewrite changes
+        // lengths arbitrarily), so the whole result inherits the input's sources.
+        Object input = TaintPropagation.inputOfMatcher(self);
+        if (input != null) {
+          TaintPropagation.propagateTransform(result, input);
+        }
+      } catch (Throwable ignored) {
+        // A matcher's replace must never change the application's answer.
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
   public static class StringReplaceAllAdvice {
     @Advice.OnMethodEnter
     public static boolean enter() {
@@ -2090,6 +2195,154 @@ public final class TaintAdvice {
   }
 
   /**
+   * {@code OutputStream.write(byte[])} / {@code write(byte[], int, int)} on a buffered or filter
+   * stream: the bytes are attacker data when the array (or the stream it was copied from) is,
+   * and the wrapped stream the bytes land in must carry the origin so a later read resolves it.
+   */
+  public static class StreamWriteAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (self == null || args == null || args.length == 0) {
+          return;
+        }
+        for (Object argument : args) {
+          if (argument instanceof byte[]) {
+            TaintPropagation.propagateWritten(self, argument);
+            return;
+          }
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code InputStream.read(byte[])}: the single-argument form fills the whole array and returns the
+   * count, so the copied window is {@code [0, count)}. Same shape as
+   * {@link StreamReadAdvice}, kept separate because its argument layout differs.
+   */
+  public static class StreamReadArrayAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) byte[] buffer,
+        @Advice.Return int count,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (buffer == null || count <= 0) {
+          return;
+        }
+        TaintPropagation.propagateArrayCopy(buffer, self, 0, count);
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code java.util.Scanner.next/nextLine/nextInt/null} (and friends): the token is a substring of
+   * the source the scanner was built over. The source is read through the scanner's private field
+   * (the JDK constructor cannot be woven), and the token inherits its marks whole.
+   */
+  public static class ScannerReadAdvice {
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return Object result) {
+      if (thrown != null || self == null || result == null) {
+        return;
+      }
+      try {
+        // The scanner is linked to the source it was built over by the constructor hook
+        // (TaintFoldTransformer), so it resolves that origin through its own via chain without a
+        // field reflection the module system would refuse.
+        TaintPropagation.propagateSourceOf(result, self);
+      } catch (Throwable ignored) {
+        // a rewritten call site must never change what the application observed
+      }
+    }
+  }
+
+  /**
+   * {@code java.util.Properties.load(Reader|InputStream)}: the properties table now holds the
+   * attacker's text, and a later {@code getProperty} reads it back out. Whole-value is the honest
+   * projection (the parser decides how the text splits into keys/values), so the table inherits
+   * the source and the read inherits the table.
+   */
+  public static class PropertiesLoadAdvice {
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) Object source) {
+      if (thrown != null || self == null || source == null) {
+        return;
+      }
+      try {
+        // The reader is linked to the text it was built over by the constructor hook
+        // (TaintFoldTransformer), so marking the table from the reader resolves the origin through
+        // that chain — no private-field reflection the module system would refuse.
+        TaintPropagation.propagateWritten(self, source);
+      } catch (Throwable ignored) {
+        // a rewritten call site must never change what the application observed
+      }
+    }
+  }
+
+  /**
+   * {@code java.util.Properties.getProperty(String)}, {@code get(...)}, {@code stringPropertyNames()}:
+   * a read from a table that was filled from attacker data inherits the table's sources.
+   */
+  public static class PropertiesGetPropertyAdvice {
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return Object result) {
+      if (thrown != null || self == null || result == null) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateSourceOf(result, self);
+      } catch (Throwable ignored) {
+        // a rewritten call site must never change what the application observed
+      }
+    }
+  }
+
+  /**
    * {@code String.length()} / {@code CharSequence.length()}: the length is attacker-derived when
    * the receiver is tainted, but it is bits, so it only survives when registered. See
    * {@link TaintPropagation#propagateLength}.
@@ -2184,6 +2437,429 @@ public final class TaintAdvice {
       try {
         if (result != null && args != null && args.length > 0) {
           TaintPropagation.propagateRendered(result, args);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code CharBuffer.wrap(CharSequence)} / {@code ByteBuffer.wrap(byte[])}: the buffer is a view
+   * over attacker data, so it re-exports the source. A codec that later consumes the buffer
+   * resolves its marks through this link even though no byte was copied yet.
+   */
+  public static class BufferWrapAdvice {
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.Argument(0) Object source,
+        @Advice.Return Object result) {
+      if (thrown != null || source == null || result == null) {
+        return;
+      }
+      try {
+        TaintPropagation.propagateBufferOf(result, source);
+      } catch (Throwable ignored) {
+        // a rewritten call site must never change what the application observed
+      }
+    }
+  }
+
+  /**
+   * {@code CharsetEncoder.encode(CharBuffer)} / {@code CharsetDecoder.decode(ByteBuffer)} (and the
+   * convenience {@code Charset.encode}/{@code decode} that delegate here): the buffer the codec
+   * answers with holds the bytes/chars of the value it consumed. No character window maps onto a
+   * byte window, so the buffer inherits the argument's marks through a via link resolved when the
+   * buffer's content is read.
+   */
+  public static class CharsetCodecAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.AllArguments Object[] args,
+        @Advice.Return Object result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result == null || args == null || args.length == 0) {
+          return;
+        }
+        Object source = null;
+        for (Object argument : args) {
+          if (argument instanceof java.nio.Buffer || argument instanceof CharSequence
+              || argument instanceof byte[]) {
+            source = argument;
+            break;
+          }
+        }
+        if (source != null) {
+          TaintPropagation.propagateBufferOf(result, source);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code ByteBuffer.get(byte[])} / {@code CharBuffer.get(char[])}: the caller owns an array now
+   * and reads the buffer's content out of it. The array inherits the buffer's via link, so a
+   * decode-then-get round trip keeps the flow.
+   */
+  public static class BufferGetAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) Object array,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (array instanceof byte[] || array instanceof char[]) {
+          TaintPropagation.propagateBufferOf(array, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code CharBuffer.toString()}: the buffer's text is the decoded attacker value, rendered as a
+   * string. Whole-value (the decoder owns the character mapping).
+   */
+  public static class CharBufferToStringAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateDeserialized(result, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * A reader built over attacker data: {@code StringReader(String)}, {@code InputStreamReader(InputStream)}
+   * (and its charset overloads), {@code BufferedReader(Reader)}. The reader re-exports the source
+   * so a later read yields it.
+   */
+  public static class ReaderConstructorAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (self == null || args == null) {
+          return;
+        }
+        for (Object argument : args) {
+          if (argument instanceof CharSequence || argument instanceof byte[]
+              || argument instanceof java.io.InputStream || argument instanceof java.io.Reader) {
+            TaintPropagation.propagateReaderOf(self, argument);
+            return;
+          }
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * A writer built over a carrier: {@code StringWriter()}, {@code OutputStreamWriter(OutputStream)},
+   * {@code BufferedWriter(Writer)}. The carrier is what the writer's text lands in; the writer
+   * remembers it so {@code write(...)} can stamp it.
+   */
+  public static class WriterConstructorAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (self == null || args == null) {
+          return;
+        }
+        for (Object argument : args) {
+          if (argument instanceof java.io.OutputStream || argument instanceof java.io.Writer
+              || argument instanceof CharSequence) {
+            TaintPropagation.propagateWriterOf(self, argument);
+            return;
+          }
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code Reader.read(char[], int, int)} / {@code Reader.read(char[])}: the caller's array now
+   * holds the reader's text. Whole-value, because the reader owns the decoding.
+   */
+  public static class ReaderReadIntoAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) char[] buffer,
+        @Advice.Return int count,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (buffer != null && count > 0) {
+          TaintPropagation.propagateReaderRead(buffer, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code Reader.read()} returning a single char, or {@code BufferedReader.readLine()} returning
+   * a String: the value is the reader's content rendered out.
+   */
+  public static class ReaderReadValueAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateReaderRead(result, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code Writer.write(String|char[])}: the text lands in the writer's carrier.
+   */
+  public static class WriterWriteAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.AllArguments Object[] args,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (self != null && args != null) {
+          for (Object argument : args) {
+            if (argument instanceof CharSequence || argument instanceof char[]) {
+              TaintPropagation.propagateWriterWrite(self, argument);
+              return;
+            }
+          }
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code StringWriter.toString()}: the writer's body is the text written through it (a prefix
+   * may precede the attacker's value), so the whole body inherits the carrier's marks.
+   */
+  public static class WriterToStringAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return String result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateDeserialized(result, self);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code ObjectOutputStream.writeObject(value)}: the stream now carries the value's data. A
+   * round trip reads it back through an {@code ObjectInputStream} over the same bytes, so the
+   * link is recorded on the stream and resolved by the read.
+   */
+  public static class ObjectSerializeAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Argument(0) Object value,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (value != null) {
+          TaintPropagation.propagateSerialized(self, value);
+        }
+      } finally {
+        TaintBridge.leave();
+      }
+    }
+  }
+
+  /**
+   * {@code ObjectInputStream.readObject()} (and {@code readUnshared}): the object is rebuilt from
+   * the stream's bytes, which are attacker data when the value written was. Whole-value (the
+   * object graph's fields do not exist in the stream as windows).
+   */
+  public static class ObjectDeserializeAdvice {
+    @Advice.OnMethodEnter
+    public static boolean enter() {
+      return TaintBridge.tryEnter();
+    }
+
+    @Advice.OnMethodExit(onThrowable = Throwable.class)
+    public static void exit(
+        @Advice.Thrown Throwable thrown,
+        @Advice.This Object self,
+        @Advice.Return Object result,
+        @Advice.Enter boolean active) {
+      if (thrown != null) {
+        TaintBridge.release(active);
+        return;
+      }
+      if (!active) {
+        return;
+      }
+      try {
+        if (result != null) {
+          TaintPropagation.propagateDeserialized(result, self);
         }
       } finally {
         TaintBridge.leave();

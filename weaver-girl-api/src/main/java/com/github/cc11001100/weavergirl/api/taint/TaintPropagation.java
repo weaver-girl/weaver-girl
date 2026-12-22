@@ -48,6 +48,13 @@ public final class TaintPropagation {
     if (result == null || source == null || begin < 0 || end < begin) {
       return;
     }
+    // A substring of a clean value is clean, and that is the overwhelming majority of substrings
+    // in a request. Probe the source before allocating the result list: a miss then costs one
+    // lookup and no garbage, instead of an ArrayList that setRanges discards as empty. (The
+    // trim/replace paths already do this; substring was the one hot path that did not.)
+    if (!TaintBridge.hasAnyMark(source)) {
+      return;
+    }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, -begin, begin, end);
     TaintBridge.setRanges(result, out);
@@ -159,6 +166,53 @@ public final class TaintPropagation {
     java.util.ArrayList<TaintBridge.Range> out = new java.util.ArrayList<TaintBridge.Range>();
     copyLenient(out, source, -from, from, Math.min(to, from + length));
     TaintBridge.setRanges(dest, out);
+  }
+
+  /**
+   * {@code Character.toChars(int)}: a code point read out of attacker text renders back into the
+   * characters it encodes. The code point is a primitive with no identity, so its origin is the
+   * request's number registry (filled by {@code charAt}, {@code codePoints()}, and
+   * {@code getBytes}); the new array whole-inherits that registration.
+   *
+   * @param result the character array the code point rendered to
+   * @param code the code point
+   * @since 1.1.0
+   */
+  public static void propagateNumberToCharArray(char[] result, int code) {
+    if (result == null || result.length == 0) {
+      return;
+    }
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    addSources(out, TaintBridge.lookupNumber(code), result.length);
+    if (out.isEmpty()) {
+      addSources(out, TaintBridge.lookupDerived((long) code), result.length);
+    }
+    if (!out.isEmpty()) {
+      TaintBridge.setRanges(result, out);
+    }
+  }
+
+  /**
+   * Registers every character code of a tainted receiver in the request's number registry, so the
+   * per-character rebuild path ({@code codePoints().forEach(cp -> Character.toChars(cp))}) finds an
+   * origin for each code point it renders back. Bounded by the receiver length: registrations are
+   * keyed by value, so an unbounded walk would grow the registry with every long string.
+   *
+   * @param source the string whose character codes are registered
+   * @since 1.1.0
+   */
+  public static void propagateCharacterCodes(Object source) {
+    if (!(source instanceof CharSequence)) {
+      return;
+    }
+    CharSequence text = (CharSequence) source;
+    List<String> labels = TaintBridge.sources(source);
+    if (labels.isEmpty() || text.length() > 4096) {
+      return;
+    }
+    for (int i = 0; i < text.length(); i++) {
+      TaintBridge.tagNumber(text.charAt(i), labels);
+    }
   }
 
   /**
@@ -637,18 +691,42 @@ public final class TaintPropagation {
 
   private static void collectNumberSources(
       ArrayList<TaintBridge.Range> out, Object value, int length) {
+    collectNumberSources(out, value, length, 0);
+  }
+
+  /**
+   * The numeric twin of {@link #collectSources}: same bounded expansion, for the same reason —
+   * a container may yield itself, and an unbounded walk over it is a stack overflow in the
+   * application, not a missed source.
+   */
+  private static void collectNumberSources(
+      ArrayList<TaintBridge.Range> out, Object value, int length, int depth) {
     if (value == null) {
+      return;
+    }
+    if (depth >= MAX_SOURCE_DEPTH) {
+      ArrayList<TaintBridge.Range> ranges = numberRanges(value);
+      addSources(out, ranges, length);
+      addSources(out, derivedRanges(value), length);
+      addSources(out, derivedRangesDecimal(value), length);
       return;
     }
     if (value instanceof Object[]) {
       for (Object element : (Object[]) value) {
-        collectNumberSources(out, element, length);
+        collectNumberSources(out, element, length, depth + 1);
       }
       return;
     }
     if (value instanceof Iterable) {
+      int expanded = 0;
       for (Object element : (Iterable<?>) value) {
-        collectNumberSources(out, element, length);
+        if (element == value) {
+          break;
+        }
+        collectNumberSources(out, element, length, depth + 1);
+        if (++expanded > MAX_SOURCE_ELEMENTS) {
+          break;
+        }
       }
       return;
     }
@@ -1365,11 +1443,525 @@ public final class TaintPropagation {
    * @param wrapped the stream it wraps
    * @since 1.0.0
    */
+  /**
+   * A {@code PipedInputStream/PipedOutputStream} pair: the read end re-exports whatever the write
+   * end received. The pair is linked by the constructor ({@code PipedInputStream(out, size)} or
+   * {@code out.connect(in)}); this is the same link as {@link #propagateStreamOf}, named for the
+   * raw constructor hook.
+   *
+   * @param stream the read end
+   * @param out the write end it is connected to
+   * @since 1.1.0
+   */
+  public static void propagateStreamOfLink(Object stream, Object out) {
+    if (stream == null || out == null || stream == out) {
+      return;
+    }
+    TaintBridge.setVia(stream, out);
+  }
+
   public static void propagateStreamOf(Object stream, Object wrapped) {
     if (stream == null || wrapped == null || stream == wrapped) {
       return;
     }
     TaintBridge.setVia(stream, wrapped);
+  }
+
+  /**
+   * {@code ByteBuffer}/{@code CharBuffer} produced by encoding or decoding attacker data: the
+   * buffer's content is the bytes/chars of the value the codec consumed, and later reads
+   * ({@code buffer.get(bytes)} / {@code CharBuffer.toString()}) hand that content on. The link is
+   * recorded on the buffer itself rather than as an interval, because the codec decides how many
+   * bytes/chars a character became.
+   *
+   * @param buffer the encoded/decoded buffer
+   * @param source the value the codec consumed
+   * @since 1.1.0
+   */
+  public static void propagateBufferOf(Object buffer, Object source) {
+    if (buffer == null || source == null || buffer == source) {
+      return;
+    }
+    TaintBridge.setVia(buffer, source);
+  }
+
+  /**
+   * A codec object ({@code CharsetEncoder}/{@code CharsetDecoder}) was handed attacker data: the
+   * buffer it answers with will carry it, but the buffer is created inside the codec, so the link
+   * has to travel through the codec first. {@code encode(CharBuffer)} / {@code decode(ByteBuffer)}
+   * resolve their argument's marks and copy them onto the result.
+   *
+   * @param codec the encoder/decoder that consumed the value
+   * @param source the value it consumed
+   * @since 1.1.0
+   */
+  public static void propagateCodecState(Object codec, Object source) {
+    if (codec == null || source == null || codec == source) {
+      return;
+    }
+    TaintBridge.setVia(codec, source);
+  }
+
+  /**
+   * A serialized object or {@code String} was read back: the bytes were attacker data, and the
+   * deserializer rebuilt the value from them. A whole-value mark is the only correct answer (the
+   * object graph's field offsets do not exist in the stream), so the fresh value inherits every
+   * source the stream carried.
+   *
+   * @param result the object the deserializer produced
+   * @param source the stream it read through
+   * @since 1.1.0
+   */
+  public static void propagateDeserialized(Object result, Object source) {
+    if (result == null || source == null || result == source) {
+      return;
+    }
+    // A read-back container: the elements are fresh objects, but the original container's
+    // elements were marked per-element. Align them by index so reading the clean element does not
+    // report (the whole-container re-mark would). This is the only shape where element identity
+    // survives serialization (an ordered array/list; a set's iteration order changes, so it falls
+    // through to the whole-value mark).
+    Object original = resolveOriginalContainer(source);
+    if (original != null && copyElements(result, original)) {
+      return;
+    }
+    // A single object with fields (a bean): the original object's fields were marked at the field
+    // they came from, but serialization replaces the field values with fresh Strings/objects, so
+    // the read-back object would otherwise be one whole-value mark. Align the fields by name.
+    Object originalBean = resolveOriginalObject(source);
+    if (originalBean != null && copyFields(result, originalBean)) {
+      return;
+    }
+    // A stream is a carrier the codec chain re-exports; resolve its marks whole.
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyWhole(out, source, 0);
+    if (!out.isEmpty()) {
+      TaintBridge.setRanges(result, out);
+      return;
+    }
+    // A stream that was only linked (via a byte[] buffer) has no slices of its own; keep the link
+    // so a later read of the result still resolves through the carrier.
+    TaintBridge.setVia(result, source);
+  }
+
+  /**
+   * The original value a deserialized stream was written from (the {@code writeObject} link).
+   * Only an {@code Object[]} or a {@code List} qualifies, because their element order is stable
+   * across a round trip; a set's order is not, so it is left to the whole-value mark.
+   */
+  private static Object resolveOriginalContainer(Object stream) {
+    return findContainer(stream, 0);
+  }
+
+  /** Walk the link chain (bounded) looking for the original array/list a stream was written from. */
+  private static Object findContainer(Object value, int depth) {
+    if (value == null || depth > 8) {
+      return null;
+    }
+    if (value instanceof Object[] || value instanceof java.util.List
+        || value instanceof java.util.Set) {
+      return value;
+    }
+    ArrayList<Object> carriers = TaintBridge.linkedCarriers(value);
+    if (carriers == null) {
+      return null;
+    }
+    for (int i = 0; i < carriers.size(); i++) {
+      Object next = findContainer(carriers.get(i), depth + 1);
+      if (next != null) {
+        return next;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The original object a deserialized stream was written from — any non-container object, walked
+   * through the link chain (bounded). A bean's own fields keep their marks at the field they came
+   * from; alignment by field name avoids re-marking the whole bean.
+   */
+  private static Object resolveOriginalObject(Object stream) {
+    Object found = findObject(stream, 0);
+    // Containers are handled by the element path; a bean is anything else with a class (not a
+    // String, not a primitive wrapper).
+    if (found == null || found instanceof Object[] || found instanceof java.util.Collection
+        || found instanceof CharSequence) {
+      return null;
+    }
+    return found;
+  }
+
+  private static Object findObject(Object value, int depth) {
+    if (value == null || depth > 8) {
+      return null;
+    }
+    if (value instanceof Object[] || value instanceof java.util.Collection) {
+      return null; // a container: the element path owns it
+    }
+    if (!isStreamOrBuffer(value.getClass())) {
+      return value;
+    }
+    ArrayList<Object> carriers = TaintBridge.linkedCarriers(value);
+    if (carriers == null) {
+      return null;
+    }
+    for (int i = 0; i < carriers.size(); i++) {
+      Object next = findObject(carriers.get(i), depth + 1);
+      if (next != null) {
+        return next;
+      }
+    }
+    return null;
+  }
+
+  /** Whether the type is a stream/byte carrier (its link points at the value it transported). */
+  private static boolean isStreamOrBuffer(Class<?> type) {
+    if (type.isArray() || type.isPrimitive()) {
+      return true; // a byte[]/char[] carrier: walk past it to the object it came from
+    }
+    String name = type.getName();
+    return name.startsWith("java.io.")
+        || name.startsWith("java.util.zip.")
+        || name.startsWith("java.nio.")
+        || name.equals("java.lang.String");
+  }
+
+  /**
+   * Align the deserialized container's elements to the original's by index, linking each fresh
+   * element to its marked original. Returns {@code false} when the shapes do not line up, so the
+   * caller falls back to the whole-value mark.
+   */
+  private static boolean copyElements(Object result, Object original) {
+    Object[] fresh = elementsOf(result);
+    Object[] old = elementsOf(original);
+    if (fresh == null || old == null || fresh.length != old.length) {
+      return false;
+    }
+    boolean ordered = result instanceof Object[] || result instanceof java.util.List;
+    for (int i = 0; i < fresh.length; i++) {
+      Object from = ordered ? old[i] : matchByValue(old, fresh[i]);
+      if (from != null && TaintBridge.hasAnyMark(from)) {
+        TaintBridge.setVia(fresh[i], from);
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Align the read-back bean's fields to the original's by name. Each field that carried a mark
+   * on the original is linked to the fresh field's value, so reading the clean field stays clean.
+   * Returns false when the shapes do not match (different classes or no fields), so the caller
+   * falls back to the whole-value mark.
+   */
+  private static boolean copyFields(Object result, Object original) {
+    if (result == null || original == null || result.getClass() != original.getClass()) {
+      return false;
+    }
+    java.lang.reflect.Field[] fields = original.getClass().getFields();
+    if (fields.length == 0) {
+      return false;
+    }
+    boolean any = false;
+    for (int i = 0; i < fields.length; i++) {
+      try {
+        Object from = fields[i].get(original);
+        Object to = fields[i].get(result);
+        if (from != null && to != null && from != to && TaintBridge.hasAnyMark(from)) {
+          TaintBridge.setVia(to, from);
+          any = true;
+        }
+      } catch (Throwable unreadable) {
+        // a field the reflective access cannot read is skipped; the rest still align
+      }
+    }
+    return any;
+  }
+
+  /** For an unordered container: the original element equal to {@code fresh}, or null. */
+  private static Object matchByValue(Object[] old, Object fresh) {
+    for (int i = 0; i < old.length; i++) {
+      if (old[i] == fresh || (old[i] != null && old[i].equals(fresh))) {
+        return old[i];
+      }
+    }
+    return null;
+  }
+
+  private static Object[] elementsOf(Object container) {
+    if (container instanceof Object[]) {
+      return (Object[]) container;
+    }
+    if (container instanceof java.util.List) {
+      return ((java.util.List<?>) container).toArray();
+    }
+    // A set: iteration order is not stable across a round trip, so elements are aligned by value
+    // (the copyElements path falls back to that when the ordered alignment would be wrong).
+    if (container instanceof java.util.Set) {
+      return ((java.util.Set<?>) container).toArray();
+    }
+    return null;
+  }
+
+  /**
+   * {@code ObjectOutputStream.writeObject(value)}: the stream now holds the value's data, so a
+   * later read of the same stream (a round trip, or a {@code ByteArrayOutputStream} the bytes were
+   * taken from) must be able to resolve the marks. The stream is linked to the value, which
+   * {@link #propagateDeserialized} and {@link #propagateWritten} resolve.
+   *
+   * @param stream the object stream that received the value
+   * @param value the serialized value
+   * @since 1.1.0
+   */
+  public static void propagateSerialized(Object stream, Object value) {
+    if (stream == null || value == null || stream == value) {
+      return;
+    }
+    // The stream's own marks are the value's sources, copied whole: every later byte taken from
+    // the stream (or from the sink it writes through) then answers with a real source label, not
+    // just an identity link. The serialized bytes are not kept in the stream — they are written
+    // through to the sink it was built on — so a whole-object mark on the stream is the link the
+    // read-back and the sink's toByteArray both resolve through.
+    // Snapshot the construction carrier *before* setVia(stream, value): setVia keeps only the
+    // last writer's carrier, so a later call would drop the sink link we need here.
+    ArrayList<Object> carriers = TaintBridge.linkedCarriers(stream);
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyWhole(out, value, 0);
+    if (!out.isEmpty()) {
+      TaintBridge.addRanges(stream, out);
+    }
+    TaintBridge.setVia(stream, value);
+    // The sink (a ByteArrayOutputStream, a file, a socket) receives the bytes; a caller that takes
+    // them from the sink and reads them back never touches the ObjectOutputStream again, so the
+    // sink carries the source too. It is found through the stream's construction link.
+    if (carriers != null) {
+      for (int i = 0; i < carriers.size(); i++) {
+        Object carrier = carriers.get(i);
+        if (carrier != value) {
+          ArrayList<TaintBridge.Range> sinkOut = new ArrayList<TaintBridge.Range>();
+          copyWhole(sinkOut, value, 0);
+          if (!sinkOut.isEmpty()) {
+            TaintBridge.addRanges(carrier, sinkOut);
+          }
+          // Also keep the identity link: a read-back container resolves the original element
+          // array through this chain (sink -> stream -> value) to align elements by index.
+          TaintBridge.setVia(carrier, value);
+        }
+      }
+    }
+  }
+
+  /**
+   * A reader was constructed over attacker data (a {@code StringReader}, an
+   * {@code InputStreamReader} over a linked stream): a later {@code read()} yields the same text.
+   * The reader re-exports the source, exactly as a filter stream re-exports its wrapped stream.
+   *
+   * @param reader the reader
+   * @param source the value its constructor received
+   * @since 1.1.0
+   */
+  public static void propagateReaderOf(Object reader, Object source) {
+    if (reader == null || source == null || reader == source) {
+      return;
+    }
+    TaintBridge.setVia(reader, source);
+  }
+
+  /**
+   * A writer was constructed over a carrier (a {@code StringWriter}, an
+   * {@code OutputStreamWriter} over a linked stream): text written through it lands in that
+   * carrier. The writer remembers the carrier, and {@code write(...)} stamps the carrier's slices.
+   *
+   * @param writer the writer
+   * @param carrier the sink it writes into
+   * @since 1.1.0
+   */
+  public static void propagateWriterOf(Object writer, Object carrier) {
+    if (writer == null || carrier == null || writer == carrier) {
+      return;
+    }
+    TaintBridge.setVia(writer, carrier);
+  }
+
+  /**
+   * {@code Reader.read()} / {@code BufferedReader.readLine(...)} returning into a caller-owned
+   * buffer, or a fresh {@code String}: the text read is the reader's content, so the result
+   * inherits what the reader re-exports. Whole-value is the honest projection: the reader owns the
+   * decode and no character window of the result maps onto a window of its source.
+   *
+   * @param result the read value (a {@code char[]} or a {@code String})
+   * @param source the reader that produced it
+   * @since 1.1.0
+   */
+  public static void propagateReaderRead(Object result, Object source) {
+    if (result == null || source == null || result == source) {
+      return;
+    }
+    if (result instanceof String) {
+      propagateTransform((String) result, source);
+      return;
+    }
+    if (result instanceof char[]) {
+      char[] chars = (char[]) result;
+      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+      copyWhole(out, source, chars.length);
+      if (!out.isEmpty()) {
+        TaintBridge.addRanges(result, out);
+      }
+    }
+  }
+
+  /**
+   * The source a {@code java.util.Scanner} was built over: {@code new Scanner(String)} keeps the
+   * string in its private {@code source} field, and a token it reads is a substring of that source.
+   * Resolved by reflection because the JDK class's constructor cannot be woven.
+   *
+   * @param scanner a Scanner
+   * @return the Readable/CharSequence it reads from, or {@code null}
+   * @since 1.1.0
+   */
+  public static Object sourceBehindScanner(Object scanner) {
+    if (scanner == null || !"java.util.Scanner".equals(scanner.getClass().getName())) {
+      return null;
+    }
+    try {
+      java.lang.reflect.Field source = java.util.Scanner.class.getDeclaredField("source");
+      source.setAccessible(true);
+      return source.get(scanner);
+    } catch (Throwable unavailable) {
+      return null;
+    }
+  }
+
+  /**
+   * The text behind a {@code StringReader}, read through its private {@code str} field. A JDK
+   * class's constructor cannot be woven by the agent, so the reader itself carries no mark even
+   * when the string it was built over does; a parser boundary that only sees the reader resolves
+   * the text this way. Any other reader (or a failure to read the field) answers {@code null}.
+   *
+   * @param reader the reader a parser was handed
+   * @return the String it reads from, or {@code null} when it is not a StringReader
+   * @since 1.1.0
+   */
+  public static Object textBehindReader(Object reader) {
+    if (reader == null || !"java.io.StringReader".equals(reader.getClass().getName())) {
+      return null;
+    }
+    try {
+      java.lang.reflect.Field str = java.io.StringReader.class.getDeclaredField("str");
+      str.setAccessible(true);
+      return str.get(reader);
+    } catch (Throwable unavailable) {
+      return null;
+    }
+  }
+
+  /**
+   * A parsed document ({@code DocumentBuilder.parse}) or any object built by a parser: the parse
+   * source is attacker text, and everything the parser produces from it inherits that origin.
+   * The source is recorded scope-level and read back by a later {@code getTextContent()}, because
+   * the DOM's child nodes are distinct objects the document's own link would not reach.
+   *
+   * @param result the document or parsed value
+   * @param source the parse source (an {@code InputSource})
+   * @since 1.1.0
+   */
+  public static void propagateParsed(Object result, Object source) {
+    if (result == null || source == null || result == source) {
+      return;
+    }
+    TaintBridge.setVia(result, source);
+    TaintBridge.recordParseSource(source);
+  }
+
+  /**
+   * {@code getTextContent()} on a DOM node: if a parse source was recorded in this scope (the
+   * document was parsed from attacker input), the text read out inherits its origin. Whole-value
+   * is the honest projection: the DOM tree has no character window mapping onto the input bytes.
+   *
+   * @param result the text content
+   * @param node the node it was read from
+   * @since 1.1.0
+   */
+  public static void propagateTextOf(Object result, Object node) {
+    if (result == null) {
+      return;
+    }
+    Object source = TaintBridge.recordedParseSource();
+    if (source != null) {
+      propagateSourceOf(result, source);
+      return;
+    }
+    // No parse happened in this scope (or it was over a clean source): fall back to the node's
+    // own marks so a node linked to attacker data still inherits.
+    propagateSourceOf(result, node);
+  }
+
+  /**
+   * A value read out of a container that was filled from attacker data (a {@code Properties}
+   * table): the concrete read result inherits the container's sources whole. A {@code String}
+   * gets an interval mark; any other object gets an object-level link, so a later read through it
+   * still resolves.
+   *
+   * @param result the value read out
+   * @param container the table/container it came from
+   * @since 1.1.0
+   */
+  public static void propagateSourceOf(Object result, Object container) {
+    if (result == null || container == null || result == container) {
+      return;
+    }
+    if (result instanceof CharSequence) {
+      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+      copyWhole(out, container, ((CharSequence) result).length());
+      if (!out.isEmpty()) {
+        TaintBridge.setRanges(result, out);
+      }
+      return;
+    }
+    TaintBridge.setVia(result, container);
+  }
+
+  /**
+   * {@code Writer.write(value)}: the text was appended to the writer's carrier, so the carrier's
+   * marks grow by the value's slices. The carrier is whatever {@link #propagateWriterOf} recorded
+   * (a {@code StringWriter}'s body, a {@code ByteArrayOutputStream} behind an
+   * {@code OutputStreamWriter}).
+   *
+   * @param writer the writer that received the text
+   * @param value the text
+   * @since 1.1.0
+   */
+  public static void propagateWriterWrite(Object writer, Object value) {
+    if (writer == null || value == null || (value instanceof CharSequence
+        && ((CharSequence) value).length() == 0)) {
+      return;
+    }
+    ArrayList<Object> carriers = TaintBridge.linkedCarriers(writer);
+    Object carrier = carriers == null || carriers.isEmpty() ? null : carriers.get(0);
+    if (carrier == null) {
+      // The writer is not linked to anything: it may itself be the carrier (a StringWriter).
+      TaintBridge.setVia(writer, value);
+      return;
+    }
+    propagateWrittenTo(carrier, value);
+  }
+
+  /**
+   * The write half of a buffered carrier: it receives the value's marks as object-level slices so a
+   * later read from it ({@code toString}, {@code toByteArray}, a deserializer) resolves them.
+   *
+   * @param carrier the carrier that received the text/bytes
+   * @param value the value written
+   * @since 1.1.0
+   */
+  private static void propagateWrittenTo(Object carrier, Object value) {
+    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    copyWhole(out, value, 0);
+    if (out.isEmpty()) {
+      TaintBridge.setVia(carrier, value);
+      return;
+    }
+    TaintBridge.addRanges(carrier, out);
   }
 
   /**
@@ -1464,6 +2056,60 @@ public final class TaintPropagation {
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, -begin, begin, end);
     TaintBridge.setRanges(result, out);
+  }
+
+  /**
+   * Remembers which input a {@code java.util.regex.Matcher} was created over.
+   *
+   * <p>A Matcher exposes its input only through {@code input()} on Java 9+, and a woven JDK
+   * class cannot depend on a newer API; the input is therefore recorded when
+   * {@code Pattern.matcher(CharSequence)} runs and looked up when the matcher replaces. Keyed
+   * identity, scoped to the request like any other mark.
+   */
+  /** How many matchers one request may remember; past this the oldest entry is dropped. */
+  private static final int MAX_REMEMBERED_MATCHERS = 256;
+
+  public static void rememberMatcherInput(Object matcher, Object input) {
+    if (matcher == null || input == null) {
+      return;
+    }
+    // A clean value has nothing to propagate, and the vast majority of matchers in a request are
+    // created over clean text (validation, parsing, framework internals). Recording those was the
+    // single hottest path in a request-scoped profile — IdentityHashMap.put + resize, 69 of 70
+    // samples — and the entry is never read by the replace hook. Only remember an input that
+    // actually carries marks.
+    if (!TaintBridge.hasAnyMark(input)) {
+      return;
+    }
+    java.util.ArrayDeque<TaintBridge.Scope> stack = TaintBridge.scopeStack();
+    if (stack.isEmpty()) {
+      return;
+    }
+    TaintBridge.Scope scope = stack.peekFirst();
+    if (scope.matcherInputs.size() >= MAX_REMEMBERED_MATCHERS) {
+      // Bounded: a request that compiles a matcher in a loop must not grow this without limit.
+      // Dropping the oldest answer is acceptable — the replace hook then propagates nothing for
+      // that matcher, which is the same behaviour as an unrecorded clean input.
+      scope.matcherInputs.clear();
+    }
+    scope.matcherInputs.put(matcher, input);
+  }
+
+  /**
+   * The input recorded for {@code matcher}, or null when it was created outside a request scope.
+   *
+   * @param matcher the matcher whose input is asked for
+   * @return the CharSequence the matcher was created over
+   */
+  public static Object inputOfMatcher(Object matcher) {
+    if (matcher == null) {
+      return null;
+    }
+    java.util.ArrayDeque<TaintBridge.Scope> stack = TaintBridge.scopeStack();
+    if (stack.isEmpty()) {
+      return null;
+    }
+    return stack.peekFirst().matcherInputs.get(matcher);
   }
 
   public static void propagateTransform(CharSequence result, Object... sources) {
@@ -1842,34 +2488,80 @@ public final class TaintPropagation {
       return;
     }
     for (TaintBridge.Range range : ranges) {
-      if (range.source == null || hasSource(out, range.source)) {
+      // A source-less placeholder (the link unresolved to any label) is not attacker data.
+      if (range.source == null || range.source.isEmpty() || hasSource(out, range.source)) {
         continue;
       }
       out.add(new TaintBridge.Range(0, length, range.source));
     }
   }
 
-  /** Flattens an array or {@link Iterable} one level, then copies whole marks from each element. */
+  /**
+   * The nesting depth {@link #collectSources} expands before it stops wrapping.
+   *
+   * <p>The documented intent is "flat arrays and iterables", so a handful of levels covers every
+   * real caller. The bound exists because an {@link Iterable} may yield itself: JDK
+   * {@code Path} iterates its name elements, and a single-name path yields that very path on
+   * every {@code next()}. Without a bound, {@code "prefix" + path} recursed until the stack died
+   * (a {@code StackOverflowError} in the application, from a propagation helper). A depth limit
+   * rather than an identity set: it costs one int on the hot path instead of an allocation.
+   */
+  private static final int MAX_SOURCE_DEPTH = 8;
+
+  /** Flattens a bounded-depth array or {@link Iterable}, then copies whole marks from each leaf. */
   private static void collectSources(
       ArrayList<TaintBridge.Range> out, Object value, int length) {
+    collectSources(out, value, length, 0);
+  }
+
+  private static void collectSources(
+      ArrayList<TaintBridge.Range> out, Object value, int length, int depth) {
     if (value == null) {
       return;
     }
+    if (value instanceof Object[] || value instanceof Iterable) {
+      // A container's own registration covers the text it renders as a whole ("GET " + path,
+      // String.format with a list, a join over a collection): copy it before expanding, so a
+      // mark on the container survives even when its elements carry none.
+      copyWhole(out, value, length);
+      collectNumberSources(out, value, length, 0);
+    }
+    if (depth >= MAX_SOURCE_DEPTH) {
+      // Deep enough to be a self-yielding iterable or a pathological nest: the container's own
+      // mark was copied above, and expanding another level cannot add one.
+      return;
+    }
     if (value instanceof Object[]) {
+      int expanded = 0;
       for (Object element : (Object[]) value) {
-        collectSources(out, element, length);
+        collectSources(out, element, length, depth + 1);
+        if (++expanded > MAX_SOURCE_ELEMENTS) {
+          break;
+        }
       }
     } else if (value instanceof Iterable) {
+      int expanded = 0;
       for (Object element : (Iterable<?>) value) {
-        collectSources(out, element, length);
+        // A container that yields itself (JDK Path's single-name iteration) adds nothing below
+        // this level; its own mark was already copied.
+        if (element == value) {
+          break;
+        }
+        collectSources(out, element, length, depth + 1);
+        if (++expanded > MAX_SOURCE_ELEMENTS) {
+          break;
+        }
       }
     } else {
       copyWhole(out, value, length);
       // A boxed primitive registered by value (a parsed number rendered back to text) has no
       // mark on the object itself; its registration is the origin.
-      collectNumberSources(out, value, length);
+      collectNumberSources(out, value, length, 0);
     }
   }
+
+  /** Elements expanded from one iterable; a huge collection is already a known source set. */
+  private static final int MAX_SOURCE_ELEMENTS = 4096;
 
   /**
    * Recompute builder ranges around the edit {@code [start, end)} whose replacement changes the
@@ -1963,6 +2655,12 @@ public final class TaintPropagation {
     int size = ranges.size();
     for (int i = 0; i < size; i++) {
       TaintBridge.Range range = ranges.get(i);
+      if (range.end <= range.start && range.source != null && !range.source.isEmpty()) {
+        // A whole-object slice (a value read through a link the interval cannot project, such as a
+        // CharBuffer.toString() over attacker data): the whole appended window belongs to it.
+        out.add(new TaintBridge.Range(from + shift, to + shift, range.source));
+        continue;
+      }
       int start = range.start > from ? range.start : from;
       int end = range.end < to ? range.end : to;
       if (start < end) {

@@ -219,9 +219,23 @@ public final class TaintTransformers {
           // toHexString / toOctalString / toBinaryString / toUnsignedString: a static render of a
           // primitive numeric value the per-character encoder produces. The result inherits the
           // value's registration; nothing else in the JDK turns a char code back into text.
+          // Character.toString(int codePoint)/toString(char) rides the same "render a registered
+          // primitive to text" shape; the other wrappers simply do not declare those overloads.
           .visit(Advice.to(TaintAdvice.WrapperToStringAdvice.class)
               .on(named("toHexString").or(named("toOctalString")).or(named("toBinaryString"))
-                  .or(named("toUnsignedString").and(ElementMatchers.returns(String.class)))));
+                  .or(named("toUnsignedString").and(ElementMatchers.returns(String.class)))
+                  .or(named("toString").and(ElementMatchers.takesArguments(int.class)
+                      .and(ElementMatchers.returns(String.class))))
+                  .or(named("toString").and(ElementMatchers.takesArguments(char.class)
+                      .and(ElementMatchers.returns(String.class))))))
+          // Character.toChars(int): the code point rendered back to the characters it encodes, so
+          // the per-character rebuild path keeps the flow. Its result is a char[], which the
+          // String-rendering advice above cannot project onto; this one marks the array instead.
+          .visit(
+              Advice.to(TaintAdvice.CharacterToCharsAdvice.class)
+                  .on(ElementMatchers.named("toChars")
+                      .and(ElementMatchers.takesArguments(int.class))
+                      .and(ElementMatchers.returns(char[].class))));
     }
   }
 
@@ -306,16 +320,24 @@ public final class TaintTransformers {
         net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
         net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
         net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      // Only the read side is woven on a wrapping stream: GZIPOutputStream's constructor runs
+      // Deflater.init, a native intrinsic that a rewritten constructor makes the JIT miscompile
+      // (SIGSEGV, docs/taint-problems/09). The write side of a compressed stream is therefore
+      // left alone; a compressed payload's mark is recorded by the ByteArrayOutputStream it
+      // eventually lands in, not by the deflater.
       return tb
           .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
               .on(ElementMatchers.isConstructor().and(takesArguments(java.io.InputStream.class))))
-          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
-              .on(ElementMatchers.isConstructor().and(takesArguments(java.io.OutputStream.class))))
-          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
-              .on(ElementMatchers.isConstructor()
-                  .and(takesArguments(java.io.OutputStream.class, boolean.class))))
           .visit(Advice.to(TaintAdvice.StreamReadAdvice.class)
-              .on(named("read").and(takesArguments(byte[].class, int.class, int.class))));
+              .on(named("read").and(takesArguments(byte[].class, int.class, int.class))))
+          .visit(Advice.to(TaintAdvice.StreamReadArrayAdvice.class)
+              .on(named("read").and(takesArguments(byte[].class))))
+          // A wrapped stream might also be written through (BufferedOutputStream,
+          // PipedOutputStream, FilterOutputStream): the write window is stamped on the wrapped
+          // stream, so the read half on the other end still resolves the origin.
+          .visit(Advice.to(TaintAdvice.StreamWriteAdvice.class)
+              .on(named("write").and(
+                  takesArguments(byte[].class).or(takesArguments(byte[].class, int.class, int.class)))));
     }
   }
 
@@ -365,6 +387,47 @@ public final class TaintTransformers {
       return tb.visit(
           Advice.to(TaintAdvice.ArraysCopyOfCharAdvice.class)
               .on(named("copyOf").and(takesArguments(char[].class, int.class))));
+    }
+  }
+
+  /**
+   * {@code java.util.regex.Pattern.matcher(CharSequence)}: records which input the matcher was
+   * built over, so the replace advice can attribute the result.
+   */
+  public static class PatternTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(
+          Advice.to(TaintAdvice.PatternMatcherAdvice.class)
+              .on(named("matcher").and(takesArguments(CharSequence.class))));
+    }
+  }
+
+  /**
+   * {@code java.util.regex.Matcher}'s replace methods: the result is the matcher's input with
+   * matches rewritten.
+   *
+   * <p>This is the hop that loses a flow in every JVM language whose regex API delegates here —
+   * Scala's {@code Regex.replaceAllIn} is exactly {@code pattern.matcher(in).replaceAll(repl)} —
+   * and in Java's own {@code Pattern.matcher(x).replaceAll(...)}. {@code String.replaceAll} was
+   * already hooked, so only the Matcher form was invisible: a value scrubbed through Scala's
+   * Regex reached the sink clean.
+   */
+  public static class MatcherTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(
+              Advice.to(TaintAdvice.MatcherReplaceAdvice.class)
+                  .on(named("replaceAll").and(ElementMatchers.returns(String.class))))
+          .visit(
+              Advice.to(TaintAdvice.MatcherReplaceAdvice.class)
+                  .on(named("replaceFirst").and(ElementMatchers.returns(String.class))));
     }
   }
 
@@ -577,6 +640,155 @@ public final class TaintTransformers {
         java.security.ProtectionDomain protectionDomain) {
       return typeBuilder.visit(
           Advice.to(TaintAdvice.RuntimeExecAdvice.class).on(named("exec")));
+    }
+  }
+
+  /**
+   * The NIO codec chain: a {@code CharsetEncoder}/{@code CharsetDecoder} turns attacker text into
+   * bytes (or the reverse), and the {@code ByteBuffer}/{@code CharBuffer} it answers with is what
+   * later writes and reads hand on. The link is recorded on the buffer, not as a character window,
+   * because the codec alone decides how many bytes a character became.
+   */
+  public static class CharsetCodecTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(
+          Advice.to(TaintAdvice.CharsetCodecAdvice.class)
+              .on(named("encode").or(named("decode")).or(named("encodeToBuffer"))));
+    }
+  }
+
+  /**
+   * The NIO buffer read half: {@code ByteBuffer.get(byte[])} / {@code CharBuffer.get(char[])} hand
+   * the buffer's content to the caller's array, and {@code CharBuffer.toString()} renders it.
+   */
+  public static class BufferTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(
+              Advice.to(TaintAdvice.BufferGetAdvice.class)
+                  .on(named("get").and(takesArguments(byte[].class).or(takesArguments(char[].class)))))
+          .visit(
+              Advice.to(TaintAdvice.CharBufferToStringAdvice.class)
+                  .on(named("toString").and(takesArguments(0))))
+          // CharBuffer.wrap(CharSequence) / ByteBuffer.wrap(byte[]): the buffer view stands on the
+          // attacker data, so the codec that later consumes it finds an origin on the buffer.
+          .visit(Advice.to(TaintAdvice.BufferWrapAdvice.class)
+              .on(named("wrap").and(takesArguments(CharSequence.class)
+                  .or(takesArguments(byte[].class))
+                  .or(takesArguments(char[].class)))));
+    }
+  }
+
+  /**
+   * {@code java.util.Scanner}: a token read from a scanner is a substring of the source it was
+   * built over. The read methods are woven (the constructor is a JDK class's and cannot be).
+   */
+  public static class ScannerTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb.visit(Advice.to(TaintAdvice.ScannerReadAdvice.class)
+          .on(named("next").or(named("nextLine"))
+              .or(named("nextInt")).or(named("nextLong")).or(named("nextDouble"))
+              .or(named("nextFloat")).or(named("nextBoolean")).or(named("nextBigInteger"))
+              .or(named("nextBigDecimal"))));
+    }
+  }
+
+  /**
+   * {@code java.util.Properties}: a table filled from attacker text holds it, and a read hands it
+   * back. The load and get halves are both methods (not constructors), so they weave on the JDK
+   * classes that load the table.
+   */
+  public static class PropertiesTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      net.bytebuddy.matcher.ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> loadMatch =
+          named("load").and(takesArguments(java.io.Reader.class)
+              .or(takesArguments(java.io.InputStream.class)));
+      return tb
+          .visit(Advice.to(TaintAdvice.PropertiesLoadAdvice.class).on(loadMatch))
+          .visit(Advice.to(TaintAdvice.PropertiesGetPropertyAdvice.class)
+              .on(named("getProperty").and(ElementMatchers.returns(String.class))));
+    }
+  }
+
+  /** {@code StringReader}/{@code InputStreamReader}/{@code BufferedReader}: readers re-export. */
+  public static class ReaderOnlyTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(Advice.to(TaintAdvice.ReaderConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()))
+          .visit(Advice.to(TaintAdvice.ReaderReadIntoAdvice.class)
+              .on(ElementMatchers.named("read")
+                  .and(takesArguments(char[].class, int.class, int.class)
+                      .or(takesArguments(char[].class)))))
+          .visit(Advice.to(TaintAdvice.ReaderReadValueAdvice.class)
+              .on(ElementMatchers.named("readLine")
+                  .and(takesArguments(0))
+                  .or(ElementMatchers.named("read").and(takesArguments(0)))));
+    }
+  }
+
+  /** {@code StringWriter}/{@code OutputStreamWriter}/{@code BufferedWriter}: writers re-export. */
+  public static class WriterOnlyTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          .visit(Advice.to(TaintAdvice.WriterConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()))
+          .visit(Advice.to(TaintAdvice.WriterWriteAdvice.class)
+              .on(ElementMatchers.named("write")))
+          .visit(Advice.to(TaintAdvice.WriterToStringAdvice.class)
+              .on(ElementMatchers.named("toString").and(takesArguments(0))));
+    }
+  }
+
+  /** {@code ObjectOutputStream}/{@code ObjectInputStream}: the serialized form carries the value. */
+  public static class ObjectStreamTransformer implements AgentBuilder.Transformer {
+    @Override
+    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      return tb
+          // The stream is built on a byte sink (a ByteArrayOutputStream, a file, a socket): the
+          // serialized bytes are written *through to that sink*, so the sink has to inherit the
+          // value's origin. Without this link the bytes taken from the sink carry only a mark on
+          // the ObjectOutputStream, and the round trip through them loses the source label.
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()
+                  .and(takesArguments(java.io.OutputStream.class))))
+          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+              .on(ElementMatchers.isConstructor()
+                  .and(takesArguments(java.io.InputStream.class))))
+          .visit(Advice.to(TaintAdvice.ObjectSerializeAdvice.class)
+              .on(ElementMatchers.named("writeObject").and(takesArguments(Object.class))
+                  .or(ElementMatchers.named("writeUnshared").and(takesArguments(Object.class))))
+          )
+          .visit(Advice.to(TaintAdvice.ObjectDeserializeAdvice.class)
+              .on(ElementMatchers.named("readObject").and(takesArguments(0))
+                  .or(ElementMatchers.named("readUnshared").and(takesArguments(0)))));
     }
   }
 }

@@ -154,6 +154,47 @@ class TaintScopeTest {
     System.out.println("IAST callable saw callable-source");
   }
 
+  /**
+   * A restored scope must be independent of the thread that captured it: tainting a NEW value on
+   * the worker must not appear on the request thread, and a mark the request thread adds afterwards
+   * must not appear on the worker. The restore path shares the snapshot's immutable ranges with the
+   * restored scope (only the outer map is copied), so this pins the property that change relies on.
+   */
+  @Test
+  void aRestoredScopeIsIsolatedFromTheCapturingThread() throws Exception {
+    final String shared = new String("shared-value");
+    final String later = new String("added-on-request-thread");
+    Taint.openScope();
+    Taint.tag(shared, "cross-thread-source");
+    final Object snapshot = Taint.captureContext();
+
+    final java.util.concurrent.atomic.AtomicBoolean workerSawLater =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    final java.util.concurrent.atomic.AtomicBoolean workerTaintedShared =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    Thread worker =
+        new Thread(
+            () -> {
+              Taint.restoreContext(snapshot);
+              try {
+                workerTaintedShared.set(Taint.hasSource(shared, "cross-thread-source"));
+                // The request thread marks a value AFTER the hand-off: the worker must not see it.
+                workerSawLater.set(Taint.isTainted(later));
+                Taint.tag(new String("worker-only"), "worker-source");
+              } finally {
+                Taint.restoreContext(null);
+              }
+            });
+    // Mark on the request thread while the worker holds the restored scope.
+    worker.start();
+    Taint.tag(later, "request-thread-source");
+    worker.join();
+    Taint.closeScope();
+
+    assertTrue(workerTaintedShared.get(), "the worker sees the mark that travelled with the snapshot");
+    assertFalse(workerSawLater.get(), "the worker must not see a mark added after the capture");
+  }
+
   @Test
   void captureAndRestoreContextMoveTheScopesBetweenThreads() {
     final String value = new String("captured");

@@ -2,6 +2,7 @@ package com.github.cc11001100.weavergirl.api.taint;
 
 import com.github.cc11001100.weavergirl.api.event.InterceptorEvent;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
+import com.github.cc11001100.weavergirl.api.util.ThreadStacks;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -15,17 +16,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class TaintFindings {
 
   public static final String EVENT_TYPE = "iast-finding";
-
-  /** Frames to skip when locating the sink call site: the taint API's own bookkeeping. */
-  private static final String[] INTERNAL_CLASSES = {
-    "com.github.cc11001100.weavergirl.api.taint.TaintBridge",
-    "com.github.cc11001100.weavergirl.api.taint.TaintPropagation",
-    "com.github.cc11001100.weavergirl.api.taint.TaintConcat",
-    "com.github.cc11001100.weavergirl.api.taint.TaintFindings",
-    "com.github.cc11001100.weavergirl.api.taint.CommandExecutionSink",
-    "com.github.cc11001100.weavergirl.api.taint.SqlExecutionSink",
-    "com.github.cc11001100.weavergirl.api.taint.Taint"
-  };
 
   private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
 
@@ -64,40 +54,14 @@ public final class TaintFindings {
   }
 
   /**
-   * The first frame that is neither the taint package's own bookkeeping nor reflection glue, i.e.
-   * the application code that reached the sink.
+   * The application frame that reached the sink.
+   *
+   * <p>The skip rules (the base's own machinery, reflection hops, JDK classes) live in
+   * {@link ThreadStacks}, the single reader every presenter shares; a product's own walk applies
+   * the same rules with {@link ThreadStacks#isInfrastructure(String)}. One capture serves any
+   * further view a caller needs.
    */
   private static StackTraceElement callerFrame() {
-    StackTraceElement[] frames = new Throwable().getStackTrace();
-    for (StackTraceElement frame : frames) {
-      String className = frame.getClassName();
-      if (isInternal(className) || isLibrary(className)) {
-        continue;
-      }
-      return frame;
-    }
-    return null;
-  }
-
-  private static boolean isInternal(String className) {
-    for (String internal : INTERNAL_CLASSES) {
-      if (className.equals(internal) || className.startsWith(internal + "$")) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * JDK and framework frames between the sink and the application: advice inlined into a JDK class
-   * reports that class as the frame, which is not where the developer needs to look.
-   */
-  private static boolean isLibrary(String className) {
-    return className.startsWith("java.")
-        || className.startsWith("javax.")
-        || className.startsWith("jdk.")
-        || className.startsWith("sun.")
-        || className.startsWith("com.sun.")
-        || className.startsWith("net.bytebuddy.");
+    return ThreadStacks.externalCaller(null);
   }
 }
