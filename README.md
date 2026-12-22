@@ -420,13 +420,16 @@ cd weaver-girl.github.io && npm ci && npm run dev   # local preview
 - [Architecture](docs/ARCHITECTURE.md)
 - [Plugin Developer Guide](docs/plugin-developer-guide.md)
 - [Plugin Template](https://github.com/weaver-girl/weaver-girl-plugin-template) — start a third-party plugin
+- [Hook Skills & Pointcut Preview](https://github.com/weaver-girl/weaver-girl-skills) — write a hook that actually fires
 - [Versioning and Compatibility](docs/versioning-and-compatibility.md)
 - [Roadmap](ROADMAP.md)
 - [YAML Config Reference](docs/yaml-config-reference.md)
 - [Observability Guide](docs/observability.md)
 - [Extension Point Guide](docs/extension-point-guide.md)
+- [Hook Capability Gap Review (2026-12-22)](docs/hook-capability-gap-review-2026-12-22.md) — what the base still lacks
 - [Troubleshooting](docs/troubleshooting.md)
 - [Operations Runbook](docs/runbook.md)
+- [Build Notifications](docs/notifications.md) — CI results to the Feishu group bot
 - [OTel Collector Example](docs/otel-collector-example.yaml)
 - [Contributing](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)

@@ -311,6 +311,62 @@ withScope(marked, clean, CALLS);  // ← 收尾：仍然停在"开 scope 命中"
 
 **遗留**：如果启动被并行构建拖慢到 1265/1885 ms（正常 1030–1160），会出现 2 个 install 期 deopt —— 属于 CPU 抢占，不在请求路径上。要做到任何负载下都为零，需要把空栈做成哨兵 scope（结构改动），本轮不做。
 
+### 9.1 2026-12-15 复核：新增的派生值 helper 一度把这一类重新打开
+
+第十四～十六轮的结论只对**当时存在的** helper 成立。2026-12-13 的「follow derived values」提交（`494471d6`）给 `TaintPropagation` 加了一批 advice **每次请求都会调用**的新入口（`propagateLength` / `propagateDerived` / `propagateDerivedDecimal` / `propagateAppendPrimitive` / `propagateElementWrite`），以及两条新的 `instanceof` 分派链（`numberRanges` 的 Float 臂、`derivedRangesDecimal`、`collectNumberSources` 的数字/非整数分支）。`TaintWarmup` 没跟着改，于是这些方法的编译剖面又只剩一种形态，第一个请求把它们全部翻掉。
+
+同一份 `ScopeLateProbe` 场景，2026-12-15 复测（每个版本 3–5 次，按 JVM uptime ≥ 3 s 归因）：
+
+| 版本 | 请求窗口内 taint deopt |
+|---|---:|
+| 当前 HEAD 构建（未改） | **7 / 7 / 7**（每次运行） |
+| 补全预热形态 + 去掉可空返回值（本节改动后） | **0 / 0 / 0 / 0 / 0**（ScopeLate 5 次）；FirstRequest 8 次中 7 次为 0、1 次 1 |
+| 对照：同一构建关掉预热 | 7–13 |
+
+那 1 次是 `copyShifted` 的一条臂（"经 `via` 链接的整段切片"），2 万请求的长跑里还暴露出预热循环
+自身在 CPU 抢占下被延后编译的几条（都在 2–6 s，不在头一秒，也不对应任何请求形态）。它是预热循环
+的编译时机问题，不是形态缺口。
+
+修法与第十六轮相同，只是覆盖面补齐：预热把每种装箱类型（Integer / Character / Boolean / Double / Float / 非装箱 String）分别喂一遍分派链，并同时喂 `Math.rint` 判断的**真/假两种答案**（整值 double 与 `i / 3.0` 这种非整值），外加 `String.format` 渲染一个浮点数（这是 `FirstRequestLatencyProbe` 自己的 `%.1f` 摘要行触发的那条路径）。改后的残留全部落在 install 期（1.4 s / 2.2 s），请求窗口为 0。
+
+**同轮修掉的两个真 bug：**
+
+1. **bootstrap 清单漏类（又发生了一次，换了形式）**：`TaintBridge` 里新增的 `VIA_DEPTH` 写成了匿名 `ThreadLocal` → 产物是 `TaintBridge$1`，它随文件里其它匿名类的增删漂移，因此不能列进清单，也就没列。后果不是"少一个优化"：`resolveVia` 在**任何** `via` 链上第一次运行时抛 `NoClassDefFoundError: TaintBridge$1`，而 `TaintBridge.<clinit>` 随即变成 `Could not initialize class`，**整个污点引擎失效**（实测：`Taint instrumentation failed: ... TaintBridge$1`，探针主线程直接 `NoClassDefFoundError`）。修法是把四类每线程计数器/帧队列全部改成具名嵌套类（`PerThreadCounter` / `ExecFrames` / `ViaDepth`），与 `EmptyScopeStack` 同一做法，并加进清单；`TaintBridgeClassesTest` 当场抓出了这个遗漏。
+2. **`tryEnter` 的 null 折叠重新出现**：`DEPTH` / `RENDER_DEPTH` / `DISPATCH_DEPTH` 原先用 `get(); if (x == null) new int[1]; set(x)` 的调用点形态，返回值**可空**，且启动期从未走过非空路径。新线程（连接池线程开始服务、或新起一个线程）的第一次 advice 调用就踩 `null_check` + `make_not_entrant`（实测同一个毫秒 4–6 条 `tryEnter` 作废）。改成 `initialValue()` 里分配后 `get()` 永不返回 null，与第十六轮 `top()` → `isEmpty()/peekFirst()` 是同一条原则：**不给编译器一个可折叠的可空返回值**。
+
+### 9.2 2026-12-16 复核：预热漏了"嵌套 scope"这一种形态
+
+真实 `TaintBridge` + 真实 `TaintWarmup`，按应用形态跑：静默（只查 `hasScope`）→ 第一个请求（一个
+scope）→ **嵌套请求（filter → servlet 两个 scope）**。旧预热下第一个请求窗口是 0，但**第一个嵌套
+请求**稳定作废 `TaintBridge.hasAnyMark`（bci 30，`size()==1` 快路径）和 `ArrayDeque` 一个方法，
+每一次运行都出现（run 1–3 与修复前复跑全部复现）；若请求是"询问一个没被标记的值"（miss），还多一条遍历末尾 `hasNext`（bci 131）的
+`unstable_if`。
+
+**根因**：每个 helper 都有"单 scope 快路径"和"多 scope 遍历"两种剖面，预热只喂了空与单 scope。
+
+**修复**：`TaintWarmup` 在预热循环里每第 8 次 scope 再开一个嵌套 scope（`withNestedScope`），收尾
+处也跑一次；嵌套 scope 内同时喂命中（外 scope 的标记）与未命中（从未被标记的值）两种答案。
+修复后 miss/hit/none 三变体 × 3 次、应用形态 3 次**全部 0**。`TaintWarmupTest` 新增一项钉住
+嵌套形态确实被喂过（旧预热下该测试必红）。
+
+**部署侧含义**：一次请求开两个 scope 的部署（filter + servlet 各一个，插件默认就是这样）在旧版上
+会在**第一个嵌套请求**上有一小段重编；这个修复把那一小段也压掉了。新增任何请求形态（异步 scope
+恢复、多租户嵌套）时，同样要补预热。
+
+### 9.3 2026-12-17：预热还必须放在**启动路径的最后**，否则被插件加载冲掉
+
+上一节的"预热"是在 taint 自己的安装末尾跑的。但安装结束后，插件扫描与框架适配还会继续
+产生大量**无 scope** 的 `String`/`StringBuilder` 调用。HotSpot 据此把内联进 JDK 方法里的
+`ArrayDeque.isEmpty` 重新折叠成"恒真"，把预热铺好的 profile 冲掉；首请求一开 scope 就翻转。
+`-XX:+LogCompilation` 对该 C2 版（163 字节 `String.substring`）的作废记录是
+`unstable_if`，内联栈为 `ArrayDeque.isEmpty` → `TaintBridge.hasAnyMark` →
+`propagateSubstring` → `String.substring`。
+
+修复：`TaintInstrumentation.warmForTraffic()` 在 agent 把插件加载和 attach 扫描全部做完之后
+再跑一次预热（`WeaverGirlAgent` 启动路径末尾调用）。实测首请求窗口内 `String.substring` 的
+作废从 **2/2/2/2**（4 次运行）变成 **0/0/0/0**；细节与第 28 轮归因更正见
+`docs/jit-regression.md` 第二十九轮。
+
 ---
 
 ## 10. 自己复现

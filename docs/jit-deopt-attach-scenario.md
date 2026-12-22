@@ -2,7 +2,7 @@
 
 > **这份文档是问题本身的定义，不是解决方案。**
 > 目的：会话切换后仍能准确复述"要解决的是什么"，避免把目标错认成启动期 deopt 或别的形态。
-> 最后更新：2026-12-08
+> 最后更新：2026-12-15（第 ②类"切点编辑重织"的验收复核见第 9 节）
 
 ---
 
@@ -180,6 +180,11 @@ edit3 logic-swap       : deopts +0, hookA calls = 200000
 
 **教训**：JIT 回退是一次性的尖峰，用它去换永久的稳态开销，这个交换不成立。
 
+> **2026-12-15 复核**：上表与"39 ns/call"测于 2026-12-09。12-10 的 `ldc Class` 优化（`dba06818`，
+> 无命中调用 772 → 3–5 ns）之后同法重测，未命中方法只多付 **+4–8 ns/call**（见第 10.3 节）。旧代价
+> 的主要来源已经被那次优化去掉了，**"这个交换不成立"的结论应当改成"这个交换的价码变了"**，
+> 是否切换由产品取舍决定。
+
 ### 8.4 附带成果：运行时判据补全（保留）
 
 回退全方法织入时，一并补了三处运行时判据。它们**保留**，因为修正的是真实的判定缺口：
@@ -222,3 +227,140 @@ edit3 logic-swap       : deopts +0, hookA calls = 200000
    只减少次数，不消除单次代价。
 3. **用另一种调用点模型（indy）**，让"调用哪个拦截器"在调用点绑定，换掉内联模型。
    代价是每个调用点多一次间接跳转，与现有织入模型冲突，收益不抵。
+
+---
+
+## 9. 复核（2026-12-15）：判据 A/B/C 仍然成立
+
+用同一脚本、同一场景重跑（12 s 预热，每次编辑后 20 万次调用）：
+
+```bash
+scripts/audit-pointcut-deopt.sh 12000
+```
+
+```
+deopts per window: edit1=2  edit2=0  edit3=0  outside=2
+
+edit1 first-pointcut   : deopts +0, hookA calls = 200000
+edit2 second-hook      : deopts +0, hookB calls = 200000
+edit3 logic-swap       : deopts +0, hookA calls = 200000
+```
+
+与 2026-12-08 的记录逐字一致：判据 A（已 C2 方法上加第二个 hook）0 次作废、判据 B（原地换 hook
+实现）0 次作废、判据 C（新 hook 真的被调用）200000/200000，首次插切点仍付一次（`edit1=2`，符合
+第 4 节的约定）。
+
+同日复核还发现，**第 ②类（切点编辑重织）之外的第 ①类（请求路径上的 profile 投机）** 在
+`494471d6`（新增派生值 helper）之后一度重新出现，已由补全预热与去除可空返回值修复；细节见
+`docs/jit-regression.md` 第二十轮与 `docs/jit-deopt-explained.md` 第 9.1 节。
+
+## 10. 2026-12-15 复核：首次插 Hook 的精确上限（回答"运行期首次插 Hook 能不能解决"）
+
+先给判据：第 4 节的 A/B/C 只管"已织入方法上的后续编辑"。**"首次"插 Hook 是另一件事**，本轮把它单列实测。
+
+### 10.1 作废是整类、且由 API 调用本身触发
+
+原生复现（无 agent）：transformer 只改 `Pair.other()`，`business()` 字节原样不动。
+`retransformClasses(Pair.class)` 之后 `-XX:+PrintCompilation`：
+
+```
+Pair::business (41 bytes)   4   ...    made not entrant      ← 字节一个都没改
+```
+
+transformer 返回 `null`（`-Dnoop=true`）也一样。**所以"首次"的作废不是"改了哪个方法"，而是一次
+retransform 作废整个类**——这一条修正了本文档第 8.1 节和旧版 `docs/jit-regression.md` 开头
+"字节不变就不 deopt"的说法。
+
+### 10.2 真实引擎首次插 Hook 的实测（`FirstHookCost`，同进程 3 次）
+
+基线 238–283 ns/call（已 C2）→ `install()` → 连续 10 万次窗口：
+
+| 项 | 实测 |
+|---|---:|
+| install（含 retransform） | **67–99 ms** |
+| 第 1 个 10 万调用 | 1065–1320 ns/call |
+| 第 2 个 | 431–559 |
+| 第 3 个 | 409–545 |
+| 第 4 个 | 335–423 |
+| 稳态（钩子命中后） | **400–505** |
+
+冷方法（`-DwarmMs=0`）同样 90–92 ms、同样首窗 1.1 µs/call——因为作废单位是类，与方法热不热无关。
+
+### 10.3 "不付这次 retransform"的唯一结构性办法：全方法织入（第 8.3 节否决，本轮重测）
+
+否决依据是"未命中方法每调用多付 ~39 ns"，测于 2026-12-09；而 2026-12-10 的 `ldc Class` 优化把
+无命中路径从 772 ns 压到 3–5 ns——否决所依赖的那一半成本已经变了。本轮同法重测（`UnhookedCost2`）：
+
+| 形态 | 被 hook 的 `hot()` | 未命中的兄弟方法（每个） |
+|---|---:|---:|
+| 无 agent，Wide | 18 | 18 |
+| 只织 `hot`（现状） | 23 | 19 |
+| 全方法织入，Wide | 26 | **26**（+7 vs 现状） |
+| 无 agent，Fat(61 方法) | 16 | 20 |
+| 只织 `hot` | 22 | 23 |
+| 全方法织入，Fat | 26 | **27**（+4 vs 现状） |
+
+**代价是 +4–8 ns/call，不再是 39 ns。** 但它只消掉"同一类里新增方法"这一种编辑；命中一个**此前
+没被选中的类**仍要 retransform 整类。所以第 8.5 节那组矛盾变成：
+
+| 想要 | 路径 | 代价 |
+|---|---|---|
+| 新增方法不重织 | 该类第一次被选中时全方法织入 | 未命中方法永久 +4–8 ns/call |
+| 未命中方法零成本 | 按需织入（现状） | 新增方法要 retransform 一次（~80 ms + 一个首窗） |
+
+**现状选择的是后者**。是否切换到前者，取决于部署能否接受"未命中方法永久慢 25%–40%"；这不是
+"JIT 回退不能解决"，而是"解决它要拿稳态成本换一次性尖峰"的取舍。
+
+### 10.5 更正：判据 A/B 的统计口径只覆盖目标方法
+
+第 4 节判据 A/B 的"0 次作废"数的是**被织入的那个方法本身**。2026-12-15 把统计放大到"编辑窗口里
+所有方法"后，实测发现：换 hook 实现（edit2/edit3）**目标方法 0 作废，但我们自己的分派路径被
+作废 5 个方法**（`BuilderInterceptors$BeforeCallbackInterceptor.before` ×4–5、
+`InterceptorHolder.cacheFor` ×1），原因为 `class_check`。
+
+机制：`InterceptAdvice` 里 `def.getInterceptor().before(invocation)` 是一次 `invokeinterface`，
+C2 对"该接口字段只见过一种实现"做了投机；换实现后同一调用点看到第二种类型。最小复现
+（无 agent、只换一个 lambda 字段）：
+
+```java
+Holder h = new Holder(x -> x + 1);   // 热 3 秒，Holder.run 里的 applyAsLong 单态
+h.op = x -> x + 2;                   // → Holder.run  trap_bci=5  class_check ×4
+```
+
+**所以"换 Hook 逻辑零回退"的正确表述是：目标方法零回退；分派壳有一次性的方法级重编。**
+代价实测（`SwapCostProbe`）：edit2 install 26 ms、目标方法 0 作废、分派路径 5 个作废、
+第一个 200k 调用 844 ns/call（基线 236）、第二个 200k 回到 524；edit3 同量级。
+
+**2026-12-15 已修（第 23 轮）**：builder 回调改为绑定 `MethodHandle` 分发之后，换实现那一窗我们的
+作废从 5 个降到 **0–1 个**，首个 200k 从 578–772 降到 457–602，稳态 439–548 与之前同量级。
+edit2 仍剩 4 个，是 `InterceptorHolder` 的冷路径（注册使站点缓存失效，下次调用才走一次
+`cacheFor/plan/dispatchFor/publishSiteCache`），不在每请求热路径上。注意：**改成 static 方法引用
+并不能解决**（方法引用与 lambda 是不同的 lambda 类，同样触发 `class_check`）；有效的是绑定句柄。
+
+### 10.4 结论（一句话）
+
+**运行期首次插 Hook 不可能做到零 JIT 回退（JVM 合约），但现在做到了"代价确定且可预估"：
+一次 ~80 ms 同步部署 + 第一段 10 万调用最多 1.3 µs/call，之后回到稳态 400–505 ns/call；
+同一类里后续加 Hook / 换实现仍是 0 次作废（第 7 节判据 A/B/C 本轮仍成立）。**
+
+### 10.6 边界：注销最后一个 Hook 后类不还原（已修，2026-12-15）
+
+第 4 节判据只覆盖"加 hook / 换实现"，没有覆盖"**移除**"。实测：`registry.unregister()` 之后
+钩子不再触发（命中 0），但类保留织入形态，每次调用仍多付 ~49 ns/call，且进程余下生命周期都如此。
+三个原因叠加：注销没有触发重织、`retransformNewlyMatching` 跳过无匹配定义的类、retransform 交给
+transform 的是已织入字节（"返回原字节"还原不出来）。
+
+修复：引擎保存定义时原始字节并新增 `restore`，注销时把"上次织过、这次无定义匹配"的类按原始字节
+还回给 JVM（一次整类作废，换掉永久开销）。修复后稳态回到 baseline（239–264 vs 232–269 ns/call），
+还原后编译的是 41 bytes 原始字节码。细节与取舍见 `docs/jit-regression.md` 第 24 轮。
+
+### 10.7 2026-12-16：一个 BCI 的失败预算与"嵌套 scope"那类残留
+
+- **原生复核 10.1**：前台/后台热线程都复现——3 s 已 C2 后 `retransformClasses`，transformer 返回
+  `null`（一字节不改），目标类 C1/C2/OSR 共 4 条 `made not entrant`。这与本文第 10.1 节一致。
+- **单个 BCI 的失败预算**：`PerBytecodeTrapLimit` 默认 4（本机 `PrintFlagsFinal`）。一个单分支方法
+  第 1 次翻转作废、第 2–9 次翻转不再作废，最后仍以 level 4 运行。所以"反复换形态"的代价**有界**；
+  这与 round 22 的"10 次 retransform → 28 次作废"不是同一机制（后者是每次整类作废）。
+- **第 ①类（请求路径 profile）也有新的覆盖缺口**：预热只喂了"空/单 scope"，一次请求开两个 scope
+  （filter → servlet）是第三种形态，旧预热的第一个嵌套请求会作废 `hasAnyMark`（5/5 次一致）。
+  已修复并补测试；见 `docs/jit-deopt-explained.md` §9.2 与 `docs/jit-regression.md` 第二类补充。
