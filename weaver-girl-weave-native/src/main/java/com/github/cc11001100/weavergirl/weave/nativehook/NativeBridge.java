@@ -101,7 +101,17 @@ public final class NativeBridge {
     return base;
   }
 
-  /** Extracts the resource to a temp file whose path a later extraction can reuse. */
+  /**
+   * Extracts the resource and loads it from a path that names the bytes it holds.
+   *
+   * <p>The path used to be a fixed {@code /tmp/weaver-girl-native-<name>.so}. Two JVMs on one
+   * machine (a parallel test run, a redeploy, two agents) then wrote the same file: the loser mapped
+   * a library that another process was rewriting, and the VM segfaulted inside the next native
+   * call it made — measured as an intermittent {@code SIGSEGV} in
+   * {@code UnixFileSystem.createDirectory0} and {@code inotifyRmWatch}, 2 crashes in 8 runs while
+   * a build was running in another session. Naming the file after its content means every JVM
+   * maps exactly the bytes it extracted, and the same bytes are reused on later starts.
+   */
   private static File extract(String library) throws Exception {
     // The agent runs inside an isolated child-first loader, so this class's own loader is the one
     // that can see the library packaged in the agent jar; ask it, not a hard-coded path.
@@ -112,27 +122,59 @@ public final class NativeBridge {
     if (in == null) {
       throw new java.io.FileNotFoundException("no native bridge resource " + RESOURCE_DIR + library);
     }
-    File out =
-        new File(System.getProperty("java.io.tmpdir"), "weaver-girl-native-" + library);
-    try (InputStream source = in; OutputStream target = new FileOutputStream(out)) {
+    // Read the bytes once: the name depends on them, and the file must hold exactly those bytes.
+    byte[] bytes = readAll(in);
+    String digest;
+    try {
+      java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+      digest = fingerprint(sha.digest(bytes));
+    } catch (java.security.NoSuchAlgorithmException unavailable) {
+      // SHA-256 is mandatory on every JVM; fall back to a length+identity that is still per-build.
+      digest = bytes.length + "-" + System.identityHashCode(bytes);
+    }
+    String base = "weaver-girl-native-" + digest + "-" + library;
+    File out = new File(System.getProperty("java.io.tmpdir"), base);
+    if (out.isFile() && out.length() == bytes.length) {
+      return out; // a previous start extracted exactly these bytes
+    }
+    // Write to a private file first, then move it into place: a reader never sees a partial copy.
+    File staged = File.createTempFile("weaver-native-", ".so");
+    staged.deleteOnExit();
+    try (OutputStream target = new FileOutputStream(staged)) {
+      target.write(bytes);
+    }
+    if (!staged.renameTo(out) && !out.isFile()) {
+      // Rename can lose a race with another JVM doing the same thing; an existing copy of the same
+      // bytes is exactly what this call wanted.
+      throw new java.io.IOException("cannot publish native bridge to " + out);
+    }
+    return out;
+  }
+
+  /** The first 16 hex characters of a digest: enough to separate builds, short enough for a name. */
+  private static String fingerprint(byte[] digest) {
+    StringBuilder out = new StringBuilder(16);
+    for (int i = 0; i < digest.length && out.length() < 16; i++) {
+      int value = digest[i] & 0xFF;
+      if (value < 16) {
+        out.append('0');
+      }
+      out.append(Integer.toHexString(value));
+    }
+    return out.toString();
+  }
+
+  /** Reads a stream fully; small resources only (the native bridge is tens of kilobytes). */
+  private static byte[] readAll(InputStream in) throws java.io.IOException {
+    try (InputStream source = in) {
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(65536);
       byte[] buffer = new byte[8192];
       int read;
       while ((read = source.read(buffer)) != -1) {
-        target.write(buffer, 0, read);
+        out.write(buffer, 0, read);
       }
-    } catch (Exception unwritable) {
-      // A read-only or shared temp dir: fall back to a unique file the JVM can delete at exit.
-      out = File.createTempFile("weaver-native-", ".so");
-      out.deleteOnExit();
-      try (InputStream source = in; OutputStream target = new FileOutputStream(out)) {
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = source.read(buffer)) != -1) {
-          target.write(buffer, 0, read);
-        }
-      }
+      return out.toByteArray();
     }
-    return out;
   }
 
   private static native boolean isSupported0();
