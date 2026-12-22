@@ -164,6 +164,99 @@ class ClassFileMetadataTest {
   }
 
   @Test
+  void fieldsOfListsNameDescriptorAccessAndAnnotations() {
+    List<ClassFileFieldInfo> fields =
+        ClassFileMetadata.fieldsOf("appfixture/HierarchyHost", getClass().getClassLoader());
+    assertEquals(2, fields.size(), "the host declares exactly two fields");
+    ClassFileFieldInfo annotated = null;
+    ClassFileFieldInfo plain = null;
+    for (ClassFileFieldInfo field : fields) {
+      if ("annotated".equals(field.name())) {
+        annotated = field;
+      } else if ("plain".equals(field.name())) {
+        plain = field;
+      }
+    }
+    assertNotNull(annotated);
+    assertEquals("Ljava/lang/String;", annotated.descriptor());
+    assertArrayEquals(
+        new String[] {"appfixture.FieldMarker"}, annotated.annotationNames(),
+        "the field annotation is reported by its dotted class name");
+    assertNotNull(plain);
+    assertEquals("I", plain.descriptor());
+    assertEquals(0, plain.annotationNames().length, "a plain field carries no annotation");
+    // The default toString is the debug spelling a diagnostic scan prints.
+    assertEquals("plain:I", plain.toString());
+  }
+
+  @Test
+  void fieldsOfAnUnreadableClassIsEmpty() {
+    assertTrue(
+        ClassFileMetadata.fieldsOf("no/such/Class", getClass().getClassLoader()).isEmpty(),
+        "an unknown class answers an empty field list, not an exception");
+    assertTrue(ClassFileMetadata.fieldsOf("no/such/Class", null).isEmpty());
+  }
+
+  @Test
+  void superTypesOfNamesTheSuperclassAndEveryDirectInterface() {
+    String[] superTypes =
+        ClassFileMetadata.superTypesOf(
+            "appfixture/HierarchyHost", getClass().getClassLoader());
+    assertNotNull(superTypes);
+    assertTrue(superTypes.length >= 2, "a superclass plus at least one interface");
+    assertEquals("java.util.ArrayList", superTypes[0], "slot 0 is the dotted superclass");
+    boolean seesRunnable = false;
+    for (int i = 1; i < superTypes.length; i++) {
+      seesRunnable |= "java.lang.Runnable".equals(superTypes[i]);
+    }
+    assertTrue(seesRunnable, "the direct interface is named too: " + String.join(",", superTypes));
+  }
+
+  @Test
+  void superTypesOfAnUnreadableClassIsNull() {
+    assertNull(ClassFileMetadata.superTypesOf("no/such/Class", getClass().getClassLoader()));
+  }
+
+  @Test
+  void isSubtypeOfWalksTheHierarchyWithoutDefiningTheClass() {
+    String host = "appfixture/HierarchyHost";
+    ClassLoader loader = getClass().getClassLoader();
+    assertTrue(ClassFileMetadata.isSubtypeOf(host, "appfixture.HierarchyHost", loader),
+        "a type is a subtype of itself");
+    assertTrue(ClassFileMetadata.isSubtypeOf(host, "java.lang.Runnable", loader),
+        "a direct interface is part of the hierarchy");
+    assertTrue(ClassFileMetadata.isSubtypeOf(host, "java.util.List", loader),
+        "the walk goes past the superclass to its interfaces");
+    assertFalse(ClassFileMetadata.isSubtypeOf(host, "java.lang.Thread", loader),
+        "an unrelated ancestor is a false, never a false positive");
+    assertFalse(ClassFileMetadata.isSubtypeOf(null, "java.lang.Object", loader));
+    assertFalse(ClassFileMetadata.isSubtypeOf(host, null, loader));
+    assertFalse(ClassFileMetadata.isSubtypeOf("no/such/Class", "java.lang.Object", loader),
+        "an unreadable chain answers false");
+  }
+
+  @Test
+  void aParameterAnnotationIsReadByItsDottedName() {
+    List<ClassFileMetadata.MethodInfo> methods =
+        ClassFileMetadata.methodsOf(
+            "appfixture/AnnotatedParameterHost", getClass().getClassLoader());
+    ClassFileMetadata.MethodInfo take = null;
+    for (ClassFileMetadata.MethodInfo m : methods) {
+      if ("take".equals(m.name())) {
+        take = m;
+      }
+    }
+    assertNotNull(take);
+    String[] atZero = take.parameterAnnotationNames().get(0);
+    assertNotNull(atZero, "the annotated parameter position is reported");
+    assertArrayEquals(new String[] {"appfixture.ParameterMarker"}, atZero);
+    assertEquals(
+        0,
+        take.parameterAnnotationNames().size() - 1,
+        "the unannotated parameter adds no entry");
+  }
+
+  @Test
   void commonSuperTypeOfAStringAndACharSequenceSubtype() {
     ClassLoader loader = ClassFileMetadataTest.class.getClassLoader();
     // StringBuilder implements CharSequence, so the shared supertype is the interface, not Object.

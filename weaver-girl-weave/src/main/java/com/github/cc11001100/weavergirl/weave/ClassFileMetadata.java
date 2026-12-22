@@ -187,6 +187,7 @@ public final class ClassFileMetadata {
                 int access, String name, String descriptor, String signature, String[] exceptions) {
               return new MethodVisitor(Opcodes.ASM9) {
                 private String[] annotations = EMPTY;
+                private java.util.Map<Integer, String[]> parameterAnnotations = EMPTY_PARAMETER_MAP;
 
                 @Override
                 public org.objectweb.asm.AnnotationVisitor visitAnnotation(
@@ -199,13 +200,15 @@ public final class ClassFileMetadata {
                 @Override
                 public org.objectweb.asm.AnnotationVisitor visitParameterAnnotation(
                     int parameter, String annotationDescriptor, boolean visible) {
+                  parameterAnnotations =
+                      appendAt(parameterAnnotations, parameter, dottedName(annotationDescriptor));
                   return null;
                 }
 
                 @Override
                 public void visitEnd() {
                   methods.add(
-                      new MethodInfo(name, descriptor, access, annotations, EMPTY_PARAMETER_MAP));
+                      new MethodInfo(name, descriptor, access, annotations, parameterAnnotations));
                 }
               };
             }
@@ -223,6 +226,110 @@ public final class ClassFileMetadata {
     return methods;
   }
 
+  /**
+   * Lists the fields declared by a class, read from its class file.
+   *
+   * <p>The field twin of {@link #methodsOf}: what a field rule needs in order to decide whether it
+   * selects a field, without loading the class. The accessor-method path (a getter/setter whose
+   * name a field pointcut resolves at dispatch time) is a different question and stays in the
+   * transformer; this is the declaration itself.
+   *
+   * @param internalName the class's internal name
+   * @param loader the loader to read the class file from, or null for the bootstrap/system loaders
+   * @return the declared fields, in class-file order; empty when the resource is not readable
+   * @since 1.1.0
+   */
+  public static java.util.List<ClassFileFieldInfo> fieldsOf(String internalName, ClassLoader loader) {
+    java.util.List<ClassFileFieldInfo> fields = new java.util.ArrayList<>();
+    InputStream in = resourceFor(internalName, loader);
+    if (in == null) {
+      return fields;
+    }
+    try {
+      new ClassReader(in).accept(
+          new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public org.objectweb.asm.FieldVisitor visitField(
+                int access, String name, String descriptor, String signature, Object value) {
+              return new org.objectweb.asm.FieldVisitor(Opcodes.ASM9) {
+                private String[] annotations = EMPTY;
+
+                @Override
+                public org.objectweb.asm.AnnotationVisitor visitAnnotation(
+                    String annotationDescriptor, boolean visible) {
+                  annotations = append(annotations, dottedName(annotationDescriptor));
+                  return null;
+                }
+
+                @Override
+                public void visitEnd() {
+                  fields.add(new ClassFileFieldInfo(name, descriptor, access, annotations));
+                }
+              };
+            }
+          },
+          ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    } catch (Throwable unreadable) {
+      fields.clear();
+    } finally {
+      try {
+        in.close();
+      } catch (java.io.IOException ignored) {
+        // best effort
+      }
+    }
+    return fields;
+  }
+
+  /**
+   * The dotted supertype and interface names of a class, read from its class file.
+   *
+   * <p>What a class-level matcher needs on the definition path: {@code subclassOf} /
+   * {@code implementing} can be decided from the header alone (see
+   * {@link #isSubtypeOf}), and a diagnostic scan needs the same names to say "this jar's class
+   * extends the type your pointcut names". Never defines or loads the class.
+   *
+   * @param internalName the class's internal name
+   * @param loader the loader to read the class file from, or null
+   * @return the dotted superclass in slot 0 and every direct interface after it, or null when the
+   *     resource is unreadable
+   * @since 1.1.0
+   */
+  public static String[] superTypesOf(String internalName, ClassLoader loader) {
+    String[] header = readHeader(internalName, loader);
+    if (header == null) {
+      return null;
+    }
+    String[] dotted = new String[header.length];
+    for (int i = 0; i < header.length; i++) {
+      dotted[i] = header[i] == null ? null : header[i].replace('/', '.');
+    }
+    return dotted;
+  }
+
+  /**
+   * Whether a class file's header names {@code typeName} as an ancestor or a direct interface.
+   *
+   * <p>Walks the hierarchy over class-path resources, never defining a class. An unreadable branch
+   * stops there, so the answer can be a false negative and never a false positive.
+   *
+   * @param internalName the candidate's internal name
+   * @param typeName the dotted ancestor name
+   * @param loader the loader to read class files from, or null for the bootstrap/system loaders
+   * @return true when the ancestor (or the type itself) appears in the hierarchy
+   * @since 1.1.0
+   */
+  public static boolean isSubtypeOf(String internalName, String typeName, ClassLoader loader) {
+    if (internalName == null || typeName == null) {
+      return false;
+    }
+    String target = typeName.replace('.', '/');
+    if (internalName.equals(target)) {
+      return true;
+    }
+    return ancestors(internalName, loader).contains(target);
+  }
+
   private static final String[] EMPTY = new String[0];
   private static final java.util.Map<Integer, String[]> EMPTY_PARAMETER_MAP =
       java.util.Collections.emptyMap();
@@ -232,6 +339,19 @@ public final class ClassFileMetadata {
     System.arraycopy(current, 0, next, 0, current.length);
     next[current.length] = value;
     return next;
+  }
+
+  /** Appends a parameter annotation to its position's list, copying the map first. */
+  private static java.util.Map<Integer, String[]> appendAt(
+      java.util.Map<Integer, String[]> current, int parameter, String value) {
+    java.util.Map<Integer, String[]> next =
+        new java.util.HashMap<>(java.util.Collections.emptyMap());
+    if (current != null && !current.isEmpty()) {
+      next.putAll(current);
+    }
+    String[] existing = next.get(parameter);
+    next.put(parameter, append(existing == null ? EMPTY : existing, value));
+    return java.util.Collections.unmodifiableMap(next);
   }
 
   /** Converts a class-file annotation descriptor ({@code Lpkg/Thing;}) to its dotted name. */

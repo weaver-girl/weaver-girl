@@ -455,6 +455,29 @@ public final class SelfTransformer implements ClassFileTransformer {
       new java.util.concurrent.ConcurrentHashMap<>();
 
   /**
+   * The class file as the JVM handed it to us the first time a class was woven.
+   *
+   * <p>A retransform passes the <em>current</em> (already woven) bytes to {@code transform}, so
+   * "return the input unchanged" cannot un-weave anything. Restoring a class after its last
+   * definition was removed needs the original bytes, and this is where they are kept. Bounded and
+   * best-effort: entries are dropped when a restore succeeds (the class is back to its original
+   * definition, so nothing needs the snapshot any more) or when the cap is reached, in which case
+   * a later restore simply leaves the class woven — the pre-fix behaviour, no worse.
+   */
+  private static final java.util.concurrent.ConcurrentHashMap<String, byte[]> ORIGINAL_BYTES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** How many classes may keep an original-byte snapshot; a woven class is usually a small set. */
+  private static final int MAX_ORIGINAL_SNAPSHOTS = 4096;
+
+  /** Set for the duration of a {@link #retransform(Class[], boolean)} restore pass. */
+  private static final ThreadLocal<Boolean> RESTORE_THIS_CALL = new ThreadLocal<Boolean>();
+
+  /** The classes actually restored by the pass running on this thread, so the caller can count them. */
+  private static final ThreadLocal<java.util.Set<String>> RESTORED_THIS_PASS =
+      new ThreadLocal<java.util.Set<String>>();
+
+  /**
    * The method-plan fingerprint this transformer last emitted for each class.
    *
    * <p>Every retransform that returns different bytes makes the JVM discard the class's compiled
@@ -491,6 +514,12 @@ public final class SelfTransformer implements ClassFileTransformer {
    */
   public static Class<?> wovenClass(String internalName) {
     return internalName == null ? null : WOVEN_CLASSES.get(internalName);
+  }
+
+  /** Whether the restore pass running on this thread actually put {@code internalName} back. */
+  private static boolean restoredNow(String internalName) {
+    java.util.Set<String> restored = RESTORED_THIS_PASS.get();
+    return restored != null && restored.contains(internalName);
   }
 
   /** The internal name of a class, as the transform callback receives it. */
@@ -570,6 +599,20 @@ public final class SelfTransformer implements ClassFileTransformer {
    * would define it twice.
    */
   private static volatile SelfTransformer current;
+
+  /**
+   * The transformer installed on this JVM, or null when none is.
+   *
+   * <p>A caller outside this module (the registry, whose definitions decide what the engine weaves)
+   * needs a way to ask for the one retransform a definition removal implies without holding an
+   * engine reference. It must only be used the way {@link #restore(Class[])} is meant to be: after
+   * the definitions that selected a class are gone.
+   *
+   * @return the active transformer, or null
+   */
+  public static SelfTransformer installed() {
+    return current;
+  }
 
   /** Registers this transformer with the JVM, retiring any previous installation. */
   public synchronized void install() {
@@ -713,6 +756,33 @@ public final class SelfTransformer implements ClassFileTransformer {
       // ordinary Java method, so the method plans below find it and weave it with the normal
       // protocol. That is why a native method gets the same hooks as any other method.
       byte[] woven = classfileBuffer;
+      // Keep the definition-time bytes so a later "all definitions removed" retransform can put
+      // them back: a retransform hands transform the current (woven) bytes, not the original ones.
+      if (classBeingRedefined == null
+          && ORIGINAL_BYTES.size() < MAX_ORIGINAL_SNAPSHOTS) {
+        ORIGINAL_BYTES.putIfAbsent(className, classfileBuffer.clone());
+      }
+      boolean restorePass =
+          classBeingRedefined != null && Boolean.TRUE.equals(RESTORE_THIS_CALL.get());
+      if (restorePass && (plans == null || plans.isEmpty())) {
+        byte[] original = ORIGINAL_BYTES.remove(className);
+        if (original != null) {
+          // This class is on its way back to its original definition, so it is no longer a woven
+          // class: dropping the record keeps the next scan from offering it again (every such
+          // offer is a retransform, and a retransform invalidates the whole class).
+          WOVEN_CLASSES.remove(className);
+          java.util.Set<String> restored = RESTORED_THIS_PASS.get();
+          if (restored == null) {
+            restored = new java.util.HashSet<String>();
+            RESTORED_THIS_PASS.set(restored);
+          }
+          restored.add(className);
+          // No plan selects this class any more and the caller asked for a restore: hand the JVM
+          // its original definition. Everything below then sees "no plans" again and emits nothing
+          // on top of it.
+          woven = original.clone();
+        }
+      }
       if (classBeingRedefined == null) {
         NativePlanner nativeDecider = nativePlanner;
         if (nativeDecider != null) {
@@ -779,7 +849,10 @@ public final class SelfTransformer implements ClassFileTransformer {
         }
       }
       boolean changedHere = woven != classfileBuffer;
-      if (changedHere && classBeingRedefined != null) {
+      // A restore pass is the one case where new bytes mean "back to the original definition",
+      // not "woven": recording it would make the next scan offer the class again (and that offer
+      // is another whole-class invalidation).
+      if (changedHere && classBeingRedefined != null && !restorePass) {
         // Remember the real class so a catch or field hook can answer a reflective pointcut
         // matcher later; a name alone cannot be resolved back to this class. Recorded only when
         // this class actually got new bytes, which is what {@link #retransform} counts and what
@@ -880,9 +953,43 @@ public final class SelfTransformer implements ClassFileTransformer {
    * @return how many were accepted
    */
   public int retransform(Class<?>[] classes) {
+    return retransform(classes, false);
+  }
+
+  /**
+   * Retransforms the given classes, optionally restoring those whose plans are gone.
+   *
+   * <p>With {@code restoreUnplanned}, a class for which no plan selects any method is rendered from
+   * its original definition-time bytes instead of its current woven bytes. A retransform normally
+   * hands {@code transform} the current bytes, so "change nothing" leaves the woven shell in place;
+   * passing the snapshot is the only way to put the original class file back, which is what a
+   * removed definition needs (see {@link #ORIGINAL_BYTES}).
+   *
+   * @param classes the classes to retransform
+   * @param restoreUnplanned true to render unplanned classes from their original bytes
+   * @return how many were accepted by the JVM
+   */
+  /**
+   * Restores the given classes to the bytecode they had when they were defined.
+   *
+   * <p>Only classes this transformer wove and for which {@link #ORIGINAL_BYTES} still holds a
+   * snapshot can be restored; the rest stay as they are. Callers use this after removing every
+   * definition that selected a class: the hooks no longer fire, but the woven shell would otherwise
+   * keep costing on every call for the life of the process.
+   *
+   * @param classes the classes to restore
+   * @return how many the JVM accepted
+   */
+  public int restore(Class<?>[] classes) {
+    return retransform(classes, true);
+  }
+
+  public int retransform(Class<?>[] classes, boolean restoreUnplanned) {
     if (classes == null || classes.length == 0) {
       return 0;
     }
+    RESTORE_THIS_CALL.set(restoreUnplanned);
+    RESTORED_THIS_PASS.set(null);
     int accepted = 0;
     for (int from = 0; from < classes.length; from += RETRANSFORM_BATCH) {
       int to = Math.min(from + RETRANSFORM_BATCH, classes.length);
@@ -894,7 +1001,7 @@ public final class SelfTransformer implements ClassFileTransformer {
         // (or which no plan selects) keeps its old bytes, and reporting it as woven would tell the
         // caller a change happened that did not.
         for (Class<?> one : batch) {
-          if (WOVEN_CLASSES.containsKey(internalNameOf(one))) {
+          if (WOVEN_CLASSES.containsKey(internalNameOf(one)) || restoredNow(internalNameOf(one))) {
             accepted++;
           }
         }
@@ -904,7 +1011,7 @@ public final class SelfTransformer implements ClassFileTransformer {
         for (Class<?> one : batch) {
           try {
             instrumentation.retransformClasses(one);
-            if (WOVEN_CLASSES.containsKey(internalNameOf(one))) {
+            if (WOVEN_CLASSES.containsKey(internalNameOf(one)) || restoredNow(internalNameOf(one))) {
               accepted++;
             }
           } catch (Throwable rejected) {
@@ -917,6 +1024,8 @@ public final class SelfTransformer implements ClassFileTransformer {
         }
       }
     }
+    RESTORE_THIS_CALL.remove();
+    RESTORED_THIS_PASS.remove();
     return accepted;
   }
 

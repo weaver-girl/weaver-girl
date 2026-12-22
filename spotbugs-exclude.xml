@@ -56,4 +56,26 @@
         <Class name="com.github.cc11001100.weavergirl.core.taint.TaintAdvice$StringInternAdvice"/>
         <Bug pattern="ES_COMPARING_PARAMETER_STRING_WITH_EQ"/>
     </Match>
+
+    <!-- PerInstanceStore's lookup key is a probe that is never stored: ConcurrentHashMap compares
+         the stored key with the probe in BOTH directions, so each equals() must recognise the other
+         type. The "incompatible operands" the detector flags is the mechanism that makes the
+         allocation-free lookup work, and both branches compare referents by identity. -->
+    <Match>
+        <Class name="com.github.cc11001100.weavergirl.core.PerInstanceStore$IdentityProbe"/>
+        <Bug pattern="EQ_CHECK_FOR_OPERAND_NOT_COMPATIBLE_WITH_THIS"/>
+    </Match>
+    <Match>
+        <Class name="com.github.cc11001100.weavergirl.core.PerInstanceStore$IdentityWeakKey"/>
+        <Bug pattern="EQ_CHECK_FOR_OPERAND_NOT_COMPATIBLE_WITH_THIS"/>
+    </Match>
+
+    <!-- These stream/reader constructions exist only to FORCE the JDK classes to load so the raw
+         retransform hooks apply to them; nothing is ever read from or written to them, so the
+         charset is irrelevant. -->
+    <Match>
+        <Class name="com.github.cc11001100.weavergirl.core.taint.TaintInstrumentation"/>
+        <Method name="instrumentJdk"/>
+        <Bug pattern="DM_DEFAULT_ENCODING"/>
+    </Match>
 </FindBugsFilter>

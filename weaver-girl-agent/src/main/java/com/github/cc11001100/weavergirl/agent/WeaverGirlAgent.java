@@ -252,6 +252,19 @@ public class WeaverGirlAgent {
 
       installShutdownHook(weaverGirl);
 
+      // Last on the startup path: re-condition the woven JDK methods for request traffic. The taint
+      // install warmed its helpers at the end of its own install, but plugin scanning continued
+      // afterwards and every scope-free String/StringBuilder call it made lets HotSpot fold the
+      // inlined ArrayDeque.isEmpty to "always true"; the first request with a scope then flips it
+      // (measured with -XX:+LogCompilation as unstable_if under TaintBridge.hasAnyMark). Running
+      // the warm-up here makes it the last observation before a request arrives. No-op without
+      // taint; a failure only costs the one deopt it was meant to prevent.
+      try {
+        com.github.cc11001100.weavergirl.core.taint.TaintInstrumentation.warmForTraffic();
+      } catch (Throwable ignored) {
+        // An optimisation only; the engine works without it.
+      }
+
       log.info(
           "WeaverGirl agent initialized with {} interceptor definitions",
           weaverGirl.getRegistry().getAllDefinitions().size());
