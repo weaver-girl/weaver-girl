@@ -1427,17 +1427,24 @@ public final class TaintAdvice {
         if (result == null) {
           return;
         }
-        int leading = 0;
-        int trailing = 0;
+        // The clean case is the overwhelming majority of trims, and it needs no offsets at all:
+        // a clean receiver yields a clean result, so skip the window search (indexOf on the
+        // receiver) entirely. Only a marked receiver pays for locating the window.
+        if (!TaintBridge.hasAnyMark(self)) {
+          return; // finally releases the guard
+        }
         int length = result.length();
         int at = -1;
         if (length > 0) {
           at = self.indexOf(result);
         }
-        if (at >= 0) {
-          leading = at;
-          trailing = self.length() - at - length;
+        if (at < 0) {
+          // Not a plain window: whole-value fallback keeps the flow without guessing offsets.
+          TaintPropagation.propagateTransform(result, self, args);
+          return;
         }
+        int leading = at;
+        int trailing = self.length() - at - length;
         if (!TaintPropagation.propagateTrim(result, self, leading, trailing)) {
           TaintPropagation.propagateTransform(result, self, args);
         }

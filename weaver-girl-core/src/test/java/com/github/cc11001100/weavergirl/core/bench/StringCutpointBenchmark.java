@@ -151,4 +151,102 @@ public class StringCutpointBenchmark {
     maybeRotate();
     return SOURCE.toCharArray().length;
   }
+
+  @Benchmark
+  public int toUpperCase() {
+    maybeRotate();
+    return SOURCE.toUpperCase().length();
+  }
+
+  @Benchmark
+  public int join() {
+    maybeRotate();
+    return String.join(",", SOURCE, "x").length();
+  }
+
+  @Benchmark
+  public int format() {
+    maybeRotate();
+    return String.format("[%s]", SOURCE).length();
+  }
+
+  /** {@code String.repeat} is Java 11+, and this module compiles as Java 8: go through reflection. */
+  @Benchmark
+  public int repeat() throws Exception {
+    maybeRotate();
+    java.lang.reflect.Method m = String.class.getMethod("repeat", int.class);
+    return ((String) m.invoke(SOURCE, 2)).length();
+  }
+
+  /** The builder loop an application actually writes: one append per iteration, in a request. */
+  @Benchmark
+  public int builderAppendLoop() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < 40; i++) {
+      sb.append(SOURCE);
+    }
+    return sb.toString().length();
+  }
+
+  /** The builder a request builds from scratch, then reads once. */
+  @Benchmark
+  public int builderAppendOnce() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder();
+    sb.append("select * from t where id = ").append(SOURCE);
+    return sb.toString().length();
+  }
+
+  @Benchmark
+  public int bufferAppendOnce() {
+    maybeRotate();
+    StringBuffer sb = new StringBuffer();
+    sb.append("select * from t where id = ").append(SOURCE);
+    return sb.toString().length();
+  }
+
+  @Benchmark
+  public int builderInsert() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder(SOURCE);
+    sb.insert(0, "prefix-");
+    return sb.toString().length();
+  }
+
+  @Benchmark
+  public int builderDelete() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder(SOURCE);
+    sb.delete(0, 4);
+    return sb.toString().length();
+  }
+
+  @Benchmark
+  public int builderReverse() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder(SOURCE);
+    sb.reverse();
+    return sb.toString().length();
+  }
+
+  @Benchmark
+  public int builderReplace() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder(SOURCE);
+    sb.replace(0, 4, "zzzz");
+    return sb.toString().length();
+  }
+
+  @Benchmark
+  public int builderSubstring() {
+    maybeRotate();
+    return new StringBuilder(SOURCE).substring(4).length();
+  }
+
+  @Benchmark
+  public int indexOfString() {
+    maybeRotate();
+    return SOURCE.indexOf("q");
+  }
 }

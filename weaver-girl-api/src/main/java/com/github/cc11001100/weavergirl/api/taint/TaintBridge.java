@@ -1753,6 +1753,13 @@ public final class TaintBridge {
       top.marks.put(value, ranges);
       return;
     }
+    // A builder appended one source's text repeatedly is the single most common chain. When the
+    // only pending range is the same source and starts exactly where the last span ends, extending
+    // that span in place answers with the same result foldSameSource would build, without
+    // allocating a map and a second list (measured: the fold was most of a builder appends cost).
+    if (ranges.size() == 1 && extendInPlace(existing, ranges.get(0))) {
+      return;
+    }
     // Merge the new ranges into the existing list BEFORE folding: folding must see both, or a new
     // range lands after the fold and a later fold never touches it.
     existing.addAll(ranges);
@@ -1792,6 +1799,29 @@ public final class TaintBridge {
    * nothing to do. This is the "fingerprint the source" half of bounded amplification — a long
    * string assembled from one request value keeps one span per source instead of one per append.
    */
+  /**
+   * Whether {@code next} extends the last span of {@code existing} in place: same source, starts at
+   * or before that span's end, and no other range in the list would need the fold's reordering
+   * (callers only pass a single pending range). Extending the last span reproduces exactly what
+   * {@link #foldSameSource} would compute for that case.
+   */
+  static boolean extendInPlace(ArrayList<Range> existing, Range next) {
+    if (existing.isEmpty() || next == null || next.start >= next.end
+        || next.source == null) {
+      return false;
+    }
+    Range last = existing.get(existing.size() - 1);
+    if (last.source == null || !last.source.equals(next.source) || last.start >= last.end) {
+      return false;
+    }
+    if (next.start > last.end) {
+      return false; // a clean gap separates them: a new run is needed, not an extension
+    }
+    int end = Math.max(last.end, next.end);
+    existing.set(existing.size() - 1, new Range(last.start, end, last.source));
+    return true;
+  }
+
   static ArrayList<Range> foldSameSource(ArrayList<Range> ranges) {
     ArrayList<Range> out = new ArrayList<Range>(ranges.size());
     // A tiny open-addressed table from source to the index of its current run in `out`.

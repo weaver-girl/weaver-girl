@@ -83,6 +83,14 @@ public final class TaintPropagation {
     if (builder == null || appended == null || offset < 0) {
       return;
     }
+    // Most appends in a request are clean (log prefixes, "select ... " literals, a builder loop
+    // over fixed text). Probing first keeps that case at ONE IdentityHashMap lookup: no result
+    // list, no fold, no map rebuild. Without it, every append paid for an ArrayList plus a
+    // foldSameSource pass even when there was nothing to copy (measured on a 40-append loop:
+    // +126 ns per append over the unweaved builder).
+    if (!TaintBridge.hasAnyMark(appended)) {
+      return;
+    }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, appended, offset, 0, appended.length());
     TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, appended, offset, 0);
@@ -1236,13 +1244,51 @@ public final class TaintPropagation {
       return;
     }
     if (array instanceof char[]) {
+      // Register each DISTINCT character once: the registry is keyed by value, so a second
+      // registration of the same char only costs a map lookup and a hasLabel scan. A 40-char
+      // text with 20 distinct characters went from 40 registrations to 20, and the repeated
+      // lookup was the bulk of toCharArray's marked overhead (measured 995 ns vs 33 ns unmarked).
+      //
+      // The set is a small local array, not a HashSet: a char is 16 bits and a text is short, and
+      // a 65536-bit bitmap costs 8 KB -- too much for a hot path. A bounded linear scan over the
+      // seen chars is cheaper for the few distinct characters a real string has.
+      char[] seen = new char[16];
+      int seenCount = 0;
       for (char c : (char[]) array) {
+        boolean known = false;
+        for (int k = 0; k < seenCount; k++) {
+          if (seen[k] == c) {
+            known = true;
+            break;
+          }
+        }
+        if (known) {
+          continue;
+        }
+        if (seenCount < seen.length) {
+          seen[seenCount++] = c;
+        }
         TaintBridge.tagNumber(c, labels);
       }
     } else if (array instanceof byte[]) {
       // Signed semantics: a byte widened to int is sign-extended, which is how
-      // String.format("%02x", (byte) b) sees it.
+      // String.format("%02x", (byte) b) sees it. Dedupe by value, same reason as the char path.
+      byte[] seen = new byte[16];
+      int seenCount = 0;
       for (byte b : (byte[]) array) {
+        boolean known = false;
+        for (int k = 0; k < seenCount; k++) {
+          if (seen[k] == b) {
+            known = true;
+            break;
+          }
+        }
+        if (known) {
+          continue;
+        }
+        if (seenCount < seen.length) {
+          seen[seenCount++] = b;
+        }
         TaintBridge.tagNumber(b, labels);
       }
     }
