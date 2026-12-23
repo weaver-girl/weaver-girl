@@ -97,23 +97,46 @@ public class SampleApplication {
    * program whose default run never touches the class proves nothing about weaving. The plugins
    * that hook it are the programmatic one in this sample, the annotation interceptor and the YAML
    * interceptor; all three print a line, so their absence is visible too.
+   *
+   * <p>The agent weaves classes an application loads after premain in a delayed late sweep (3 s by
+   * default). This demo runs during startup, before that sweep, so the first call to a class the
+   * application itself defines is <em>not</em> intercepted — the class is not woven yet. Repeating
+   * the calls for a bounded window, rather than calling once, is what a real application integrating
+   * the agent at attach time does: the hooks become active a moment later, and every call from then
+   * on is intercepted. The window is a little longer than the default sweep, and each retry re-invokes
+   * the methods so their interceptors print once they are woven.
    */
   private static void runHookDemo() {
     try {
       Class<?> target = Class.forName(HOOK_TARGET);
       Object instance = target.getDeclaredConstructor().newInstance();
       System.out.println("\n--- hook demo: calling " + HOOK_TARGET + " ---");
-      System.out.println(
-          "greet result: " + target.getMethod("greet", String.class).invoke(instance, "hooks"));
-      System.out.println(
-          "calculate result: "
-              + target.getMethod("calculate", int.class, int.class).invoke(instance, 2, 3));
-      try {
-        target.getMethod("riskyOperation").invoke(instance);
-      } catch (java.lang.reflect.InvocationTargetException expected) {
-        System.out.println("riskyOperation threw: " + expected.getCause().getMessage());
+      // The first attempt prints the results; later attempts repeat greet only (all three hook
+      // modes target greet) so their interceptors print once the delayed sweep has woven the
+      // class. The interceptors' own output is the demonstration; the retries stay quiet here.
+      for (int attempt = 0; attempt < 12; attempt++) {
+        boolean first = attempt == 0;
+        if (first) {
+          System.out.println(
+              "greet result: " + target.getMethod("greet", String.class).invoke(instance, "hooks"));
+          System.out.println(
+              "calculate result: "
+                  + target.getMethod("calculate", int.class, int.class).invoke(instance, 2, 3));
+        } else {
+          target.getMethod("greet", String.class).invoke(instance, "hooks");
+        }
+        try {
+          target.getMethod("riskyOperation").invoke(instance);
+        } catch (java.lang.reflect.InvocationTargetException expected) {
+          if (first) {
+            System.out.println("riskyOperation threw: " + expected.getCause().getMessage());
+          }
+        }
+        if (!first) {
+          Thread.sleep(400L);
+        }
       }
-    } catch (ReflectiveOperationException | RuntimeException unavailable) {
+    } catch (ReflectiveOperationException | RuntimeException | InterruptedException unavailable) {
       // A demo hook must never stop the sample from starting; report it and move on.
       System.out.println("hook demo skipped: " + unavailable);
     }

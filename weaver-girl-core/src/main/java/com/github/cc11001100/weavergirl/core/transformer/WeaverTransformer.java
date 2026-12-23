@@ -63,6 +63,24 @@ public class WeaverTransformer {
   private static final ConcurrentHashMap<String, Throwable> FORCED_FAILURES =
       new ConcurrentHashMap<String, Throwable>();
 
+  /**
+   * The agent's own packages (dotted), the ones that must never be woven. Not the whole
+   * {@code com.github.cc11001100.weavergirl.} namespace: application-style classes — the bundled
+   * sample's {@code …weavergirl.sample.app.} tree, a product's own types — live in that namespace
+   * and have to stay weavable, which is why {@link TransformIgnorePolicy} already frames its rule
+   * by package. Kept in one place so the engine's never-rewrite set and this {@code excluded} list
+   * cannot drift (a broader prefix here silently made the sample's three hook modes fire nothing).
+   */
+  static final String[] PROTECTED_AGENT_PACKAGES = {
+    "com.github.cc11001100.weavergirl.core.",
+    "com.github.cc11001100.weavergirl.agent.",
+    "com.github.cc11001100.weavergirl.plugins.",
+    "com.github.cc11001100.weavergirl.runtime.",
+    "com.github.cc11001100.weavergirl.api.",
+    "com.github.cc11001100.weavergirl.annotation.",
+    "com.github.cc11001100.weavergirl.weave."
+  };
+
   static void failTransform(String className, Throwable failure) {
     if (className != null && failure != null) {
       FORCED_FAILURES.put(className, failure);
@@ -1310,7 +1328,13 @@ public class WeaverTransformer {
             excludedClassPatterns == null ? java.util.Collections.<String>emptyList()
                 : excludedClassPatterns);
     if (ignoreAgentClasses) {
-      excluded.add("com.github.cc11001100.weavergirl.");
+      // The agent's own packages, not the whole weavergirl. namespace: application-style classes
+      // (the bundled sample's …weavergirl.sample.app.TargetService, a product's own tree) live in
+      // that namespace and must stay weavable. Mirrors TransformIgnorePolicy and
+      // SelfWeavePlanner.protectedAgentPackages() (which the engine applies to its own set).
+      for (String agentPackage : PROTECTED_AGENT_PACKAGES) {
+        excluded.add(agentPackage);
+      }
     }
     // Class names are stored dotted for the failure hook and internal for the engine.
     java.util.Map<String, Throwable> forcedByInternalName = new java.util.HashMap<>();

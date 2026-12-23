@@ -128,11 +128,9 @@ class SelfTransformerTest {
     assertFalse(
         SelfTransformer.mustNotRewrite("com/github/cc11001100/weavergirl/core/InterceptorHolder"),
         "mustNotRewrite is the JDK gate; the agent namespace is per-instance");
-    java.util.Set<String> agentProtected =
-        java.util.Collections.singleton("com/github/cc11001100/weavergirl/");
-    assertTrue(
-        agentProtected.contains("com/github/cc11001100/weavergirl/"),
-        "the default installation protects the agent namespace");
+    // The default installation protects the agent's own packages (core/, agent/, api/, ...), not
+    // the whole namespace; core's AgentNamespaceAllowedTest pins the same rule on the matcher
+    // path, and SelfWeavePlannerTest pins it for the engine.
     assertFalse(SelfTransformer.mustNotRewrite("com/example/orders/OrderService"));
   }
 

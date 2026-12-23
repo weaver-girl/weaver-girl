@@ -979,7 +979,7 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       com.github.cc11001100.weavergirl.api.introduction.IntroductionRegistry introductions) {
     java.util.Set<String> neverRewrite = new java.util.HashSet<>();
     if (protectAgentClasses) {
-      neverRewrite.add("com/github/cc11001100/weavergirl/");
+      neverRewrite.addAll(protectedAgentPackages());
     }
     SelfWeavePlanner planner = new SelfWeavePlanner(registry, excludedClassPatterns);
     SelfTransformer transformer =
@@ -1016,6 +1016,30 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         "Self-designed weave engine installed ({} interceptor definitions)",
         registry == null ? 0 : registry.getAllDefinitions().size());
     return transformer;
+  }
+
+  /**
+   * The packages the engine protects when {@code protectAgentClasses} is set: the agent's own
+   * implementation packages, at the same sub-package granularity {@link TransformIgnorePolicy}
+   * applies on the ByteBuddy path.
+   *
+   * <p>The broad {@code com/github/cc11001100/weavergirl/} prefix used to be added here and hid
+   * application-style classes that sit in the same namespace — the bundled sample's
+   * {@code …weavergirl.sample.app.TargetService} in particular — so the three hook modes it
+   * advertises fired nothing. A product's own types under {@code …weavergirl.<its own>} stay
+   * eligible; only the packages an application never lives in are protected.
+   *
+   * @return the internal-name prefixes the engine leaves alone
+   */
+  static java.util.Set<String> protectedAgentPackages() {
+    // Derived from WeaverTransformer's dotted list so the engine's never-rewrite set and the
+    // matcher/exclude list share one source of truth. A broad "weavergirl/" prefix here hid the
+    // sample's own tree from weaving.
+    java.util.Set<String> prefixes = new java.util.HashSet<>();
+    for (String dotted : WeaverTransformer.PROTECTED_AGENT_PACKAGES) {
+      prefixes.add(dotted.replace('.', '/'));
+    }
+    return java.util.Collections.unmodifiableSet(prefixes);
   }
 
 }

@@ -68,4 +68,35 @@ class AgentNamespaceAllowedTest {
             new TypeDescription.Latent(
                 "com.github.cc11001100.weavergirl.agent.WeaverGirlAgent", 0, null)));
   }
+
+  /**
+   * The self-designed engine protects the same sub-packages the ByteBuddy matcher excludes, not the
+   * whole {@code weavergirl.} namespace. The broad prefix used to be added to the engine's
+   * never-rewrite set, which silently hid the sample's {@code …weavergirl.sample.app.TargetService}
+   * (and any product's own tree) from weaving, so the three hook modes the sample advertises fired
+   * nothing.
+   */
+  @Test
+  void theSelfEngineProtectsPackagesNotTheWholeNamespace() {
+    java.util.Set<String> protectedPackages = SelfWeavePlanner.protectedAgentPackages();
+    for (String agentPackage : new String[] {"core/", "agent/", "api/", "plugins/", "runtime/",
+        "annotation/", "weave/"}) {
+      assertTrue(
+          protectedPackages.contains("com/github/cc11001100/weavergirl/" + agentPackage),
+          "the engine must protect com/github/cc11001100/weavergirl/" + agentPackage);
+    }
+    assertFalse(
+        protectedPackages.contains("com/github/cc11001100/weavergirl/"),
+        "the whole namespace must not be protected");
+    // The sample (and any product's own tree under the namespace) is not covered by a protected
+    // prefix, so the engine may weave it.
+    for (String applicationClass : new String[] {
+        "com/github/cc11001100/weavergirl/sample/app/TargetService",
+        "com/github/cc11001100/weavergirl/myproduct/AuditHook"}) {
+      for (String prefix : protectedPackages) {
+        assertFalse(applicationClass.startsWith(prefix),
+            applicationClass + " must stay weavable, but " + prefix + " protects it");
+      }
+    }
+  }
 }
