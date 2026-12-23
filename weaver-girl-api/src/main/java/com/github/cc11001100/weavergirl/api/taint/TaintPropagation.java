@@ -41,7 +41,18 @@ public final class TaintPropagation {
       copyShifted(out, part, offset, 0, part.length());
       offset += part.length();
     }
-    TaintBridge.setRanges(result, out, TaintBridge.OpKind.APPEND, parts.length > 0 ? parts[0] : null, 0, 0);
+    // The parent of a concat is the first part that actually carries a mark: a SQL statement's
+    // clean literal prefix must not be reported as the origin of the request value appended after
+    // it (measured: an observer keyed on parts[0] anchored the step to the literal, and the store
+    // recorded a CONCAT node with no source).
+    CharSequence parent = null;
+    for (CharSequence part : parts) {
+      if (part != null && TaintBridge.hasAnyMark(part)) {
+        parent = part;
+        break;
+      }
+    }
+    TaintBridge.setRanges(result, out, TaintBridge.OpKind.APPEND, parent, 0, 0);
   }
 
   public static void propagateSubstring(String result, CharSequence source, int begin, int end) {
