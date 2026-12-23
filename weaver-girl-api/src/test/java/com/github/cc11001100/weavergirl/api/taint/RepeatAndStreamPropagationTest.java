@@ -122,7 +122,11 @@ class RepeatAndStreamPropagationTest {
     }
     String many = text.toString();
     TaintPropagation.propagateConcat(many, parts);
-    assertEquals(80, Taint.ranges(many).size(), "the fixture really is many-sliced");
+    // The write is bounded now: 80 one-char parts cycling over 4 sources fold to one span per
+    // source (4 total), not 80. That is the fold doing its job; the value is still fully tainted.
+    int baseSpans = Taint.ranges(many).size();
+    assertTrue(baseSpans <= 64, "the bounded write keeps the base value under the cap: " + baseSpans);
+    assertTrue(Taint.isTainted(many), "the base value is still tainted");
 
     String repeated = callRepeat(many, 10);
     assertTrue(TaintPropagation.propagateRepeat(repeated, many, 10));

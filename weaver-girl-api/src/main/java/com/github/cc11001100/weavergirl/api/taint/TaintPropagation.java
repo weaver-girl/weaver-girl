@@ -161,7 +161,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, 0, 0, Math.min(result.length, source.length()));
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
   }
 
   /**
@@ -199,7 +199,7 @@ public final class TaintPropagation {
       addSources(out, TaintBridge.lookupDerived((long) code), result.length);
     }
     if (!out.isEmpty()) {
-      TaintBridge.setRanges(result, out);
+      TaintBridge.setRangesBounded(result, out);
     }
   }
 
@@ -291,7 +291,7 @@ public final class TaintPropagation {
     int to = Math.min(source.length, from + Math.max(0, count));
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyLenient(out, source, -from, from, to);
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
   }
 
   /**
@@ -321,7 +321,7 @@ public final class TaintPropagation {
     } else if (source instanceof byte[]) {
       ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
       copyWhole(out, source, result.length());
-      TaintBridge.setRanges(result, out);
+      TaintBridge.setRangesBounded(result, out);
     }
   }
 
@@ -429,7 +429,7 @@ public final class TaintPropagation {
       }
     }
     if (!out.isEmpty()) {
-      TaintBridge.setRanges(result, out);
+      TaintBridge.setRangesBounded(result, out);
     }
   }
 
@@ -1103,7 +1103,7 @@ public final class TaintPropagation {
       dst += plug.length();
       src = at + needle.length();
     }
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
     return true;
   }
 
@@ -1133,7 +1133,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyLenient(out, source, 0, 0, result.length);
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
   }
 
   /**
@@ -1551,7 +1551,7 @@ public final class TaintPropagation {
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyWhole(out, source, 0);
     if (!out.isEmpty()) {
-      TaintBridge.setRanges(result, out);
+      TaintBridge.setRangesBounded(result, out);
       return;
     }
     // A stream that was only linked (via a byte[] buffer) has no slices of its own; keep the link
@@ -1929,7 +1929,7 @@ public final class TaintPropagation {
       ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
       copyWhole(out, container, ((CharSequence) result).length());
       if (!out.isEmpty()) {
-        TaintBridge.setRanges(result, out);
+        TaintBridge.setRangesBounded(result, out);
       }
       return;
     }
@@ -2001,7 +2001,7 @@ public final class TaintPropagation {
       collectSources(out, values, length);
     }
     if (!out.isEmpty()) {
-      TaintBridge.setRanges(result, out);
+      TaintBridge.setRangesBounded(result, out);
     }
   }
 
@@ -2070,7 +2070,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, -begin, begin, end);
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
   }
 
   /**
@@ -2144,7 +2144,7 @@ public final class TaintPropagation {
     if (!out.isEmpty() && hasMarks(result)) {
       return;
     }
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
   }
 
   /** Whether this value already carries slices of its own. */
@@ -2170,7 +2170,7 @@ public final class TaintPropagation {
     for (Object part : parts) {
       collectSources(out, part, length);
     }
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRangesBounded(result, out);
   }
 
   /**

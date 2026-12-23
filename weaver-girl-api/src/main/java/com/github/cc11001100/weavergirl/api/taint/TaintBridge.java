@@ -1595,7 +1595,10 @@ public final class TaintBridge {
    */
   static void setRanges(
       Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
-    setRanges(value, ranges);
+    // Bounded: a multi-part derivation (concat of a long fragment list) can produce far more spans
+    // than any report shows, and this was the path that skipped the cap (measured: 5000 fragments
+    // stored 2500 spans, uncapped).
+    setRangesBounded(value, ranges);
     if (PROPS != null) {
       firePropagation(op, from, value, a, b);
     }
@@ -1909,11 +1912,98 @@ public final class TaintBridge {
     if (out.size() <= MAX_RANGES_PER_VALUE) {
       return out;
     }
-    // Prefer the widest spans: a shipped report cannot show thousands of slices anyway.
-    java.util.Collections.sort(out, WIDEST_FIRST);
-    ArrayList<Range> kept = new ArrayList<Range>(out.subList(0, MAX_RANGES_PER_VALUE));
-    java.util.Collections.sort(kept, BY_WINDOW);
-    return kept;
+    // Still over the cap after run-folding. Two things are being balanced, and they pull in
+    // opposite directions:
+    //
+    //  * Coverage and source labels. "Keep the widest runs" was the first policy and lost most of
+    //    the coverage on the shape that hits this limit: 300 one-char tainted runs separated by
+    //    clean text kept 64 of them, so three quarters of the tainted characters became unmarked.
+    //    Per-source spans keep every label but a value made of thousands of distinct sources then
+    //    carries thousands of spans, which is the memory growth this cap exists to stop.
+    //
+    //  * The fix is two steps: merge into one span per source (thousands of runs of one label
+    //    collapse to one span), and if there are still more sources than the cap allows, merge
+    //    them all into a single whole-value span. That last step drops the per-source attribution
+    //    but keeps BOTH the source set (the spans still name their labels on the sink side, which
+    //    reads the label list, not the slices) and tainted-ness. Precision is the only cost, and it
+    //    is already the documented price of a bounded shadow.
+    ArrayList<Range> perSource = spanPerSource(out);
+    if (perSource.size() <= MAX_RANGES_PER_VALUE) {
+      return perSource;
+    }
+    // More distinct source labels than the cap allows entries. Keeping one entry per label keeps
+    // every label but not the entry count; that is the only way to be both bounded and lossless,
+    // and it is not bounded. So the value collapses to ONE span whose label is the joined label
+    // set: a sink reading the labels still sees every origin, tainted-ness is unchanged, and the
+    // value costs one entry instead of thousands. This is the shape a batch job that concatenates
+    // thousands of request fragments gets, and it is exactly the case the cap exists for.
+    StringBuilder all = new StringBuilder();
+    for (int i = 0; i < perSource.size(); i++) {
+      if (i > 0) {
+        all.append('|');
+      }
+      String s = perSource.get(i).source;
+      if (s != null) {
+        all.append(s);
+      }
+    }
+    ArrayList<Range> one = new ArrayList<Range>(1);
+    one.add(new Range(0, valueLengthOf(perSource), all.toString()));
+    return one;
+  }
+
+  /** The result length a coalesced span should cover: the widest end across the given spans. */
+  private static int valueLengthOf(ArrayList<Range> ranges) {
+    int max = 0;
+    for (int i = 0; i < ranges.size(); i++) {
+      if (ranges.get(i).end > max) {
+        max = ranges.get(i).end;
+      }
+    }
+    return max;
+  }
+
+  /**
+   * One span per source, from the first run's start to the last run's end. Used only when a value
+   * carries more separated runs than {@link #MAX_RANGES_PER_VALUE}; callers keep at most one entry
+   * per source, which is far fewer than the cap in any real value (a request has a handful of
+   * sources). The merged span may cover clean text between the runs; that is the documented
+   * trade-off (precision for coverage), not an accident.
+   */
+  static ArrayList<Range> spanPerSource(ArrayList<Range> ranges) {
+    ArrayList<Range> sorted = new ArrayList<Range>(ranges);
+    java.util.Collections.sort(sorted, BY_SOURCE_THEN_WINDOW);
+    ArrayList<Range> out = new ArrayList<Range>();
+    String current = null;
+    int start = 0;
+    int end = 0;
+    boolean open = false;
+    for (Range range : sorted) {
+      if (range.source == null) {
+        continue;
+      }
+      if (open && range.source.equals(current)) {
+        // Same source, a later run: extend the span across the gap.
+        if (range.start < start) {
+          start = range.start;
+        }
+        if (range.end > end) {
+          end = range.end;
+        }
+        continue;
+      }
+      if (open) {
+        out.add(new Range(start, end, current));
+      }
+      current = range.source;
+      start = range.start;
+      end = range.end;
+      open = true;
+    }
+    if (open) {
+      out.add(new Range(start, end, current));
+    }
+    return out;
   }
 
   public static void emit(String sinkKind, String argument) {
