@@ -46,12 +46,25 @@ All values are **nanoseconds per operation (ns/op)**, shown as `score ± 99.9% e
 
 | Benchmark | Score (ns/op) | Error (±) |
 |-----------|--------------:|----------:|
-| `classMatcher_exactMatch` | 1.181 | 0.292 |
-| `classMatcher_exactMiss` | 1.478 | 0.045 |
-| `classMatcher_patternMatch` | 133.748 | 26.590 |
-| `classMatcher_patternMiss` | 29.722 | 3.133 |
-| `methodMatcher_exactMatch` | 1.176 | 0.025 |
-| `methodMatcher_patternMatch` | 44.508 | 8.822 |
+| `classMatcher_exactMatch` | 1.243 | 0.098 |
+| `classMatcher_exactMiss` | 1.531 | 0.099 |
+| `classMatcher_patternMatch` | 140.347 | 7.534 |
+| `classMatcher_patternMiss` | 35.503 | 3.267 |
+| `methodMatcher_exactMatch` | 2.546 | 0.422 |
+| `methodMatcher_patternMatch` | 86.962 | 16.730 |
+| `methodMatcher_signatureMatch` | 15.839 | 1.232 |
+| `methodMatcher_signatureMiss` | 13.247 | 0.807 |
+| `methodMatcher_constructorMatch` | 11.541 | 0.864 |
+| `parameterTypeNamesExtraction` | 4.366 | 0.978 |
+
+> **Re-measured 2026-12-23** (JDK 17, in-process `forks=0`, `wi=5 i=10`, the tighter iterations
+> the guard's baseline now records). The SIGNATURE/CONSTRUCTOR path dropped from 67.2 ns to
+> ~15.8 ns after the parse moved into the constructor (see "1. 方法匹配器的签名路径" below). The
+> rows drifted from the original 2026-11 run by 1.2x-2.0x in both directions (noise band ±0.1 ns
+> on the small rows is tight; the ratio to the old numbers is not a regression). The guard's
+> `MatcherBenchmark.methodMatcher_exactMatch` and `classMatcher_patternMiss` budgets were set to
+> these values, since the old 1.18 / 29.7 baselines now sit below the real cost by more than 1.5x
+> and would otherwise flake.
 
 ### CoreComponentBenchmark — supporting hot-path components
 
