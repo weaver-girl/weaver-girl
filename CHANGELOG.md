@@ -44,6 +44,26 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 > **另注**：`~/.m2` 里那份旧的 `weaver-girl-agent-1.1.0.jar` 会让字符串链完全失传（同一探针
 > `ranges=0`），用源码树 `weaver-girl-agent/target/` 那份才正常。联调一律用源码树的 jar。
 
+## Unreleased — 插件可见的传播事件 `TaintBridge.PropagationObserver`（2026-12-23）
+
+污点存储开放给插件（`TaintStore`）之后，插件能替换「存到哪」，但看不到「每一步传播是什么形状」。
+新增一个只读的观察槽：每个传播 advice 在写切片的同时，用 `firePropagation(OpKind, from, result, a, b)`
+告诉已注册的观察者一步编辑发生了。零观察者时热路径只有一次 `PROPS == null` 字段读。
+
+- **`TaintBridge.OpKind`**（`@since 1.2.0`）：封闭的小词汇而非「每个 advice 一种」——
+  `SUBSET`（substring/subSequence 保留 `[a,b)` 并归零）、`TRIM`（左右各裁 `a`/`b`）、`APPEND`（在 `a`
+  处追加）、`INSERT`（`a` 处插入长 `b` 的文本）、`DELETE`（删 `[a,b)`）、`KEEP`（原样手递，几何不变，
+  如拷贝/恒等 mapper）、`FORMAT`/`SPLIT`/`REPEAT` 等。新的 advice 只要做的是既有形状，就无需改观察者。
+- **`PropagationObserver`** 接口：`onPropagation(op, from, result, a, b)`；`addPropagationObserver/
+  removePropagationObserver` 以启动期注册为主（手写 copy-on-write 的 `ArrayList`，不为一次读付
+  `CopyOnWriteArrayList` 的成本）。
+- `setRanges`/`setRangesBounded`/`addRanges` 新增带 `OpKind` 的重载，各传播 helper（concat/substring/
+  trim/replace/append/insert/split/repeat/format 等）改走它们，形状随写切片一并上报。
+- **bootstrap 清单补齐**：`TaintBridgeClasses.RESOURCES` 加入 `TaintBridge$PropagationObserver` 与
+  `TaintBridge$OpKind` —— `firePropagation` 内联进 JDK 方法，从 bootstrap 加载器解析这两个类型，漏列
+  会在首请求的桥静态初始化里抛 `NoClassDefFoundError`；`TaintBridgeClassesTest` 的 require-reads
+  闸门当场抓到。
+
 ## Unreleased — Hook 底座能力复核：修三处「注册成功却不生效」，并补齐覆盖率闸门（2026-12-23）
 
 对 `main`（含工作区在途改动）逐项复核切点词汇/拦截形态/运行期诊断面，重跑可复现实验，修掉三处
@@ -69,6 +89,10 @@ All notable changes to the Weaver-Girl project, organized by development phase.
   （派生算术与数组元素写）、`ClassFileMetadataTest`/`SelfTransformerTest` 的字段/层级/还原用例。
 - 顺带修掉三处**重复 javadoc 块**（`PluginContext`、`TaintBridge` 等），清理 `spotbugs-exclude.xml`
   的 4 条高优先级告警（均为有意的 `IdentityProbe` 双向 compare 与强制类加载的编码无关构造）。
+- **两个 load-sensitive 的测试断言**（CI 全量时偶发、单独跑必过，非代码缺陷）：`PluginTestHarness.weave()`
+  改用注册表判定「无匹配」（引擎的 woven-class 记录是 JVM 级静态状态，同 fork 内前一个测试织过的同名类
+  会泄漏），不再依赖它；`AgentJvmEndpointTest` 的堆读数容差改为按 JVM 最大堆（四分之一、下限 256 MB），
+  `PluginTestHarnessTest#disabledPluginRegistersNothing` 不再在 CI 上偶发。
 
 未修但已确认的缺口（详见 `docs/hook-capability-gap-review-2026-12-22.md`）：`if()` 未知条件当 true、
 `planCache` 以 `internalName` 为键在多产品隔离下共享计划、`within("com.x")` 不含子包、
