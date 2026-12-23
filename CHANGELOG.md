@@ -87,6 +87,11 @@ All notable changes to the Weaver-Girl project, organized by development phase.
   `-Pquality-gate clean verify` 全量绿。新增/补强的测试：`TaintAdviceSurfaceTest`（92 个 advice
   的 guard/exit 全组合）、`TaintFoldTransformerTest`（每个 raw 改写点）、`InstructionTransformerTest`
   （派生算术与数组元素写）、`ClassFileMetadataTest`/`SelfTransformerTest` 的字段/层级/还原用例。
+- **self 引擎把整个 `weavergirl.` 命名空间当"agent 自己的"排除了**（ByteBuddy 路径早已按子包收窄，
+  self 引擎漏了这一步）：`WeaverTransformer.PROTECTED_AGENT_PACKAGES` 现在同时喂给 self 引擎的
+  never-rewrite 集与 `excluded` 列表，`…weavergirl.sample.app.`（以及产品自己的同名子树）保持可织入。
+  修前 `run-sample.sh` 的三种 hook 模式**全部静默不生效**，修复后打包 agent 上 `[LOG]/[YAML]/[ANNOTATION]
+  Before greet` 各触发 11 次；`AgentNamespaceAllowedTest` 钉住"整个命名空间不被保护"。
 - 顺带修掉三处**重复 javadoc 块**（`PluginContext`、`TaintBridge` 等），清理 `spotbugs-exclude.xml`
   的 4 条高优先级告警（均为有意的 `IdentityProbe` 双向 compare 与强制类加载的编码无关构造）。
 - **两个 load-sensitive 的测试断言**（CI 全量时偶发、单独跑必过，非代码缺陷）：`PluginTestHarness.weave()`
