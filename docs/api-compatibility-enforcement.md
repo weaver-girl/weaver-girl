@@ -41,7 +41,7 @@ The check runs in these jobs, all of which reach `verify`:
 
 | Property (root pom) | Value now | Meaning |
 | --- | --- | --- |
-| `api.baseline.version` | `v1.0.0` | the release every contract module is compared against |
+| `api.baseline.version` | `v1.1.0` | the release every contract module is compared against |
 | `api.baseline.groupId` | `com.github.weaver-girl.weaver-girl` | the JitPack group id (Central is not live yet) |
 
 The baseline artifact is resolved from JitPack (`<repositories>` in the root pom), because Maven
@@ -67,7 +67,7 @@ The baseline is "the last release". Each time a release ships, move it as part o
 
 1. In `RELEASE_PROCEDURE.md`, before tagging `vX.Y.Z`, set `api.baseline.version` to the **previous**
    release (`v<previous>`), so the new tag is checked against it. (This is what the 1.0.1 release
-   will do: `v1.0.1` is compared against `v1.0.0`.)
+   will do: `v1.1.0` is compared against `v1.0.0`, `v1.2.0` against `v1.1.0`.)
 2. After the release is public, the next development cycle can point the baseline at the release
    just cut, so unreleased work is checked against the newest shipped contract.
 
