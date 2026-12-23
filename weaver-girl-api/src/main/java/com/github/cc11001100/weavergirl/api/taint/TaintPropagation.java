@@ -25,7 +25,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, 0, 0, Math.min(source.length(), result.length()));
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRanges(result, out, TaintBridge.OpKind.KEEP, source, 0, 0);
   }
 
   public static void propagateConcat(String result, CharSequence... parts) {
@@ -41,7 +41,7 @@ public final class TaintPropagation {
       copyShifted(out, part, offset, 0, part.length());
       offset += part.length();
     }
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRanges(result, out, TaintBridge.OpKind.APPEND, parts.length > 0 ? parts[0] : null, 0, 0);
   }
 
   public static void propagateSubstring(String result, CharSequence source, int begin, int end) {
@@ -57,7 +57,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, -begin, begin, end);
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRanges(result, out, TaintBridge.OpKind.SUBSET, source, begin, end);
   }
 
   public static void propagateSubstring(String result, CharSequence source, int begin) {
@@ -74,7 +74,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, appended, offset, 0, appended.length());
-    TaintBridge.addRanges(builder, out);
+    TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, appended, offset, 0);
   }
 
   public static void propagateAppendSlice(
@@ -359,7 +359,7 @@ public final class TaintPropagation {
         out.add(new TaintBridge.Range(0, limit, range.source));
       }
     }
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRanges(result, out, TaintBridge.OpKind.KEEP, builder, 0, 0);
   }
 
   /** The builder's own marks, as a snapshot (lookup may return a merged list). */
@@ -392,7 +392,7 @@ public final class TaintPropagation {
       collectNumberSources(out, arg, length);
     }
     if (!out.isEmpty()) {
-      TaintBridge.setRanges(result, out);
+      TaintBridge.setRanges(result, out, TaintBridge.OpKind.FORMAT, null, 0, 0);
     }
   }
 
@@ -801,6 +801,8 @@ public final class TaintPropagation {
         TaintBridge.setRanges(piece, out);
       }
     }
+    TaintBridge.firePropagation(
+        TaintBridge.OpKind.SPLIT, receiver, pieces, pieces.length, 0);
   }
 
   /**
@@ -855,6 +857,8 @@ public final class TaintPropagation {
       copyShifted(out, receiver, -from, from, to);
       TaintBridge.setRanges(piece, out);
     }
+    TaintBridge.firePropagation(
+        TaintBridge.OpKind.SPLIT, receiver, pieces, pieces.length, 0);
     return true;
   }
 
@@ -955,7 +959,7 @@ public final class TaintPropagation {
     int end = Math.max(leading, source.length() - trailing);
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, -leading, leading, end);
-    TaintBridge.setRanges(result, out);
+    TaintBridge.setRanges(result, out, TaintBridge.OpKind.TRIM, source, leading, trailing);
     return true;
   }
 
@@ -1017,7 +1021,7 @@ public final class TaintPropagation {
         }
       }
     }
-    TaintBridge.setRangesBounded(result, out);
+    TaintBridge.setRangesBounded(result, out, TaintBridge.OpKind.REPEAT, source, count, span);
     return true;
   }
 

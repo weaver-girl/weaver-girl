@@ -131,6 +131,18 @@ public final class TaintBridge {
   private static final ThreadLocal<ArrayDeque<Boolean>> EXEC_FRAMES = new ExecFrames();
   private static final CopyOnWriteArrayList<SinkObserver> OBSERVERS =
       new CopyOnWriteArrayList<SinkObserver>();
+  /**
+   * Propagation-event observers ({@link PropagationObserver}).
+   *
+   * <p>Deliberately an {@link java.util.ArrayList}, not a {@code CopyOnWriteArrayList}: the array
+   * list's inner array is already bootstrap-resolvable (the bridge's own static init touches it),
+   * and the registration path is startup-only. The read on the hot path is {@code PROPS == null},
+   * which keeps a zero-observer deployment at one field read per propagation.
+   *
+   * <p>Copy-on-write by hand: {@link #addPropagationObserver} replaces the list instead of appending
+   * to it, so a thread walking it never sees a concurrent mutation.
+   */
+  private static volatile java.util.ArrayList<PropagationObserver> PROPS = null;
 
   static {
     // The field exists for a caller that reached this class through a loader where the bridge is
@@ -213,6 +225,88 @@ public final class TaintBridge {
   public interface SinkObserver {
     /** Receives one detail per tainted slice of a sink argument. */
     void onFinding(String sourceLabel, String sinkKind, String argument, int start, int end);
+  }
+
+  /**
+   * Receives one event per propagation step the engine performs: "this value was derived from
+   * that value by this kind of edit".
+   *
+   * <p>This is the seam a product's graph store builds its derivation DAG from. Without it a store
+   * can only record the source and the sink, so every flow it reports is a single hop — the whole
+   * deformation chain between them is invisible, and a request that morphs one value a thousand
+   * times adds a thousand nodes' worth of information the store never sees.
+   *
+   * <p>The parameters describe the edit in the engine's own coordinates, so a backend can call its
+   * own operator without re-deriving anything:
+   *
+   * <ul>
+   *   <li>{@code op} — the kind of edit; the vocabulary is the base's, see {@link OpKind}.
+   *   <li>{@code from} — the value the result was derived from (the receiver of
+   *       {@code substring}, the original of {@code trim}, the parent of a split), or {@code null}
+   *       when the derivation is from several values.
+   *   <li>{@code result} — the value the edit produced.
+   *   <li>{@code a}/{@code b} — the two numeric operands of the edit where the op has them
+   *       ({@code substring}: start/end; {@code repeat}: count and the receiver's length; {@code
+   *       split}: the number of pieces and 0).
+   * </ul>
+   *
+   * <p>Only the value-carrying ops are reported, and only for a pair the engine actually linked:
+   * an op whose {@code from} carries no mark at the time of the edit is not reported, because there
+   * is no derivation to record. A backend that also wants source tags should use
+   * {@link TaintStore#tag(Object, String)}.
+   *
+   * @since 1.2.0
+   */
+  public interface PropagationObserver {
+    /**
+     * One propagation step.
+     *
+     * @param op what kind of edit this was
+     * @param from the value it derived from, or null when it derived from several
+     * @param result the value it produced
+     * @param a the first numeric operand, or 0
+     * @param b the second numeric operand, or 0
+     */
+    void onPropagation(OpKind op, Object from, Object result, int a, int b);
+  }
+
+  /**
+   * The kinds of edit a {@link PropagationObserver} is told about.
+   *
+   * <p>Deliberately a closed, small vocabulary rather than one kind per advice: a store keyed on
+   * these values can map each one to its own node shape, and a new advice that performs an
+   * existing kind of edit needs no observer change. {@link #KEEP} is a plain hand-off (a copy, a
+   * mapper that returns the same text) — the one kind that does not change the value's geometry.
+   *
+   * @since 1.2.0
+   */
+  public enum OpKind {
+    /** {@code substring}/{@code subSequence}: keep the window {@code [a,b)} and rebase to zero. */
+    SUBSET,
+    /** {@code trim}/{@code strip*}: cut {@code a} characters on the left and {@code b} on the right. */
+    TRIM,
+    /** {@code append}/{@code concat}: the result is the receiver with text appended at {@code a}. */
+    APPEND,
+    /** {@code insert(pos,len)}: text of length {@code b} was inserted at {@code a}. */
+    INSERT,
+    /** {@code delete(from,to)}: the window {@code [a,b)} was removed. */
+    DELETE,
+    /** {@code replace(from,to,newLen)}: the window was replaced by {@code b} characters. */
+    REPLACE,
+    /** {@code toUpperCase}/{@code toLowerCase}: same length, same offsets. */
+    CASE,
+    /** {@code format}/{@code join}: offsets are not recoverable, the result is whole-tainted. */
+    FORMAT,
+    /** {@code repeat(n)}: the receiver laid down {@code a} times, each copy {@code b} long. */
+    REPEAT,
+    /** {@code split}: one receiver became {@code a} pieces. */
+    SPLIT,
+    /** A decode (Base64/URL/charset round trip): the decoded text is attacker data again. */
+    DECODE,
+    /** An encode: the result keeps the flow and gains an encoding shape. */
+    ENCODE,
+    /** A plain reference: a copy or a hand-off that does not change the text. */
+    KEEP
   }
 
   /**
@@ -601,6 +695,76 @@ public final class TaintBridge {
 
   public static void removeObserver(SinkObserver observer) {
     OBSERVERS.remove(observer);
+  }
+
+  /**
+   * Registers a propagation-event observer. Startup-only: the array is copied on each call so a
+   * thread walking it never sees a concurrent mutation.
+   *
+   * @param observer the observer, or null (a no-op)
+   * @since 1.2.0
+   */
+  public static void addPropagationObserver(PropagationObserver observer) {
+    if (observer == null) {
+      return;
+    }
+    java.util.ArrayList<PropagationObserver> current = PROPS;
+    java.util.ArrayList<PropagationObserver> next =
+        current == null
+            ? new java.util.ArrayList<PropagationObserver>(2)
+            : new java.util.ArrayList<PropagationObserver>(current);
+    next.add(observer);
+    PROPS = next;
+  }
+
+  /** Removes a propagation-event observer; unknown observers are ignored. */
+  public static void removePropagationObserver(PropagationObserver observer) {
+    java.util.ArrayList<PropagationObserver> current = PROPS;
+    if (current == null || observer == null) {
+      return;
+    }
+    java.util.ArrayList<PropagationObserver> next =
+        new java.util.ArrayList<PropagationObserver>(current.size());
+    for (int i = 0; i < current.size(); i++) {
+      if (current.get(i) != observer) {
+        next.add(current.get(i));
+      }
+    }
+    PROPS = next.isEmpty() ? null : next;
+  }
+
+  /** Whether any propagation observer is registered (the guard the advice-free path reads). */
+  public static boolean hasPropagationObservers() {
+    return PROPS != null;
+  }
+
+  /**
+   * Reports one propagation step to every registered observer.
+   *
+   * <p>Called from the propagation helpers, never from woven advice, so an observer that throws
+   * must not break the application: the loop stops at the first failure and left the marks already
+   * written untouched.
+   *
+   * @param op the kind of edit
+   * @param from the value it derived from, or null
+   * @param result the value it produced
+   * @param a the first numeric operand, or 0
+   * @param b the second numeric operand, or 0
+   * @since 1.2.0
+   */
+  public static void firePropagation(OpKind op, Object from, Object result, int a, int b) {
+    java.util.ArrayList<PropagationObserver> observers = PROPS;
+    if (observers == null || result == null) {
+      return;
+    }
+    for (int i = 0; i < observers.size(); i++) {
+      try {
+        observers.get(i).onPropagation(op, from, result, a, b);
+      } catch (Throwable ignored) {
+        // an observer failure must never change what the application sees
+        return;
+      }
+    }
   }
 
   /** Re-entrancy guard for advice that runs inside {@code String} / {@code StringBuilder}. */
@@ -1417,6 +1581,27 @@ public final class TaintBridge {
   }
 
   /**
+   * {@link #setRanges} plus one propagation event. The extra arguments describe the edit so a
+   * {@link PropagationObserver} can record the step; the marks themselves are written exactly as
+   * {@code setRanges} writes them.
+   *
+   * @param value the value the edit produced
+   * @param ranges its slices
+   * @param op the kind of edit
+   * @param from the value it derived from, or null
+   * @param a the first numeric operand, or 0
+   * @param b the second numeric operand, or 0
+   * @since 1.2.0
+   */
+  static void setRanges(
+      Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
+    setRanges(value, ranges);
+    if (PROPS != null) {
+      firePropagation(op, from, value, a, b);
+    }
+  }
+
+  /**
    * Records {@code value} as an eviction candidate under its single source label.
    *
    * <p>Only single-source values are candidates: a multi-source value is the sole witness of the
@@ -1515,6 +1700,26 @@ public final class TaintBridge {
   }
 
   /**
+   * {@link #setRangesBounded} plus one propagation event; see {@link #setRanges(Object,
+   * ArrayList, OpKind, Object, int, int)}.
+   *
+   * @param value the value the edit produced
+   * @param ranges its slices
+   * @param op the kind of edit
+   * @param from the value it derived from, or null
+   * @param a the first numeric operand, or 0
+   * @param b the second numeric operand, or 0
+   * @since 1.2.0
+   */
+  static void setRangesBounded(
+      Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
+    setRangesBounded(value, ranges);
+    if (PROPS != null) {
+      firePropagation(op, from, value, a, b);
+    }
+  }
+
+  /**
    * The most ranges kept on one value before they are coalesced. This is the ASan lesson applied
    * to intervals: the shadow is bounded. A statement or JSON body assembled from many request
    * parts otherwise accumulates one slice per part forever, which both slows every later lookup and
@@ -1556,6 +1761,26 @@ public final class TaintBridge {
       folded = coalesce(folded);
     }
     top.marks.put(value, folded);
+  }
+
+  /**
+   * {@link #addRanges} plus one propagation event; see {@link #setRanges(Object, ArrayList, OpKind,
+   * Object, int, int)}.
+   *
+   * @param value the value the edit produced
+   * @param ranges the slices it gained
+   * @param op the kind of edit
+   * @param from the value it derived from, or null
+   * @param a the first numeric operand, or 0
+   * @param b the second numeric operand, or 0
+   * @since 1.2.0
+   */
+  static void addRanges(
+      Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
+    addRanges(value, ranges);
+    if (PROPS != null) {
+      firePropagation(op, from, value, a, b);
+    }
   }
 
   /**

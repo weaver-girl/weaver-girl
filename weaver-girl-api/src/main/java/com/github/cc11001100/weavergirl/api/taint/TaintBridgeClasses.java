@@ -53,6 +53,16 @@ public final class TaintBridgeClasses {
     PREFIX + "TaintBridge$WidestFirst.class",
     PREFIX + "TaintBridge$ByWindow.class",
     PREFIX + "TaintBridge$SinkObserver.class",
+    // Propagation-event observers are a plugin-facing slot the bridge's own advice calls
+    // (firePropagation takes an OpKind), so the observer interface and its closed vocabulary are
+    // resolved from the bootstrap loader at the same moment the bridge's inlined advice runs.
+    PREFIX + "TaintBridge$PropagationObserver.class",
+    PREFIX + "TaintBridge$OpKind.class",
+    // The propagation-event seam: the observer interface and the op vocabulary are in the bridge's
+    // constant pool (firePropagation references both), so a woven advice path that resolves them
+    // through the bootstrap loader must find them beside the bridge.
+    PREFIX + "TaintBridge$PropagationObserver.class",
+    PREFIX + "TaintBridge$OpKind.class",
     // The pluggable store SPI and the bridge's own default backend: the default backend is an
     // anonymous class of the bridge, created in its static init, so both must be resolvable there.
     PREFIX + "TaintBridge$TaintStore.class",
