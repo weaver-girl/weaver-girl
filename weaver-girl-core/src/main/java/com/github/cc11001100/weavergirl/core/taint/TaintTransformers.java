@@ -46,6 +46,15 @@ public final class TaintTransformers {
           .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("strip")))
           .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("stripLeading")))
           .visit(Advice.to(TaintAdvice.StringTrimAdvice.class).on(named("stripTrailing")))
+          // indent(n) rewrites line starts: a clean prefix per line moves by the added spaces, so
+          // the window is not a plain trim. Whole-value inheritance keeps the flow (the offsets
+          // are not recoverable from the arguments alone); before this it kept none.
+          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("indent")))
+          // stripIndent removes a common leading run it computes internally; same reasoning.
+          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("stripIndent")))
+          // translateEscapes backslash-decodes the receiver in place: the decoded text is the
+          // attacker's data rendered, so it inherits the whole receiver.
+          .visit(Advice.to(TaintAdvice.StringDerivedAdvice.class).on(named("translateEscapes")))
           // repeat(n) lays the receiver down n times: each copy re-uses the receiver's slices at a
           // shifted offset, so the rebuild is exact rather than a whole-result stamp. Java 11+.
           .visit(
