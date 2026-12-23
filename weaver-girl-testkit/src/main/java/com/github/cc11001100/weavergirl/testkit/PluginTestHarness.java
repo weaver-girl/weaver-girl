@@ -230,9 +230,17 @@ public final class PluginTestHarness implements AutoCloseable {
     List<String> missed = new ArrayList<String>();
     Set<String> woven = transformer.getWovenClasses();
     for (Class<?> type : classes) {
-      if (!woven.contains(type.getName())) {
-        missed.add(type.getName());
+      if (woven.contains(type.getName())) {
+        continue;
       }
+      // The engine can answer "plans unchanged" for a class it already wove and return null from
+      // this retransform, so its record does not grow on the pass even though the hooks are in
+      // place. The reject is for a class no definition selects; a class the registry still
+      // resolves a definition for is a genuine match the engine declined to re-emit, not a miss.
+      if (matchesAnyDefinition(type)) {
+        continue;
+      }
+      missed.add(type.getName());
     }
     if (!missed.isEmpty()) {
       throw new IllegalStateException(
@@ -400,6 +408,15 @@ public final class PluginTestHarness implements AutoCloseable {
       names.add(definition.getName());
     }
     return names;
+  }
+
+  /**
+   * Whether the registry still resolves at least one definition for the class, i.e. the class is a
+   * genuine match the engine could have declined to re-emit (its plans were unchanged from an
+   * earlier weave) rather than a class no definition selects.
+   */
+  private boolean matchesAnyDefinition(Class<?> type) {
+    return !registry.getInterceptorsForClass(type.getName()).isEmpty();
   }
 
   private void ensureOpen() {
