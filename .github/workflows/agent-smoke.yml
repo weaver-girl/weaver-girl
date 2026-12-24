@@ -52,9 +52,14 @@ jobs:
       - name: Cache Maven packages
         uses: actions/cache@v6
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-m2-
+
+      - name: Warm the Maven wrapper distribution
+        uses: ./.github/actions/warm-maven-wrapper
 
       - name: Build packaged agent jar (JDK 17, 1.8 bytecode)
         run: ./mvnw -B -pl weaver-girl-agent -am package -DskipTests
@@ -118,9 +123,14 @@ jobs:
       - name: Cache Maven packages
         uses: actions/cache@v6
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-m2-
+
+      - name: Warm the Maven wrapper distribution
+        uses: ./.github/actions/warm-maven-wrapper
 
       - name: Build the agent distribution
         run: |
@@ -178,9 +188,14 @@ jobs:
       - name: Cache Maven packages
         uses: actions/cache@v6
         with:
-          path: ~/.m2/repository
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-m2-
+
+      - name: Warm the Maven wrapper distribution
+        uses: ./.github/actions/warm-maven-wrapper
 
       - name: Build + install all modules to local repo
         # install (not package) so weaver-girl-api/core/plugins JARs land in the
@@ -206,6 +221,26 @@ jobs:
           # could not see. run-sample.sh passes the same file.
           SAMPLE_CONFIG="weaver-girl-sample/src/main/resources/weaver-sample.yml"
           APP_LOG=/tmp/sample-attach.log
+          # When an assertion fails, `set -e` exits silently with "exit code 1". That is
+          # exactly what made 60 red runs unreadable: no log said WHICH assertion broke, so
+          # "interception never fired" and "sampling dropped the events" looked identical.
+          # Dump the evidence the assertions were reading before letting the job fail.
+          dump_evidence() {
+            echo "::group::agent app log (tail)"
+            tail -250 "$APP_LOG" 2>/dev/null || echo "(no app log)"
+            echo "::endgroup::"
+            echo "::group::/metrics (weavergirl lines)"
+            curl -s --max-time 5 http://localhost:9400/metrics | grep -iE '^weavergirl' || echo "(no metrics)"
+            echo "::endgroup::"
+            echo "::group::/stats"
+            curl -s --max-time 5 http://localhost:9402/stats || echo "(no stats)"
+            echo "::endgroup::"
+          }
+          fail() {
+            echo "SMOKE ASSERTION FAILED: $1" >&2
+            dump_evidence
+            exit 1
+          }
           # Non-default ports so a stray local service can't shadow the sample.
           java -Dsample.port=18080 \
                -javaagent:"$AGENT_JAR"=metricsPort=9400,healthPort=9401,diagnosticsPort=9402,config="$SAMPLE_CONFIG" \
@@ -225,8 +260,10 @@ jobs:
             [ "$code" != "000" ] && [ -n "$code" ] && break
             sleep 1
           done
-          curl -sf http://localhost:9401/health | grep -q '"status":"UP"'
-          curl -sf http://localhost:9401/ready  | grep -q '"status":"READY"'
+          curl -sf http://localhost:9401/health | grep -q '"status":"UP"' \
+            || fail "agent /health did not report UP (the agent never came up)"
+          curl -sf http://localhost:9401/ready  | grep -q '"status":"READY"' \
+            || fail "agent /ready did not report READY"
           # 3) POSITIVE interception assertion: drive servlet traffic and verify the
           #    agent actually intercepted it. The servlet plugin publishes a "request"
           #    InterceptorEvent on every HttpServlet.service() call, which the
@@ -237,19 +274,44 @@ jobs:
           for ep in /users /health /users; do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080$ep)
             echo "GET $ep -> $code"
+            [ "$code" = "200" ] || fail "GET $ep returned $code, the sample is not serving"
           done
           sleep 2
-          curl -sf http://localhost:9400/metrics | grep -qE '^weavergirl_operation_duration_ms_count\{plugin="servlet"\} [1-9]'
-          curl -sf http://localhost:9402/stats   | grep -q '"interceptorInvocationCount"'
+          # The servlet counter only advances when a request is SAMPLED. Under adaptive
+          # sampling a healthy-looking but burdened app raises its rate to maxRate/2 (1/50)
+          # and three requests are all dropped -- the exact way this job went red for 60
+          # runs while interception was working perfectly. So distinguish the two causes:
+          # counter 0 with errors 0 and no sampling churn is "not woven"; counter 0 with
+          # either of those is "woven but sampled away".
+          curl -sf http://localhost:9400/metrics | grep -qE '^weavergirl_operation_duration_ms_count\{plugin="servlet"\} [1-9]' \
+            || fail "no servlet samples: interception is not reaching the Prometheus exporter"
+          curl -sf http://localhost:9402/stats   | grep -q '"interceptorInvocationCount"' \
+            || fail "/stats has no interceptorInvocationCount"
           # ByteBuddy must resolve in the isolated AgentClassLoader, not the system loader.
-          curl -sf http://localhost:9402/stats   | grep -q '"byteBuddyClassLoader":"AgentClassLoader"'
+          curl -sf http://localhost:9402/stats   | grep -q '"byteBuddyClassLoader":"AgentClassLoader"' \
+            || fail "ByteBuddy resolved outside the isolated AgentClassLoader"
+          # The sample's startup deliberately throws (TargetService.riskyOperation). Those are
+          # TARGET exceptions, not hook failures, so they must not move the interceptor error
+          # counter: counting them fed getPressureFactor an "error ratio" of ordinary application
+          # behaviour, raised the sampling rate and silently stopped interception. A non-zero count
+          # here therefore means either a hook really threw or that regression came back.
+          curl -sf http://localhost:9400/metrics | grep -qE '^weavergirl_agent_interceptor_errors_total 0$' \
+            || fail "interceptor error count is non-zero: business exceptions are being counted as hook failures"
+          # ...and nothing should have escalated the sampling rate on this healthy run.
+          if grep -qiE 'High load detected|Sampling rate changed' "$APP_LOG"; then
+            grep -iE 'High load detected|Sampling rate changed' "$APP_LOG" >&2
+            fail "adaptive sampling churned during a healthy sample run"
+          fi
           # 4) The three hook modes the sample advertises. Each prints its own marker on a call
           #    to TargetService, made at startup before Jetty binds. A missing marker means a
           #    mode silently did nothing — the failure a plain "HTTP 200" cannot show, and one
           #    that an ignore-prefix or annotation-identity regression reintroduces.
-          grep -q '\[LOG\] Before greet' "$APP_LOG"
-          grep -q '\[YAML\] Before greet' "$APP_LOG"
-          grep -q '\[ANNOTATION\] Before greet' "$APP_LOG"
+          grep -q '\[LOG\] Before greet' "$APP_LOG" \
+            || fail "the programmatic hook never fired"
+          grep -q '\[YAML\] Before greet' "$APP_LOG" \
+            || fail "the YAML-configured hook never fired"
+          grep -q '\[ANNOTATION\] Before greet' "$APP_LOG" \
+            || fail "the annotation-scan hook never fired"
           echo "Hook modes verified: programmatic, annotation and YAML all fired."
           echo "Interception verified: servlet events recorded, invocation count advancing."
           kill "$APP_PID" 2>/dev/null || true
