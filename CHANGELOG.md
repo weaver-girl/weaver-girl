@@ -37,6 +37,17 @@ sample 的 `TargetService.riskyOperation()` 是演示用的故意抛异常，启
 `InterceptAdviceTest`（47 项，含 `onMethodExit_withThrowable_*`）、`HookTelemetryTest`、
 `InterceptorMetricsTest`、`GracefulDegradationManagerTest`、`SamplingIntegrationTest` 共 106 项 0 失败。
 
+smoke 流程本身也补了三处——历史 12 次红运行里，除了上面这条确定性缺陷，还有两类问题让红运行既难查也白挂：
+
+- **断言失败没有任何诊断输出。** 所有断言都是 `set -e` 下的裸 `grep -q`，红了只留一句
+  `Process completed with exit code 1`，导致「根本没织入」与「织入了但被采样丢光」在日志里长得一模一样。
+  现在每条断言带自己的失败信息，失败时先 dump app 日志尾部、`/metrics` 的 weavergirl 行与 `/stats` 再退出。
+- **把被修掉的量补成断言。** 新增 `weavergirl_agent_interceptor_errors_total 0`（正是本次修复动了的那条指标）
+  与「不得出现 `High load detected` / `Sampling rate changed`」两条，让这类降级再发生时不至于把第一断言的样本悄悄吃掉。
+- **`./mvnw` 冷启动下载 Maven 偶发失败。** 12 次红里有 7 次死在 `wget: Failed to fetch .../apache-maven-3.10.3-bin.zip`，
+  还没跑任何构建步骤，全部 job 在同一秒一起红。新增 composite action `.github/actions/warm-maven-wrapper`（5 次重试，
+  实测前两次失败第三次成功、连续失败则退出 1），并把 `~/.m2/wrapper` 纳入 Maven 缓存，冷缓存之外每次运行都是空操作。
+
 ---
 
 ## Unreleased — 长变形链的污点存储：`setRanges` 绕过了 marks 上限，30k append 钉住 446 MB（2026-12-23）
