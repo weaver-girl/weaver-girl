@@ -202,6 +202,19 @@ public class SampleApplication {
    * Servlet that handles user CRUD operations. The Servlet plugin should intercept service() calls.
    */
   static class UserServlet extends HttpServlet {
+    /**
+     * The servlet plugin hooks {@code HttpServlet.service}, the dispatch entry the container
+     * calls, so a servlet that only overrides {@code doGet} has no {@code service} bytecode for the
+     * plugin to weave and never shows up as intercepted. Overriding it (and delegating to
+     * {@code super.service}) is the shape every framework servlet uses, and it is what makes this
+     * sample prove the servlet plugin actually fires.
+     */
+    @Override
+    protected void service(HttpServletRequest req, HttpServletResponse resp)
+        throws javax.servlet.ServletException, java.io.IOException {
+      super.service(req, resp);
+    }
+
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) {
       try {
@@ -256,6 +269,13 @@ public class SampleApplication {
 
   /** Simple health check servlet. */
   static class HealthServlet extends HttpServlet {
+    /** See {@link UserServlet#service}: the plugin hooks {@code service}, so this overrides it. */
+    @Override
+    protected void service(HttpServletRequest req, HttpServletResponse resp)
+        throws javax.servlet.ServletException, java.io.IOException {
+      super.service(req, resp);
+    }
+
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) {
       try {

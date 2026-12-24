@@ -680,8 +680,17 @@ public class InterceptAdvice {
       // set a return value via setReturnValue(); initReturnValue() would clobber it with the
       // (null) default return slot that ByteBuddy left behind for the skipped body, so only
       // initialize when nothing has been overridden yet.
+      //
+      // The throwable is the TARGET method throwing, not a hook failing. It must not touch the
+      // interceptor error counters: those describe hook health, and a target method throwing is
+      // ordinary application behaviour (a validation failure, a deliberate demo exception) that a
+      // healthy deployment sees on a fraction of its requests. Counting it there fed
+      // AgentStatus.getPressureFactor an "error ratio" of application exceptions, which pushed
+      // graceful degradation into raising the sampling rate (1/50) and silently dropping
+      // interception on a perfectly healthy app. A hook that actually throws is counted where it
+      // happens, by HookTelemetry.record(def.getName(), false, hookStart), which is the production
+      // writer of those counters.
       if (throwable != null) {
-        InterceptorHolder.incrementInterceptorErrorCount();
         context.setThrowable(throwable);
       } else if (!context.isReturnOverridden()) {
         context.initReturnValue(returnValue);

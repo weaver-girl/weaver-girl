@@ -154,6 +154,21 @@ class AgentStatusTest {
     assertEquals(0.9, status.getPressureFactor(), 0.0);
   }
 
+  /**
+   * The global error counter means "a hook threw", so a failed hook callback is what feeds it.
+   * A target method throwing must NOT reach it: that is ordinary application behaviour, and
+   * counting it made a healthy deployment report high pressure, raise its sampling rate and
+   * silently stop intercepting. See the {@code InterceptAdvice} exit path for the writer this
+   * fixes.
+   */
+  @Test
+  void aFailedHookCallbackCountsAsAnInterceptorError() {
+    status.recordInterceptorInvocation("probe-hook", false, 1_000L);
+    status.recordInterceptorInvocation("probe-hook", true, 1_000L);
+
+    assertEquals(1, status.getInterceptorErrorCount(), "one failed callback, one error counted");
+  }
+
   @Test
   void getPressureFactor_returnsHighWhenSlowRatioExceedsThreshold() {
     for (int i = 0; i < 7; i++) {

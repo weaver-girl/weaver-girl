@@ -4,6 +4,41 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — 业务异常被当成钩子失败，自适应降级把采样率抬到 1/50（2026-12-25）
+
+`agent-smoke.yml` 的 Jetty/H2 job 60 次全红，而 `ci.yml` 一直绿。不是抖动，是确定性缺陷：
+
+- 断言 `weavergirl_operation_duration_ms_count{plugin="servlet"}` 有样本值，实测只有 HELP/TYPE。
+- 逐层探针确认 servlet 类**确实被织入**、`HttpServlet.service` **确实被 hook**、
+  `dispatch` 拿到 2 条定义（`hasStandardDefs=true`、`pushed=2`），但 `before` 从未执行。
+- 最后一层探针打出 `sampled=false rate=50`：**采样率被抬到了 1/50**，3 次请求全被丢弃。
+
+根因在 `InterceptAdvice` 的 exit 路径：`if (throwable != null) incrementInterceptorErrorCount()`。
+这里的 `throwable` 是**目标方法自己抛出**，不是钩子抛出——但两者写进了同一个全局计数器。
+sample 的 `TargetService.riskyOperation()` 是演示用的故意抛异常，启动阶段 11 次异常 / 76 次调用
+= 14% > 10% 阈值，`AgentStatus.getPressureFactor()` 返回 0.9，
+`GracefulDegradationManager.updateSamplingPressure(0.9)` 把采样率从 1 抬到 `maxRate/2 = 50`。
+
+修复（两层，语义归位而非打补丁）：
+
+- **`InterceptAdvice` 不再在 exit 增错误计数。** 目标方法抛异常是普通业务行为
+  （校验失败、演示异常），健康部署里本来就会占一定比例，不能算钩子健康度。
+- **`AgentStatus.recordInterceptorInvocation(name, success, duration)` 成为错误计数的唯一写入点。**
+  它是每个钩子回调的唯一汇聚处，`success=false` 就是「钩子抛了」，语义准确；而且
+  telemetry 关闭时 `HookTelemetry.record` 也走这条路径，不会漏记。
+  这同时让 `weavergirl_agent_interceptor_errors_total`（文档写作「拦截器抛异常次数」）名副其实。
+
+实测同一个 smoke 脚本（本机原端口被 docker 占用，换 28080/29400-29402 跑同一套断言）：
+`weavergirl_operation_duration_ms_count{plugin="servlet"} 3`、`interceptorErrorCount=0`（原 11）、
+`High load detected` 0 次、`Sampling rate changed` 0 次；`/ready`、`/stats` 的
+`byteBuddyClassLoader`、三种 hook 模式（`[LOG]/[YAML]/[ANNOTATION] Before greet`）全部 PASS。
+
+回归新增：`AgentStatusTest.aFailedHookCallbackCountsAsAnInterceptorError`。
+`InterceptAdviceTest`（47 项，含 `onMethodExit_withThrowable_*`）、`HookTelemetryTest`、
+`InterceptorMetricsTest`、`GracefulDegradationManagerTest`、`SamplingIntegrationTest` 共 106 项 0 失败。
+
+---
+
 ## Unreleased — 长变形链的污点存储：`setRanges` 绕过了 marks 上限，30k append 钉住 446 MB（2026-12-23）
 
 一次「同一个字符串被反复操作」是 IAST 最典型的形态。实测发现底座的 per-scope marks 表在两步之间

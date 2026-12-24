@@ -133,11 +133,21 @@ public class AgentStatus implements AgentStatusView {
   /**
    * Record an interceptor invocation (success or failure) and its duration.
    *
+   * <p>This is the single funnel every hook callback reports through, so a failed callback is
+   * what drives the process-wide {@code interceptorErrorCount}: the metric means "a hook threw".
+   * The advice cannot make that distinction — the exit advice sees the <em>target method's</em>
+   * throwable, which is ordinary application behaviour — so the count is fed here instead, where
+   * {@code success} is already the hook's own outcome. See {@link #getPressureFactor()} for what
+   * the wrong attribution cost.
+   *
    * @param name the interceptor definition name (the hook point)
    * @param success whether the interceptor callback completed without throwing
    * @param durationNanos wall-clock time spent inside the interceptor callback
    */
   public void recordInterceptorInvocation(String name, boolean success, long durationNanos) {
+    if (!success) {
+      interceptorErrorCount.incrementAndGet();
+    }
     // get first: on the steady state the entry exists and this avoids the lambda call that
     // computeIfAbsent makes even when the key is present. The lambda is only reached on a
     // hook's first invocation.
