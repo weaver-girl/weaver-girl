@@ -141,10 +141,30 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up JDK ${{ matrix.java }}
+        id: setup
+        continue-on-error: true
         uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.java }}
           distribution: temurin
+
+      # Same hazard as agent-smoke's bare-attach row: a JDK missing from the runner's toolcache
+      # is resolved against Temurin's API, and on 2026-12-24 api.adoptium.net took itself
+      # offline, failing the JDK 8 row while 11/17/21 (toolcache hits) passed. Retry on Zulu,
+      # a different host, so the JDK-version signal survives a vendor outage.
+      - name: Fall back to Zulu ${{ matrix.java }}
+        id: retry
+        if: steps.setup.outcome == 'failure'
+        uses: actions/setup-java@v6
+        with:
+          java-version: ${{ matrix.java }}
+          distribution: zulu
+
+      - name: Fail if no JDK of this version could be provisioned
+        if: steps.setup.outcome == 'failure' && steps.retry.outcome != 'success'
+        run: |
+          echo "::error::Neither temurin nor zulu could provide JDK ${{ matrix.java }}"
+          exit 1
 
       - name: Download agent JAR
         uses: actions/download-artifact@v8

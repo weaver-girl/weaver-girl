@@ -66,15 +66,37 @@ jobs:
 
       - name: Set up JDK ${{ matrix.java }} (${{ matrix.distribution }}) (run)
         id: runjdk
+        continue-on-error: true
         uses: actions/setup-java@v6
         with:
           java-version: ${{ matrix.java }}
           distribution: ${{ matrix.distribution }}
 
+      # A JDK that is not in the runner's toolcache has to be resolved against the vendor's
+      # API, and a vendor API outage then fails the row before a single command runs — on
+      # 2026-12-24 api.adoptium.net answered "API temporarily offline" for JDK 8 and took this
+      # row (and the CI matrix's JDK 8 row) down while every other JDK passed. Zulu is a
+      # different host, so a Zulu of the same version keeps the JDK-version signal alive; the
+      # row still reports a warning so the lost vendor coverage is visible, not silent.
+      - name: Fall back to Zulu ${{ matrix.java }} when the vendor API is unavailable
+        id: runjdk-fallback
+        if: steps.runjdk.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/setup-java@v6
+        with:
+          java-version: ${{ matrix.java }}
+          distribution: zulu
+
+      - name: Fail if no JDK of this version could be provisioned
+        if: steps.runjdk.outcome == 'failure' && steps.runjdk-fallback.outcome != 'success'
+        run: |
+          echo "::error::Neither ${{ matrix.distribution }} nor zulu could provide JDK ${{ matrix.java }}"
+          exit 1
+
       - name: Compile bare target + attach agent
         env:
-          RUN_JAVA: ${{ steps.runjdk.outputs.path }}/bin/java
-          RUN_JAVAC: ${{ steps.runjdk.outputs.path }}/bin/javac
+          RUN_JAVA: ${{ steps.runjdk.outputs.path || steps.runjdk-fallback.outputs.path }}/bin/java
+          RUN_JAVAC: ${{ steps.runjdk.outputs.path || steps.runjdk-fallback.outputs.path }}/bin/javac
         run: |
           set -e
           AGENT_JAR=$(ls weaver-girl-agent/target/weaver-girl-agent-*.jar | grep -vE 'sources|javadoc|attach-cli|original' | head -1)
