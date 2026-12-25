@@ -411,10 +411,11 @@ public final class TaintPropagation {
     }
     int length = result.length();
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+    // collectSources asks the number registry for every leaf it reaches (a container's elements
+    // are its leaves), so the per-argument second pass this method used to run was pure
+    // duplication: on a format with N values it re-walked the array and re-probed the three
+    // arithmetic registries for every position (measured on the JMH format case).
     collectSources(out, args, length);
-    for (Object arg : args) {
-      collectNumberSources(out, arg, length);
-    }
     if (!out.isEmpty()) {
       TaintBridge.setRanges(result, out, TaintBridge.OpKind.FORMAT, null, 0, 0);
     }
@@ -438,7 +439,6 @@ public final class TaintPropagation {
     if (sources != null) {
       for (Object source : sources) {
         collectSources(out, source, length);
-        collectNumberSources(out, source, length);
       }
     }
     if (!out.isEmpty()) {
