@@ -942,6 +942,28 @@
                             </arguments>
                         </configuration>
                     </execution>
+                    <!-- Packaged-plugin gate: every capability jar in target/plugins must carry
+                         its META-INF/weaver-girl-plugin.properties, and it must agree with the
+                         plugin it describes (name, apiVersion, filtered project version). The
+                         jars are built by sibling modules and copied by copy-plugins above, so a
+                         plugin module that loses its metadata file or its resource filtering
+                         passes its own tests and is caught only here. verify runs one phase
+                         after copy-plugins (package), so the jars exist by then. -->
+                    <execution>
+                        <id>check-plugin-metadata</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>python3</executable>
+                            <workingDirectory>${maven.multiModuleProjectDirectory}</workingDirectory>
+                            <arguments>
+                                <argument>scripts/check-plugin-metadata.py</argument>
+                                <argument>${project.build.directory}/plugins</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
             <plugin>

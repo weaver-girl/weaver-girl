@@ -60,7 +60,11 @@ META-INF/weaver-girl-plugin.properties
 
 The loader refuses a jar whose `apiVersion` is newer than the running agent, and
 a jar whose `minimumAgentVersion` is not met. Jars that declare neither are
-loaded unchecked, which is how the built-in jars ship.
+loaded unchecked. Every built-in jar declares both: the file is generated from
+each module's source by `scripts/gen-plugin-metadata.py`, and
+`scripts/check-plugin-metadata.py` fails the agent build when a packaged jar's
+file disagrees with the plugin it describes or still carries an unresolved
+`${project.version}`.
 
 Rule of thumb:
 

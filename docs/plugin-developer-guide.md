@@ -644,7 +644,7 @@ public String[] requires() {
 
 ### Declaring the contract you built against
 
-Put this next to the SPI file. `plugin.apiVersion` is the `WeaverPlugin.API_VERSION` you compiled against; the loader compares it with the running agent's and refuses the jar when the agent is older, instead of letting it fail halfway through `init`. Leave it out and the jar is loaded unchecked, which is how the built-in jars ship.
+Put this next to the SPI file. `plugin.apiVersion` is the `WeaverPlugin.API_VERSION` you compiled against; the loader compares it with the running agent's and refuses the jar when the agent is older, instead of letting it fail halfway through `init`. Leave it out and the jar is loaded unchecked — fine for a plugin you control, but never for one you ship to someone else. The built-in jars all carry the file: it is generated from each module's own source by `scripts/gen-plugin-metadata.py`, and `scripts/check-plugin-metadata.py` fails the build when a packaged jar's file disagrees with the plugin it describes.
 
 ```
 META-INF/weaver-girl-plugin.properties

@@ -91,6 +91,15 @@
     </dependencies>
 
     <build>
+        <resources>
+            <!-- The generated plugin metadata names ${project.version}; filtering resolves it on
+                 the way into the jar, so a release bump edits nothing but the root pom. Binary
+                 assets are left alone so a filter pass can never rewrite them. -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+            </resource>
+        </resources>
         <plugins>
             <!-- A capability jar is loaded beside the agent, not inside it, so it cannot see the
                  org.slf4j the agent shades away. Relocate it to the same prefix the agent uses, and
