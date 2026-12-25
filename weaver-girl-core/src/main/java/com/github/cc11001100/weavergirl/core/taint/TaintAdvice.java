@@ -1137,7 +1137,16 @@ public final class TaintAdvice {
         if (self instanceof CharSequence && args[0] instanceof CharSequence) {
           // The builder's text is the argument's text, one-for-one: keep the argument's slices
           // instead of stamping the whole builder, so a clean prefix stays clean.
-          TaintPropagation.propagateSliceCopy((CharSequence) self, (CharSequence) args[0]);
+          //
+          // A {String,StringBuilder,StringBuffer} constructor copies its argument by calling the
+          // builder's own woven {@code append}, which already wrote exactly these slices onto the
+          // value being constructed. The exit advice then describes the same edit a second time.
+          // Skipping it while the value already carries slices keeps one event per real operation:
+          // measured before the skip, {@code new StringBuilder(sb).toString()} reported
+          // [APPEND, KEEP, KEEP] for two operations, and now [APPEND, KEEP].
+          if (!TaintBridge.hasAnyMark(self)) {
+            TaintPropagation.propagateSliceCopy((CharSequence) self, (CharSequence) args[0]);
+          }
         }
       } catch (Throwable ignored) {
         // a container constructor must never fail

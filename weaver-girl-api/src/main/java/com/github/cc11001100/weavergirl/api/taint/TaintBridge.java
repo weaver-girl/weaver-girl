@@ -1548,7 +1548,36 @@ public final class TaintBridge {
     return out;
   }
 
+  /**
+   * Installs {@code ranges} on {@code value}.
+   *
+   * <p>A write of a slice set the value already carries exactly is skipped: it would store the
+   * same coverage again, and a store keyed on the write would see one logical edit twice —
+   * {@code new StringBuilder(sb)} runs the woven {@code append} inside its constructor (writing
+   * the slices) and then the container constructor advice describes the same edit from its exit.
+   *
+   * <p>The comparison is per-slice and stops at the first difference. It only runs when the value
+   * already carries marks, which is the case the duplicate comes from; a first write on a value
+   * costs the map lookup it always did.
+   */
   static void setRanges(Object value, ArrayList<Range> ranges) {
+    setRangesChanged(value, ranges);
+  }
+
+  /**
+   * {@link #setRanges} that also answers whether the stored marks changed.
+   *
+   * <p>The event-carrying overloads use this to keep a store's flow graph honest: a helper that
+   * ends in a plain write still has to report the edit it performed exactly once, while the
+   * second description of one edit (the container constructor re-stating what the woven
+   * {@code append} in its body already wrote) must not add a second node. See {@link
+   * #reportsEdit}.
+   *
+   * @param value the value whose slices are being installed
+   * @param ranges the new slice set, or null/empty to clear
+   * @return true when the stored slice set differs from what it was
+   */
+  static boolean setRangesChanged(Object value, ArrayList<Range> ranges) {
     // The scope is fetched on the call site, not through top(): top() returns null when the stack
     // is empty, and C2 compiles a request-free startup with "the result is always null". The first
     // populated request then hits a null_assert_or_unreached0 trap (measured: this method made
@@ -1556,12 +1585,17 @@ public final class TaintBridge {
     // the compiler the non-null fact directly instead of a nullable parameter it has to trust.
     ArrayDeque<Scope> stack = STACK.get();
     if (stack.isEmpty() || value == null) {
-      return;
+      return false;
     }
     Scope top = stack.peekFirst();
     if (ranges == null || ranges.isEmpty()) {
-      top.marks.remove(value);
-      return;
+      return top.marks.remove(value) != null;
+    }
+    if (rangesSame(top.marks.get(value), ranges)) {
+      // The value already carries exactly this slice set: the second description of one edit adds
+      // nothing, so no put and no eviction work. Only values that already carry marks reach the
+      // comparison (rangesSame answers false on null), so a first write costs what it always did.
+      return false;
     }
     // A deformation chain writes one intermediate value per step through here (append/concat/sub
     // advice), and without a cap on this entry the intermediates are exactly what pins hundreds of
@@ -1571,13 +1605,88 @@ public final class TaintBridge {
     // reclaim cannot make room, by evicting the least likely-needed mark: one that carries one
     // source whose label another entry still carries.
     int cap = MAX_MARKS_PER_SCOPE;
-    if (cap > 0 && top.marks.size() >= cap && !top.marks.containsKey(value)) {
-      if (!reclaimMarkSpace(top, cap)) {
-        evictOneRedundantMark(top);
-      }
+    if (cap != 0 && top.marks.size() >= cap && !top.marks.containsKey(value)) {
+      makeMarkSpace(top, cap);
     }
     top.marks.put(value, ranges);
     rememberEvictable(top, value, ranges);
+    return true;
+  }
+
+  /**
+   * Reclaim past {@code cap} so one more entry fits: merge same-source intermediates first, and
+   * only when that cannot make room evict the one mark whose label another entry still carries.
+   *
+   * <p>Split out of {@link #setRangesChanged} to keep that method's body inlineable; it used to
+   * carry this cold branch inline, and the resulting 143-byte body cost every hot append an
+   * un-inlined call (see the note there).
+   */
+  private static void makeMarkSpace(Scope top, int cap) {
+    if (!reclaimMarkSpace(top, cap)) {
+      evictOneRedundantMark(top);
+    }
+  }
+
+  /**
+   * Whether a write by this advice frame should be reported as one flow step.
+   *
+   * <p>A reported step is the whole point of the seam: a store builds its flow graph from these
+   * events, and a write that is never reported leaves the chain with a missing edge. But an
+   * event per <em>write</em> is wrong in two ways, and both are real (measured, see
+   * {@code docs/string-reentry-chains.md}):
+   *
+   * <ul>
+   *   <li>Two writers describe the same edit. {@code new StringBuilder(sb).toString()} runs the
+   *       woven {@code append} inside the constructor, then the constructor advice describes the
+   *       copy from its exit: two operations, three events. The second description changed
+   *       nothing ({@code changed == false}) and is on the <em>same</em> value, so it is dropped.
+   *   <li>The JDK does not always allocate. {@code String.trim()} with nothing to trim returns
+   *       the receiver itself, and "no change" is then a true statement about the slices yet the
+   *       call really happened. Those are the {@code value == from} frames, and they are kept.
+   * </ul>
+   *
+   * <p>So the rule is: report when the slices changed, or when the edit happened in place on the
+   * same marked value. Neither condition alone is enough — {@code changed} alone loses the JDK's
+   * returning-the-receiver paths, {@code value == from} alone re-adds the duplicate
+   * constructor node. The in-place arm also requires the value to carry marks, so an untainted
+   * builder's {@code delete}/{@code reverse} does not send an empty step to the seam.
+   *
+   * @param changed what {@link #setRangesChanged} / {@link #addRangesChanged} answered
+   * @param from the value the edit derived from, as the event carries it
+   * @param result the value the edit produced
+   * @return true when this frame owes the seam one event
+   */
+  static boolean reportsEdit(boolean changed, Object from, Object result) {
+    if (changed) {
+      return true;
+    }
+    return result != null && result == from && hasAnyMark(result);
+  }
+
+  /**
+   * Whether {@code existing} already carries exactly {@code next}: same count and every slice
+   * equal in window, source and link. Used by {@link #setRanges} to drop a write that repeats
+   * one already installed, and by {@link #addRanges} for a slice the value already covers.
+   */
+  static boolean rangesSame(ArrayList<Range> existing, ArrayList<Range> next) {
+    if (existing == null || next == null || existing.size() != next.size()) {
+      return false;
+    }
+    for (int i = 0; i < next.size(); i++) {
+      Range a = existing.get(i);
+      Range b = next.get(i);
+      if (a.start != b.start || a.end != b.end || a.via != b.via) {
+        return false;
+      }
+      // A null source is a legitimate slice origin (a linked carrier projecting without a label),
+      // so it must compare without dereferencing.
+      String sa = a.source;
+      String sb = b.source;
+      if (sa == null ? sb != null : !sa.equals(sb)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -1598,8 +1707,8 @@ public final class TaintBridge {
     // Bounded: a multi-part derivation (concat of a long fragment list) can produce far more spans
     // than any report shows, and this was the path that skipped the cap (measured: 5000 fragments
     // stored 2500 spans, uncapped).
-    setRangesBounded(value, ranges);
-    if (PROPS != null) {
+    boolean changed = setRangesBoundedChanged(value, ranges);
+    if (PROPS != null && reportsEdit(changed, from, value)) {
       firePropagation(op, from, value, a, b);
     }
   }
@@ -1673,15 +1782,64 @@ public final class TaintBridge {
    * outer scope and reappear with stale offsets.
    */
   static void rewriteRanges(Object value, ArrayList<Range> ranges) {
+    rewriteRangesChanged(value, ranges);
+  }
+
+  /**
+   * {@link #rewriteRanges} that also answers whether the recomputed set differs from the
+   * installed one; see {@link #setRangesChanged}. The comparison runs before the entry is
+   * dropped, so "changed" here means the edit really rearranged the slices.
+   *
+   * <p>A rewrite of the <em>same</em> set is not automatically a no-op: {@code append} on an
+   * object or a sliced argument goes through {@code addRanges}, whose in-place extension can
+   * land on the span it already held, and the edit still happened. The event gate for these is
+   * {@link #reportsEdit}, which keeps that frame because it is an in-place edit on the same
+   * value.
+   *
+   * @param value the mutable value being rewritten
+   * @param ranges the recomputed slice set
+   * @return true when the stored slice set differs from what it was
+   */
+  static boolean rewriteRangesChanged(Object value, ArrayList<Range> ranges) {
     ArrayDeque<Scope> stack = STACK.get();
     if (stack.isEmpty() || value == null) {
-      return;
+      return false;
     }
+    ArrayList<Range> existing = stack.peekFirst().marks.get(value);
+    // "No entry" and "an empty entry" are the same shadow state: both mean the value carries
+    // nothing. Comparing them through rangesSame alone would call null -> empty a change and
+    // report a step for a clean builder's delete.
+    boolean had = existing != null && !existing.isEmpty();
+    boolean now = ranges != null && !ranges.isEmpty();
+    boolean changed = had != now || (now && !rangesSame(existing, ranges));
     for (Scope scope : stack) {
       scope.marks.remove(value);
     }
-    if (ranges != null && !ranges.isEmpty()) {
+    if (now) {
       stack.peekFirst().marks.put(value, ranges);
+    }
+    return changed;
+  }
+
+  /**
+   * {@link #rewriteRanges} plus one propagation event. Report rule: the slices were recomputed
+   * differently, or nothing differs because the edit was a same-set transformation on the
+   * receiver itself ({@code reverse} of a symmetric value, {@code setLength} to the current
+   * length) — see {@link #reportsEdit}.
+   *
+   * @param value the mutable value the edit rearranged
+   * @param ranges the recomputed set
+   * @param op the kind of edit
+   * @param from the value it derived from, or null
+   * @param a the first numeric operand, or 0
+   * @param b the second numeric operand, or 0
+   * @since 1.2.0
+   */
+  static void rewriteRanges(
+      Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
+    boolean changed = rewriteRangesChanged(value, ranges);
+    if (PROPS != null && reportsEdit(changed, from, value)) {
+      firePropagation(op, from, value, a, b);
     }
   }
 
@@ -1695,16 +1853,25 @@ public final class TaintBridge {
    * tainted-ness and the overall coverage are kept while the count stays bounded.
    */
   static void setRangesBounded(Object value, ArrayList<Range> ranges) {
+    setRangesBoundedChanged(value, ranges);
+  }
+
+  /** {@link #setRangesBounded} that also answers whether the stored marks changed. */
+  static boolean setRangesBoundedChanged(Object value, ArrayList<Range> ranges) {
     if (ranges != null && ranges.size() > MAX_RANGES_PER_VALUE) {
       ArrayList<Range> folded = foldSameSource(ranges);
       ranges = folded.size() > MAX_RANGES_PER_VALUE ? coalesce(folded) : folded;
     }
-    setRanges(value, ranges);
+    return setRangesChanged(value, ranges);
   }
 
   /**
    * {@link #setRangesBounded} plus one propagation event; see {@link #setRanges(Object,
    * ArrayList, OpKind, Object, int, int)}.
+   *
+   * <p>An event is fired only when this frame needs to report its edit (see {@link
+   * #reportsEdit}): a second description of the same edit (the constructor advice re-writing
+   * what the woven {@code append} already wrote) must not add a node to a store's chain.
    *
    * @param value the value the edit produced
    * @param ranges its slices
@@ -1716,8 +1883,8 @@ public final class TaintBridge {
    */
   static void setRangesBounded(
       Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
-    setRangesBounded(value, ranges);
-    if (PROPS != null) {
+    boolean changed = setRangesBoundedChanged(value, ranges);
+    if (PROPS != null && reportsEdit(changed, from, value)) {
       firePropagation(op, from, value, a, b);
     }
   }
@@ -1740,25 +1907,52 @@ public final class TaintBridge {
 
   static final int MAX_RANGES_PER_VALUE = 64;
 
+  /**
+   * Adds {@code ranges} to {@code value}.
+   *
+   * <p>A single slice the value already carries exactly (window, source and link) is a no-op:
+   * folding it in would produce the same coverage. The check is limited to the one-slice case,
+   * which is every append, so a multi-slice addition keeps the merge path unchanged.
+   */
   static void addRanges(Object value, ArrayList<Range> ranges) {
+    addRangesChanged(value, ranges);
+  }
+
+  /**
+   * {@link #addRanges} that also answers whether the stored marks changed; see {@link
+   * #setRangesChanged}. The no-op answers false for all three ways an append can add nothing: an
+   * empty pending list, a slice the value already covers exactly, and an in-place extension that
+   * lands on the span it already holds.
+   *
+   * @param value the value gaining slices
+   * @param ranges the slices it gained
+   * @return true when the stored slice set differs from what it was
+   */
+  static boolean addRangesChanged(Object value, ArrayList<Range> ranges) {
     // Same shape as setRanges: fetch the stack, reject the empty one, then peekFirst(), so the
     // non-null fact reaches the compiler rather than a nullable top() it can speculate against.
     ArrayDeque<Scope> stack = STACK.get();
     if (stack.isEmpty() || value == null || ranges == null || ranges.isEmpty()) {
-      return;
+      return false;
     }
     Scope top = stack.peekFirst();
     ArrayList<Range> existing = top.marks.get(value);
     if (existing == null) {
       top.marks.put(value, ranges);
-      return;
+      return true;
     }
     // A builder appended one source's text repeatedly is the single most common chain. When the
     // only pending range is the same source and starts exactly where the last span ends, extending
     // that span in place answers with the same result foldSameSource would build, without
     // allocating a map and a second list (measured: the fold was most of a builder appends cost).
-    if (ranges.size() == 1 && extendInPlace(existing, ranges.get(0))) {
-      return;
+    if (ranges.size() == 1) {
+      Range only = ranges.get(0);
+      if (containsExact(existing, only)) {
+        return false;
+      }
+      if (extendInPlace(existing, only)) {
+        return true;
+      }
     }
     // Merge the new ranges into the existing list BEFORE folding: folding must see both, or a new
     // range lands after the fold and a later fold never touches it.
@@ -1771,11 +1965,30 @@ public final class TaintBridge {
       folded = coalesce(folded);
     }
     top.marks.put(value, folded);
+    return true;
+  }
+
+  /** Whether {@code ranges} holds a slice identical to {@code wanted}, link included. */
+  private static boolean containsExact(ArrayList<Range> ranges, Range wanted) {
+    for (int i = 0; i < ranges.size(); i++) {
+      Range range = ranges.get(i);
+      if (range.start == wanted.start && range.end == wanted.end && range.via == wanted.via) {
+        String a = range.source;
+        String b = wanted.source;
+        if (a == null ? b == null : a.equals(b)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /**
    * {@link #addRanges} plus one propagation event; see {@link #setRanges(Object, ArrayList, OpKind,
    * Object, int, int)}.
+   *
+   * <p>An event is fired only when the marks changed; a slice the value already covers adds no
+   * node.
    *
    * @param value the value the edit produced
    * @param ranges the slices it gained
@@ -1787,8 +2000,8 @@ public final class TaintBridge {
    */
   static void addRanges(
       Object value, ArrayList<Range> ranges, OpKind op, Object from, int a, int b) {
-    addRanges(value, ranges);
-    if (PROPS != null) {
+    boolean changed = addRangesChanged(value, ranges);
+    if (PROPS != null && reportsEdit(changed, from, value)) {
       firePropagation(op, from, value, a, b);
     }
   }

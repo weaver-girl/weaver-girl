@@ -103,7 +103,10 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, appended, offset - start, start, end);
-    TaintBridge.addRanges(builder, out);
+    // A sliced append is the same edit as an append: the window [offset, offset+end-start) gained
+    // the argument's slices. Reporting it as APPEND keeps one edge per operation instead of
+    // leaving the store's chain with a hole (see docs/string-reentry-chains.md).
+    TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, appended, offset, 0);
   }
 
   /**
@@ -128,7 +131,9 @@ public final class TaintPropagation {
     } else {
       copyLenient(out, appended, offset, 0, appendedLength);
     }
-    TaintBridge.addRanges(builder, out);
+    // append(Object) renders the value and appends the rendering: one APPEND edge, anchored on the
+    // appended object (the builder had no parent of its own before this step).
+    TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, appended, offset, 0);
   }
 
   /**
@@ -152,7 +157,7 @@ public final class TaintPropagation {
     int to = from + Math.max(0, count);
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyLenient(out, array, offset - from, from, to);
-    TaintBridge.addRanges(builder, out);
+    TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, array, offset, 0);
   }
 
   /**
@@ -501,7 +506,9 @@ public final class TaintPropagation {
       TaintBridge.Range range = out.get(i);
       out.set(i, new TaintBridge.Range(offset, offset + appendedLength, range.source));
     }
-    TaintBridge.addRanges(builder, out);
+    // The number rendered into the builder is one APPEND whose origin is the boxed primitive (its
+    // registry entry, not a character slice), which is why the parent is the appended object.
+    TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, appended, offset, 0);
   }
 
   /**
@@ -1073,6 +1080,10 @@ public final class TaintPropagation {
     String plug = replacement.toString();
     ArrayList<TaintBridge.Range> ranges = TaintBridge.lookup(source);
     if (ranges == null || ranges.isEmpty()) {
+      // A clean receiver cannot keep a span alive through the walk, but the replacement literal
+      // may itself be marked (String.replaceAll compiles and matches a regex, so a woven internal
+      // can hand it a tainted replacement). Decline: the caller's propagateTransform collects the
+      // arguments' marks as a whole-value KEEP, which is the honest shape for a rebuilt text.
       return false;
     }
     if (needle.isEmpty()) {
@@ -1111,7 +1122,16 @@ public final class TaintPropagation {
       dst += plug.length();
       src = at + needle.length();
     }
-    TaintBridge.setRangesBounded(result, out);
+    // No surviving span is not a failure. When every marked character was taken out by the
+    // replacement, the result is built entirely from the caller's own literals ("abc" -> "safe"):
+    // that is exactly the not-attacker-controlled case this walk exists to express, and an empty
+    // write is the truthful shape (the caller's whole-value KEEP must not be reinstalled over
+    // text that no longer holds any of the payload). A partially replaced payload keeps the slices
+    // of the run that survived ("awb" -> "ab" keeps `[0,1)[1,2)`).
+    // A literal replacement is a REPLACE whose window is the whole receiver (the store's REPLACE
+    // op is (from,to,newLength), and the exact walk rebuilt each span).
+    TaintBridge.setRangesBounded(
+        result, out, TaintBridge.OpKind.REPLACE, source, 0, result.length());
     return true;
   }
 
@@ -1326,7 +1346,9 @@ public final class TaintPropagation {
         out.add(new TaintBridge.Range(offset, offset + added, source));
       }
     }
-    TaintBridge.addRanges(builder, out);
+    // Same shape as append(char): the rendered code point is one APPEND from the number registry.
+    TaintBridge.addRanges(
+        builder, out, TaintBridge.OpKind.APPEND, Integer.valueOf(codePoint), offset, 0);
   }
 
   /**
@@ -1361,7 +1383,9 @@ public final class TaintPropagation {
         out.add(new TaintBridge.Range(offset, offset + added, source));
       }
     }
-    TaintBridge.addRanges(builder, out);
+    // The character rendered into the builder is one APPEND whose origin is the character
+    // registry entry, not a slice of an argument value.
+    TaintBridge.addRanges(builder, out, TaintBridge.OpKind.APPEND, Character.valueOf(ch), offset, 0);
   }
 
   private static void registerNumber(Object value, List<String> labels) {
@@ -2116,7 +2140,8 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, -begin, begin, end);
-    TaintBridge.setRangesBounded(result, out);
+    // subSequence(begin,end) is substring(begin,end) under another name: one SUBSET edge.
+    TaintBridge.setRangesBounded(result, out, TaintBridge.OpKind.SUBSET, source, begin, end);
   }
 
   /**
@@ -2190,7 +2215,77 @@ public final class TaintPropagation {
     if (!out.isEmpty() && hasMarks(result)) {
       return;
     }
-    TaintBridge.setRangesBounded(result, out);
+    // A derived transform (toUpperCase, indent, stripIndent, translateEscapes, valueOf...) yields
+    // the receiver's text re-laid or re-cased, so the step's shape is KEEP and its parent is the
+    // argument that actually carries the mark — not, say, a clean format literal. Without this
+    // event the store saw the chain simply stop at the transform.
+    //
+    // The parent is only looked up when someone consumes events: the lookup walks the operand
+    // container and probes the scope for each element, which is real work on every call, and with
+    // no observer the event it feeds is discarded anyway (measured on the none-scope path before
+    // the guard: replace 182 -> 219 ns, join 167 -> 210 ns, same bytecode).
+    TaintBridge.setRangesBounded(
+        result, out, TaintBridge.OpKind.KEEP, eventParent(sources), 0, length);
+  }
+
+  /**
+   * The parent an event should carry for a container-shaped operand ({@code String.join}'s parts,
+   * {@code String.format}'s arguments), or null when no observer is registered.
+   *
+   * <p>The lookup is only worth its cost where an event will be delivered. {@link
+   * TaintBridge#hasPropagationObservers()} is a single volatile read, and the product's store
+   * observer reads it on the same path anyway; without the guard the walk ran on every join and
+   * every transform even in an unwatched process (measured: 25-36% of the call's time).
+   *
+   * @param value a value or a container of values to search
+   * @return the first value carrying a mark, or null
+   */
+  private static Object eventParent(Object value) {
+    return TaintBridge.hasPropagationObservers() ? firstTainted(value, 0) : null;
+  }
+
+  /**
+   * The first value reachable from {@code value} that carries a mark, expanding one container
+   * level at a time like {@link #collectSources} does. Null when nothing carries a mark, which is
+   * the answer an event must give rather than inventing a parent.
+   */
+  private static Object firstTainted(Object value, int depth) {
+    if (value == null) {
+      return null;
+    }
+    if (TaintBridge.hasAnyMark(value)) {
+      return value;
+    }
+    if (depth >= MAX_SOURCE_DEPTH) {
+      return null;
+    }
+    if (value instanceof Object[]) {
+      int expanded = 0;
+      for (Object element : (Object[]) value) {
+        Object hit = firstTainted(element, depth + 1);
+        if (hit != null) {
+          return hit;
+        }
+        if (++expanded > MAX_SOURCE_ELEMENTS) {
+          break;
+        }
+      }
+    } else if (value instanceof Iterable) {
+      int expanded = 0;
+      for (Object element : (Iterable<?>) value) {
+        if (element == value) {
+          break;
+        }
+        Object hit = firstTainted(element, depth + 1);
+        if (hit != null) {
+          return hit;
+        }
+        if (++expanded > MAX_SOURCE_ELEMENTS) {
+          break;
+        }
+      }
+    }
+    return null;
   }
 
   /** Whether this value already carries slices of its own. */
@@ -2216,7 +2311,11 @@ public final class TaintPropagation {
     for (Object part : parts) {
       collectSources(out, part, length);
     }
-    TaintBridge.setRangesBounded(result, out);
+    // join's offsets depend on the delimiter and the part lengths; the honest event is FORMAT,
+    // which a store models as a whole-value inheritance, and it needs the argument array to find
+    // the parent part that actually carries taint (the delimiter is clean text).
+    TaintBridge.setRangesBounded(
+        result, out, TaintBridge.OpKind.FORMAT, eventParent(parts), 0, length);
   }
 
   /**
@@ -2237,7 +2336,7 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyAfterEdit(out, builder, from, to, builder.length() - before);
-    TaintBridge.rewriteRanges(builder, out);
+    TaintBridge.rewriteRanges(builder, out, TaintBridge.OpKind.DELETE, builder, from, to);
   }
 
   /**
@@ -2282,7 +2381,7 @@ public final class TaintPropagation {
         copyLenient(out, inserted, at, 0, insertedLength);
       }
     }
-    TaintBridge.rewriteRanges(builder, out);
+    TaintBridge.rewriteRanges(builder, out, TaintBridge.OpKind.INSERT, builder, at, insertedLength);
   }
 
   /**
@@ -2311,7 +2410,8 @@ public final class TaintPropagation {
       int to = Math.min(inserted.length, from + Math.max(0, count));
       copyLenient(out, inserted, at - from, from, to);
     }
-    TaintBridge.rewriteRanges(builder, out);
+    // insert(pos,len): the store's INSERT op is exactly (position, inserted length).
+    TaintBridge.rewriteRanges(builder, out, TaintBridge.OpKind.INSERT, builder, at, insertedLength);
   }
 
   /**
@@ -2333,7 +2433,8 @@ public final class TaintPropagation {
     if (inserted != null && insertedLength > 0) {
       copyShifted(out, inserted, from, 0, Math.min(insertedLength, inserted.length()));
     }
-    TaintBridge.rewriteRanges(builder, out);
+    // replace(from,to,newLen): the window [from,to) became `insertedLength` characters.
+    TaintBridge.rewriteRanges(builder, out, TaintBridge.OpKind.REPLACE, builder, from, to);
   }
 
   /**
@@ -2355,7 +2456,8 @@ public final class TaintPropagation {
         }
       }
     }
-    TaintBridge.rewriteRanges(builder, out);
+    // Clipping is a SUBSET of the receiver to [0,newLength).
+    TaintBridge.rewriteRanges(builder, out, TaintBridge.OpKind.SUBSET, builder, 0, newLength);
   }
 
   /**
@@ -2379,7 +2481,8 @@ public final class TaintPropagation {
         }
       }
     }
-    TaintBridge.rewriteRanges(builder, out);
+    // Mirroring is not a window op the store models; KEEP says "same text, mirrored offsets".
+    TaintBridge.rewriteRanges(builder, out, TaintBridge.OpKind.KEEP, builder, 0, length);
   }
 
   /**

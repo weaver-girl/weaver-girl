@@ -170,12 +170,26 @@ public class StringCutpointBenchmark {
     return String.format("[%s]", SOURCE).length();
   }
 
-  /** {@code String.repeat} is Java 11+, and this module compiles as Java 8: go through reflection. */
+  /**
+   * {@code String.repeat} is Java 11+, and this module compiles as Java 8: go through reflection.
+   *
+   * <p>The {@link java.lang.reflect.Method} is resolved once and held, not per invocation. A
+   * per-call {@code getMethod} measured 280-550 ns and moved by 30% between two runs of the *same*
+   * build (its cost depends on the JVM's method-table state, not on the code under test): that
+   * noise is larger than anything the propagation could contribute, so it has no place inside a
+   * timed body that is meant to compare two builds.
+   */
   @Benchmark
   public int repeat() throws Exception {
     maybeRotate();
-    java.lang.reflect.Method m = String.class.getMethod("repeat", int.class);
-    return ((String) m.invoke(SOURCE, 2)).length();
+    return ((String) REPEAT.invoke(SOURCE, 2)).length();
+  }
+
+  private static volatile java.lang.reflect.Method REPEAT;
+
+  @Setup(Level.Trial)
+  public void resolveRepeat() throws Exception {
+    REPEAT = String.class.getMethod("repeat", int.class);
   }
 
   /** The builder loop an application actually writes: one append per iteration, in a request. */
@@ -248,5 +262,82 @@ public class StringCutpointBenchmark {
   public int indexOfString() {
     maybeRotate();
     return SOURCE.indexOf("q");
+  }
+
+  // ---- reentry chains (see docs/string-reentry-chains.md) --------------------------------
+  //
+  // One application call that forward through a woven primitive. Before T3 the forwarding helper
+  // wrote its slices silently, so the benchmark's cost was the write and the store lost an edge;
+  // after T3 the same call also reports one event. These cases pin the cost of *having* the edge:
+  // a regression here means either an extra write (the entry is no longer deduplicated) or an
+  // extra event (one operation is being described twice).
+
+  /** {@code sb.append((Object) payload)}: renders through {@code String.valueOf} then appends. */
+  @Benchmark
+  public int reentryAppendObject() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder("select * from t where id = ");
+    sb.append((Object) SOURCE);
+    return sb.toString().length();
+  }
+
+  /** {@code sb.insert(0, payload)}: an in-place rewrite of the builder's own slice set. */
+  @Benchmark
+  public int reentryBuilderInsert() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder("select * from t where id = ");
+    sb.append(SOURCE);
+    sb.insert(0, "/*audit*/");
+    return sb.toString().length();
+  }
+
+  /** {@code sb.delete(...)}: the in-place twin of insert, same rewrite path. */
+  @Benchmark
+  public int reentryBuilderDelete() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder("/*audit*/select * from t where id = ");
+    sb.append(SOURCE);
+    sb.delete(0, 9);
+    return sb.toString().length();
+  }
+
+  /** {@code new String(builder)}: a constructor that cannot hold the re-entrancy guard. */
+  @Benchmark
+  public int reentryNewStringFromBuilder() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder("select * from t where id = ");
+    sb.append(SOURCE);
+    return new String(sb).length();
+  }
+
+  /** {@code String.join(",", payload, "x")}: whole-value derivation through a varargs collector. */
+  @Benchmark
+  public int reentryJoin() {
+    maybeRotate();
+    return String.join(",", SOURCE, "x").length();
+  }
+
+  /** {@code String.valueOf(builder)}: forwards to {@code toString}, one KEEP step. */
+  @Benchmark
+  public int reentryValueOfBuilder() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder("select * from t where id = ");
+    sb.append(SOURCE);
+    return String.valueOf((Object) sb).length();
+  }
+
+  /**
+   * {@code new StringBuilder(builder)} copy then {@code toString}: the chain the duplicate-write
+   * suppression removes work from. The container constructor's woven {@code append} writes the
+   * slices, and the advice that used to describe the same slice set again from its exit now skips
+   * that second write — this case is where that suppression is supposed to show as less
+   * allocation and less time, not as a missing flow edge.
+   */
+  @Benchmark
+  public int reentryContainerCopy() {
+    maybeRotate();
+    StringBuilder sb = new StringBuilder("select * from t where id = ");
+    sb.append(SOURCE);
+    return new StringBuilder(sb).toString().length();
   }
 }
