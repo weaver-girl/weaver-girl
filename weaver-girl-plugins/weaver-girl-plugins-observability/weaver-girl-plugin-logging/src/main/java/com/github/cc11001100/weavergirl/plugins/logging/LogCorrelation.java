@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.plugins.logging;
 
+import com.github.cc11001100.weavergirl.api.context.MdcAvailability;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
@@ -35,8 +36,13 @@ final class LogCorrelation {
   /** @see #TRACE_ID_KEY */
   static final String SPAN_ID_KEY = "spanId";
 
-  private final Method slf4jPut;
-  private final Method slf4jRemove;
+  /**
+   * Whether the application's SLF4J MDC was proven usable. Values are written and read through
+   * {@link MdcAvailability} directly: it is the API's single reflective handle to the application's
+   * MDC, and the plugin must not hold its own {@code org.slf4j} class reference (a shaded capability
+   * jar resolves that to the agent's relocated copy, which the application never reads).
+   */
+  private final boolean slf4jBackend;
 
   private final Method log4j2Put;
   private final Method log4j2Remove;
@@ -46,22 +52,16 @@ final class LogCorrelation {
   }
 
   /**
-   * @param loader the loader to resolve the backends through — the plugin's own, so the same
-   *     chain the agent loaded the plugin from
+   * @param loader the loader to resolve the Log4j2 backend through — the plugin's own, so the same
+   *     chain the agent loaded the plugin from. The SLF4J backend is not resolved here: MDC access
+   *     goes through {@link MdcAvailability}, which lives in the API on the system loader and
+   *     reflects into the application's real {@code org.slf4j.MDC}. A capability jar is shaded, so
+   *     the {@code org.slf4j} this class can see is the agent's relocated copy and writing there
+   *     would be invisible to the application's log lines.
    */
   LogCorrelation(ClassLoader loader) {
-    Method put = null;
-    Method remove = null;
-    try {
-      Class<?> mdc = Class.forName("org.slf4j.MDC", true, loader);
-      put = mdc.getMethod("put", String.class, String.class);
-      remove = mdc.getMethod("remove", String.class);
-    } catch (Throwable ignored) {
-      put = null;
-      remove = null;
-    }
-    this.slf4jPut = put;
-    this.slf4jRemove = remove;
+    // The availability probe already proved put/get/remove work on the application's MDC.
+    this.slf4jBackend = MdcAvailability.isAvailable();
 
     Method threadContextPut = null;
     Method threadContextRemove = null;
@@ -80,7 +80,7 @@ final class LogCorrelation {
 
   /** Whether SLF4J MDC is present and usable. */
   boolean slf4jAvailable() {
-    return slf4jPut != null;
+    return slf4jBackend;
   }
 
   /** Whether Log4j2's {@code ThreadContext} is present and usable. */
@@ -116,9 +116,9 @@ final class LogCorrelation {
       if (key == null || key.isEmpty() || value == null || value.isEmpty()) {
         continue;
       }
-      if (slf4jAvailable()) {
-        previous.put(slf4jKey(key), getSlf4j(key));
-        invoke(slf4jPut, key, value);
+      if (slf4jBackend) {
+        previous.put(slf4jKey(key), MdcAvailability.get(key));
+        MdcAvailability.put(key, value);
       }
       if (log4j2Available()) {
         previous.put(log4j2Key(key), getLog4j2(key));
@@ -142,9 +142,9 @@ final class LogCorrelation {
       if (stored.startsWith("slf4j:")) {
         String key = stored.substring("slf4j:".length());
         if (value == null) {
-          invoke(slf4jRemove, key);
+          MdcAvailability.remove(key);
         } else {
-          invoke(slf4jPut, key, value);
+          MdcAvailability.put(key, value);
         }
       } else if (stored.startsWith("log4j2:")) {
         String key = stored.substring("log4j2:".length());
@@ -163,19 +163,6 @@ final class LogCorrelation {
 
   private static String log4j2Key(String key) {
     return "log4j2:" + key;
-  }
-
-  private String getSlf4j(String key) {
-    // Read back through getCopyOfContextMap-free API: MDC.get is the only accessor that does not
-    // allocate the whole map. Resolve it lazily so a binding without it degrades to "no previous".
-    try {
-      Method get = Class.forName("org.slf4j.MDC", false, LogCorrelation.class.getClassLoader())
-          .getMethod("get", String.class);
-      Object value = get.invoke(null, key);
-      return value == null ? null : value.toString();
-    } catch (Throwable ignored) {
-      return null;
-    }
   }
 
   private String getLog4j2(String key) {

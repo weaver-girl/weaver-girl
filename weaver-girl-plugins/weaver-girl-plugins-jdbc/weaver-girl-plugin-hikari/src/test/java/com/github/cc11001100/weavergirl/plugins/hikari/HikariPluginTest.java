@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -47,16 +48,22 @@ class HikariPluginTest {
   }
 
   @Test
-  void registersPoolAcquireAndConnectionClose() {
+  void registersAcquireAndCloseForBothTheDeclaringClassAndItsSubclasses() {
     plugin.init(context(new HashMap<>()));
     List<InterceptorDefinition> defs = registerAndCollect();
 
-    assertEquals(2, defs.size());
-    assertEquals("hikari-pool-acquire", defs.get(0).getName());
-    assertEquals("hikari-connection-close", defs.get(1).getName());
+    // The declaring class is matched by exact name and the subclass spelling is kept alongside it:
+    // bySuperClass excludes the class it names, and a subclass is only woven for methods it
+    // declares itself, so the exact-name definitions are the ones that fire on a real HikariCP.
+    assertEquals(4, defs.size());
+    Map<String, MatchType> byName = new LinkedHashMap<>();
     for (InterceptorDefinition def : defs) {
-      assertEquals(MatchType.SUPER_CLASS, def.getPointcut().getClassMatcher().getMatchType());
+      byName.put(def.getName(), def.getPointcut().getClassMatcher().getMatchType());
     }
+    assertEquals(MatchType.SUPER_CLASS, byName.get("hikari-pool-acquire"));
+    assertEquals(MatchType.EXACT_NAME, byName.get("hikari-pool-acquire-declared"));
+    assertEquals(MatchType.SUPER_CLASS, byName.get("hikari-connection-close"));
+    assertEquals(MatchType.EXACT_NAME, byName.get("hikari-connection-close-declared"));
   }
 
   @Test
@@ -67,13 +74,13 @@ class HikariPluginTest {
 
     plugin.init(context(config));
 
-    assertEquals(2, registerAndCollect().size());
+    assertEquals(4, registerAndCollect().size());
   }
 
   @Test
   void acquireCyclePublishesTimingEvent() {
     plugin.init(context(new HashMap<>()));
-    InterceptorDefinition def = registerAndCollect().get(0);
+    InterceptorDefinition def = named(registerAndCollect(), "hikari-pool-acquire");
     MethodInvocation invocation =
         new MethodInvocation(String.class, "getConnection", "target", new Object[] {});
 
@@ -91,7 +98,7 @@ class HikariPluginTest {
     Map<String, String> config = new HashMap<>();
     config.put("trackAcquisition", "false");
     plugin.init(context(config));
-    InterceptorDefinition def = registerAndCollect().get(0);
+    InterceptorDefinition def = named(registerAndCollect(), "hikari-pool-acquire");
     MethodInvocation invocation =
         new MethodInvocation(String.class, "getConnection", "target", new Object[] {});
 
@@ -104,7 +111,7 @@ class HikariPluginTest {
   @Test
   void acquireFailurePublishesErrorEvent() {
     plugin.init(context(new HashMap<>()));
-    InterceptorDefinition def = registerAndCollect().get(0);
+    InterceptorDefinition def = named(registerAndCollect(), "hikari-pool-acquire");
     MethodInvocation failing =
         new MethodInvocation(String.class, "getConnection", "target", null);
     failing.setThrowable(new RuntimeException("pool exhausted"));
@@ -120,7 +127,7 @@ class HikariPluginTest {
   @Test
   void closeCycleAndFailureDoNotThrow() {
     plugin.init(context(new HashMap<>()));
-    InterceptorDefinition def = registerAndCollect().get(1);
+    InterceptorDefinition def = named(registerAndCollect(), "hikari-connection-close");
     MethodInvocation invocation =
         new MethodInvocation(String.class, "close", "target", new Object[] {});
 
@@ -132,6 +139,16 @@ class HikariPluginTest {
     MethodInvocation failing = new MethodInvocation(String.class, "close", "target", null);
     failing.setThrowable(new RuntimeException("closed"));
     assertDoesNotThrow(() -> def.getInterceptor().onException(failing));
+  }
+
+  /** The definition registered under {@code definitionName}, independent of registration order. */
+  private static InterceptorDefinition named(List<InterceptorDefinition> defs, String definitionName) {
+    for (InterceptorDefinition def : defs) {
+      if (definitionName.equals(def.getName())) {
+        return def;
+      }
+    }
+    throw new AssertionError("no definition named " + definitionName + " in " + defs);
   }
 
   /** Registers the plugin's interceptors and returns what it declared, for assertions. */

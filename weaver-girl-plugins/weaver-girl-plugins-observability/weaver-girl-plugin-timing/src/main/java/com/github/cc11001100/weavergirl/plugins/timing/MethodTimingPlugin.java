@@ -56,6 +56,9 @@ public class MethodTimingPlugin extends AbstractPlugin {
         interceptClassPattern(classPattern)
             .methodPattern(methodPattern)
             .around(inv -> timingInterceptor.before(inv), inv -> timingInterceptor.after(inv))
+            // Two-arg around makes after the exceptional path; bind onException explicitly so the
+            // per-call start time is cleared on the failure path too.
+            .onException(inv -> timingInterceptor.onException(inv))
             .priority(5)
             .build());
   }

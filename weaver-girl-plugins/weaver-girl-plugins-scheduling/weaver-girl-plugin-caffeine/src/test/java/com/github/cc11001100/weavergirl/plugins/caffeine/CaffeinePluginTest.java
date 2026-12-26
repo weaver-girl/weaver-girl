@@ -31,12 +31,28 @@ class CaffeinePluginTest {
   }
 
   @Test
-  void init_defaultRegistersBoundedAndUnbounded() {
+  void init_defaultRegistersDeclaringClassesAndTheirSubclasses() {
     plugin.init(context(new HashMap<>()));
     List<InterceptorDefinition> defs = registerAndCollect();
-    assertEquals(2, defs.size());
+    // BoundedLocalCache / UnboundedLocalCache declare get and computeIfAbsent, and the generated
+    // cache classes only inherit them, so each class is matched both by exact name (the declaring
+    // type) and by superclass (an implementation that overrides a load method itself).
+    assertEquals(4, defs.size());
+    int exact = 0;
+    int superClass = 0;
     for (InterceptorDefinition def : defs) {
-      assertEquals(MatchType.SUPER_CLASS, def.getPointcut().getClassMatcher().getMatchType());
+      if (MatchType.EXACT_NAME == def.getPointcut().getClassMatcher().getMatchType()) {
+        exact++;
+      } else {
+        superClass++;
+      }
+    }
+    assertEquals(2, exact);
+    assertEquals(2, superClass);
+    for (InterceptorDefinition def : defs) {
+      assertTrue(
+          MatchType.EXACT_NAME == def.getPointcut().getClassMatcher().getMatchType()
+              || MatchType.SUPER_CLASS == def.getPointcut().getClassMatcher().getMatchType());
     }
   }
 
@@ -53,7 +69,7 @@ class CaffeinePluginTest {
     Map<String, String> config = new HashMap<>();
     config.put("slowLoadThreshold", "slow");
     plugin.init(context(config));
-    assertEquals(2, registerAndCollect().size());
+    assertEquals(4, registerAndCollect().size());
   }
 
   @Test

@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.plugins.trace;
 
+import com.github.cc11001100.weavergirl.api.context.MdcAvailability;
 import com.github.cc11001100.weavergirl.api.context.ThreadContext;
 import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
@@ -32,6 +33,8 @@ class TraceCorrelationPluginTest {
   @AfterEach
   void tearDown() {
     ThreadContext.clear();
+    MdcAvailability.remove("traceId");
+    org.slf4j.MDC.clear();
   }
 
   @Test
@@ -108,6 +111,38 @@ class TraceCorrelationPluginTest {
     String traceId = ThreadContext.get("traceId");
     assertNotNull(traceId, "traceId should be set in ThreadContext after before()");
     assertFalse(traceId.isEmpty(), "traceId should not be empty");
+  }
+
+  /**
+   * The id the plugin writes must land in the MDC the application logs out of.
+   *
+   * <p>Regression: the plugin used to call {@code org.slf4j.MDC.put} from its own body. A capability
+   * jar is shaded, so that reference was rewritten to the agent's relocated copy
+   * ({@code ...shade.org.slf4j.MDC}) and the id was written to a map the application never reads —
+   * correlation silently did nothing in every real deployment. The trap is invisible here (this
+   * test module uses the plugin as sources, not the shaded jar), so the test pins the API path:
+   * {@link MdcAvailability} is what routes to the application's real MDC.
+   */
+  @Test
+  void entryPointInterceptor_writesTheTraceIdIntoTheMdcTheApplicationReads() {
+    plugin.init(new StubContext(new HashMap<>()));
+    plugin.registerInterceptors(registry);
+
+    InterceptorDefinition def = registry.definitions.get(0);
+    Interceptor interceptor = def.getInterceptor();
+
+    MethodInvocation inv =
+        new MethodInvocation(TraceCorrelationPluginTest.class, "testMethod", null, new Object[0]);
+    interceptor.before(inv);
+
+    String traceId = ThreadContext.get("traceId");
+    assertEquals(
+        traceId,
+        org.slf4j.MDC.get("traceId"),
+        "the application's MDC must carry the id for the duration of the call");
+
+    interceptor.after(inv);
+    assertNull(org.slf4j.MDC.get("traceId"), "the MDC entry must be removed on exit");
   }
 
   @Test

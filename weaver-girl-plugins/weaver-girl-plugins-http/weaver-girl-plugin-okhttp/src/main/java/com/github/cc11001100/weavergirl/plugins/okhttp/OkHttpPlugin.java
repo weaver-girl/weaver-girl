@@ -193,6 +193,9 @@ public class OkHttpPlugin extends AbstractPlugin {
         interceptClassPattern(realCallPattern)
             .methodPattern("execute|enqueue")
             .around(inv -> callInterceptor.before(inv), inv -> callInterceptor.after(inv))
+            // Two-arg around makes the after callback the exceptional path; onException must be
+            // bound explicitly or the okhttp-error event and its cleanup never run.
+            .onException(inv -> callInterceptor.onException(inv))
             .priority(8) // Higher priority than generic httpclient plugin
             .build());
 

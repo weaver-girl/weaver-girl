@@ -166,11 +166,15 @@ public class HttpClientPlugin extends AbstractPlugin {
     // Intercept Apache HttpClient execute methods
     // CloseableHttpClient is abstract — use bySuperClass to match
     // concrete implementations like InternalHttpClient, MinimalHttpClient
+    // The two-arg around(before, after) route makes the after callback the exceptional path, so an
+    // interceptor's own onException is only reached when it is bound explicitly. Without it the
+    // http-error event and the ThreadLocal cleanup in onException were never invoked.
     registry.register(
         interceptSubclassOf(APACHE_HTTP_CLIENT)
             .methodPattern("execute|doExecute")
             .around(
                 inv -> httpClientInterceptor.before(inv), inv -> httpClientInterceptor.after(inv))
+            .onException(inv -> httpClientInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -180,6 +184,7 @@ public class HttpClientPlugin extends AbstractPlugin {
             .methodPattern("execute|enqueue")
             .around(
                 inv -> httpClientInterceptor.before(inv), inv -> httpClientInterceptor.after(inv))
+            .onException(inv -> httpClientInterceptor.onException(inv))
             .priority(10)
             .build());
   }

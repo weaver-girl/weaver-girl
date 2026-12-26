@@ -71,6 +71,10 @@ Legend:
   assertion is specific to this plugin.
 - **Best-effort** — unit tests assert the matcher only; no automation has ever booted the target
   library under the agent.
+- **Harness-tested** — `PluginTestHarness` attaches the weaver, loads *this plugin*, weaves the real
+  target library's classes, and asserts a callback actually ran (an event was published, a value was
+  rewritten) rather than asserting a matcher string. Unlike "Loaded in CI" this is an interception
+  assertion for this specific plugin.
 
 | Plugin | Target class(es) it matches | Booted in CI | Level | Evidence |
 |---|---|---|---|---|
@@ -78,13 +82,38 @@ Legend:
 | `springmvc` | `org.springframework.web.servlet.HandlerAdapter` | Spring Framework **6.1.14** (Boot 3.3.5) | **CI-tested** | `agent-smoke.yml` `spring-boot-example` asserts a non-zero `weavergirl_operation_duration_ms_count{plugin="springmvc"}` |
 | `tomcat` | `org.apache.catalina.connector.CoyoteAdapter` | Tomcat **10.1** (embedded in Boot 3.3.5) | Loaded in CI | same fat-jar job; the plugin activates, but no counter is asserted for it |
 | `jetty` | `org.eclipse.jetty.server.HttpChannel` | Jetty **9.4.58** | Loaded in CI | same sample; the plugin activates but nothing asserts a jetty-specific series |
-| `jdbc` | `java.sql.PreparedStatement` / `Statement` / `CallableStatement` | H2 **2.2.224** (sample) and H2 (Boot example) | Loaded in CI | SQL runs through H2 under the agent; `spring-boot-example` asserts servlet/springmvc rather than jdbc, and `scripts/cross-jdk-smoke.sh` (not wired into CI) checks that `topHooks` contains a `jdbc` hook |
-| `hikari` | `com.zaxxer.hikari.pool.HikariPool`, `ProxyConnection` | HikariCP (Boot 3.3.5 default) | Loaded in CI | the example uses the Boot datasource; no hikari-specific counter is asserted |
-| `method-timing`, `timing`, `trace`, `trace-correlation`, `exception`, `logging` | framework-independent (any method / exception / HTTP headers) | Jetty sample, Boot example | Loaded in CI | they fire on both samples, but no assertion is specific to them |
+| `jdbc` | `java.sql.PreparedStatement` / `Statement` / `CallableStatement` | H2 **2.2.224** (sample) and H2 (Boot example) | Loaded in CI | SQL runs through H2 under the agent; `spring-boot-example` asserts servlet/springmvc rather than jdbc, and `scripts/cross-jdk-smoke.sh` (not wired into CI) checks that `topHooks` contains a `jdbc` hook. The interception claim for this plugin is harness-tested: `JdbcPluginEndToEndTest` |
+| `hikari` | `com.zaxxer.hikari.pool.HikariPool`, `ProxyConnection` | HikariCP (Boot 3.3.5 default) | Loaded in CI | the example uses the Boot datasource; no hikari-specific counter is asserted. Harness-tested by `HikariPluginEndToEndTest` |
+| `method-timing`, `timing`, `trace`, `trace-correlation`, `exception`, `logging` | framework-independent (any method / exception / HTTP headers) | Jetty sample, Boot example | Loaded in CI | they fire on both samples, but no assertion is specific to them. `method-timing`, `trace-correlation` and `exception-monitor` are harness-tested in `weaver-girl-plugins-tests` |
 | `spring` | `org.springframework.stereotype.{Service,Controller,Repository}` + mapping annotations | Spring Framework **6.1.14** (Boot 3.3.5) | Loaded in CI | activates in the Boot example; no assertion is specific to it |
 
-Everything below is **best-effort**: unit tests assert the matcher strings, and no automated job has
-ever booted the target library under the agent.
+The rows above are the booted-in-CI set. The libraries below have no booted CI job, so their evidence
+is a different kind: **harness-tested** means `PluginTestHarness` loaded *this plugin*, wove the real
+library's classes, and asserted a callback actually ran. That is an interception proof (not a matcher
+proof), and it runs in `mvn clean test` on every CI build — but it is not a booted application, so
+it is listed here rather than in the first table.
+
+| Plugin | Harness test (real target library, real weave) | What it asserts |
+|---|---|---|
+| `servlet` | `ServletPluginEndToEndTest` — real `HttpServlet` subclass, Servlet **4.0.1** | `request` event carries the HTTP method and URI, the woven body still runs, and `slow-request` fires over the threshold |
+| `springmvc` | `SpringMvcPluginEndToEndTest` — real `HandlerAdapter`, Spring **5.3.28** | `slow-springmvc` on `handle`, the real adapter returns the controller's `ModelAndView`, and a throwing controller emits the error event |
+| `jdbc` | `JdbcPluginEndToEndTest` — real H2 **2.2.224** `PreparedStatement` | `slow-query` carries the SQL text, and a tainted parameter produces an `iast-finding` whose `source` is the HTTP parameter |
+| `hikari` | `HikariPluginEndToEndTest` — real `HikariDataSource`, HikariCP **4.0.3** on H2 | `pool-acquire` / `connection-close` on `HikariPool` and `ProxyConnection`, plus `pool-acquire-error` on a pool timeout |
+| `druid` | `DruidPluginEndToEndTest` — real `DruidDataSource` on H2, Druid **1.2.20** | `slow-druid-connection` on `getConnection`; `slow-druid-sql` on the prepared-statement wrapper's `executeQuery` (the wrapper extends `DruidPooledStatement`, not `StatementProxyImpl`, so the plugin names it explicitly) |
+| `httpclient` | `HttpClientPluginEndToEndTest` — real Apache HttpClient **4.5.14** | `slow-http` carries url/method/status, and a throwing request emits `http-error` |
+| `caffeine` | `CaffeinePluginEndToEndTest` — real Caffeine **3.1.8** cache | bounded and unbounded caches publish `slow-caffeine` on their own classes, and a throwing loader emits the error event |
+| `method-timing` | `MethodTimingPluginEndToEndTest` — real class selected by `classPattern` | `slow-method` for the exact method, and that nothing is woven without a pattern |
+| `trace-correlation` | `TraceCorrelationPluginEndToEndTest` — real servlet | `trace` event, and its id is visible in the **application's** MDC during the call |
+| `exception-monitor` | `ExceptionMonitorPluginEndToEndTest` — real class that throws | `exception` event with the thrown type, while the exception still reaches the caller |
+
+A regression worth naming, found while adding these tests: capability jars are **shaded**, so any
+`org.slf4j` reference in a plugin — including the string literal in `Class.forName("org.slf4j.MDC")`
+— is rewritten to the agent's relocated `com.github.cc11001100.weavergirl.shade.org.slf4j`. The
+`trace-correlation` and `logging` plugins therefore wrote to a shadow MDC that no application log
+line reads, so MDC correlation was inert in real deployments while unit tests passed. Both now go
+through `api.context.MdcAvailability` (parent-first, reflective into the application's real MDC).
+The trap is invisible to a unit test that compiles the plugin from sources; it only shows up when
+the shaded jar is loaded, which is what the harness tests do.
 
 | Plugin | Target class(es) it matches |
 |---|---|
@@ -97,7 +126,6 @@ ever booted the target library under the agent.
 | `awssdk2` | `software.amazon.awssdk.awscore.client.handler.AwsAsyncClientHandler` |
 | `azurecore` | `com.azure.core.http.HttpClient` |
 | `c3p0` | `com.mchange.v2.c3p0.impl.AbstractPoolBackedDataSource` |
-| `caffeine` | `com.github.benmanes.caffeine.cache.{Bounded,Unbounded}LocalCache` |
 | `camel` | `org.apache.camel.processor.{SendProcessor,SendDynamicProcessor,MulticastProcessor,Enricher}` |
 | `cassandra` | `com.datastax.oss.driver.api.core.cql.CqlSession` |
 | `clickhouse` | `com.clickhouse.client.{ClickHouseClient,…}` |
@@ -106,7 +134,6 @@ ever booted the target library under the agent.
 | `cxf` | `org.apache.cxf.jaxrs.JAXRSInvoker` |
 | `dbcp` | `org.apache.commons.dbcp2.BasicDataSource` |
 | `dropwizard` | `io.dropwizard.views.ViewRenderer` |
-| `druid` | `com.alibaba.druid.{filter.Filter,pool.DruidDataSource,…}` |
 | `dubbo` | `org.apache.dubbo.rpc.{Filter,Invoker,proxy.AbstractProxyInvoker}` |
 | `elasticapm` | `co.elastic.apm.api.{CaptureTransaction,Traced}` |
 | `elasticjob` | `org.apache.shardingsphere.elasticjob.*.executor.*JobExecutor` |
@@ -125,7 +152,6 @@ ever booted the target library under the agent.
 | `hibernate` | `org.hibernate.{Query,Transaction}` |
 | `hibernatesearch` | `org.hibernate.search.FullTextQuery`, `…engine.search.query.SearchQuery` |
 | `httpasync` | `org.apache.http.nio.client.{HttpAsyncClient,HttpPipeliningClient}` |
-| `httpclient` | `org.apache.http.impl.client.CloseableHttpClient` |
 | `httpclient5` | `org.apache.hc.client5.http.{async,classic}.*` |
 | `hystrix` | `com.netflix.hystrix.{HystrixCommand,HystrixObservableCommand}` |
 | `influxdb` | `org.influxdb.impl.InfluxDBImpl` |

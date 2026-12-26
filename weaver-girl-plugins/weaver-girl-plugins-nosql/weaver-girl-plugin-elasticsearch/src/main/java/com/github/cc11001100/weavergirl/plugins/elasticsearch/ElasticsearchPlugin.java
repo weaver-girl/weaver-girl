@@ -237,6 +237,9 @@ public class ElasticsearchPlugin extends AbstractPlugin {
             .methodPattern(
                 "search|index|bulk|delete|update|get|msearch|scroll|clearScroll|reindex|count|exists")
             .around(inv -> highLevelInterceptor.before(inv), inv -> highLevelInterceptor.after(inv))
+            // Two-arg around makes after the exceptional path; bind onException explicitly or the
+            // elasticsearch-error event and its cleanup never run.
+            .onException(inv -> highLevelInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -246,6 +249,7 @@ public class ElasticsearchPlugin extends AbstractPlugin {
             .methodPattern(
                 "search|index|bulk|delete|update|get|msearch|scroll|reindex|count|exists")
             .around(inv -> highLevelInterceptor.before(inv), inv -> highLevelInterceptor.after(inv))
+            .onException(inv -> highLevelInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -254,6 +258,7 @@ public class ElasticsearchPlugin extends AbstractPlugin {
         interceptSubclassOf(REST_CLIENT)
             .methodPattern("performRequest|performRequestAsync|performRequestAsyncNoCatch")
             .around(inv -> lowLevelInterceptor.before(inv), inv -> lowLevelInterceptor.after(inv))
+            .onException(inv -> lowLevelInterceptor.onException(inv))
             .priority(15) // Lower priority than high-level (runs outer)
             .build());
   }

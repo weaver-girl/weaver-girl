@@ -1,6 +1,7 @@
 package com.github.cc11001100.weavergirl.plugins.trace;
 
 import com.github.cc11001100.weavergirl.api.context.GlobalContext;
+import com.github.cc11001100.weavergirl.api.context.MdcAvailability;
 import com.github.cc11001100.weavergirl.api.context.ThreadContext;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEvent;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
@@ -74,6 +75,9 @@ public class TraceCorrelationPlugin extends AbstractPlugin {
             .anyMethod()
             .around(
                 inv -> entryPointInterceptor.before(inv), inv -> entryPointInterceptor.after(inv))
+            // Two-arg around makes after the exceptional path; bind onException explicitly so the
+            // MDC and ThreadContext entries are removed when the request fails.
+            .onException(inv -> entryPointInterceptor.onException(inv))
             .priority(1) // highest priority — trace must be set before other plugins
             .build());
   }
@@ -91,12 +95,12 @@ public class TraceCorrelationPlugin extends AbstractPlugin {
           String traceId = System.currentTimeMillis() + "-" + getProcessId() + "-" + counter;
           ThreadContext.put("traceId", traceId);
 
-          // Set MDC for SLF4J integration
-          try {
-            org.slf4j.MDC.put(mdcKey, traceId);
-          } catch (Exception e) {
-            // MDC not available — ignore
-          }
+          // Set MDC for SLF4J integration. Write through MdcAvailability, not the plugin's own
+          // slf4j: a capability jar is shaded, so its org.slf4j references resolve to the agent's
+          // relocated copy (...shade.org.slf4j) and anything written there is invisible to the
+          // application's log lines. MdcAvailability lives in the API on the system loader and
+          // reflects into the application's real org.slf4j.MDC.
+          MdcAvailability.put(mdcKey, traceId);
 
           if (log.isDebugEnabled()) {
             log.debug(
@@ -118,21 +122,17 @@ public class TraceCorrelationPlugin extends AbstractPlugin {
 
         @Override
         public void after(MethodInvocation inv) {
-          try {
-            org.slf4j.MDC.remove(mdcKey);
-          } catch (Exception e) {
-            // Ignore
-          }
-          ThreadContext.remove("traceId");
+          clearTrace();
         }
 
         @Override
         public void onException(MethodInvocation inv) {
-          try {
-            org.slf4j.MDC.remove(mdcKey);
-          } catch (Exception e) {
-            // Ignore
-          }
+          clearTrace();
+        }
+
+        /** Remove the id from both places it was written; MDC removal goes through the API. */
+        private void clearTrace() {
+          MdcAvailability.remove(mdcKey);
           ThreadContext.remove("traceId");
         }
       };

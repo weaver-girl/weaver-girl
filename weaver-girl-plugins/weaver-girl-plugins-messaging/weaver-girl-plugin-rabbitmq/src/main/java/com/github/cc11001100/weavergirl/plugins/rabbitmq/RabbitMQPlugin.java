@@ -264,6 +264,9 @@ public class RabbitMQPlugin extends AbstractPlugin {
         interceptClassPattern(CHANNEL_N.replace(".", "\\."))
             .methodPattern("basicPublish")
             .around(inv -> publishInterceptor.before(inv), inv -> publishInterceptor.after(inv))
+            // Two-arg around makes after the exceptional path; bind onException explicitly or the
+            // rabbitmq-publish-error event and its cleanup never run.
+            .onException(inv -> publishInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -271,6 +274,7 @@ public class RabbitMQPlugin extends AbstractPlugin {
         interceptClassPattern(CHANNEL_N.replace(".", "\\."))
             .methodPattern("basicAck|basicNack|basicReject")
             .around(inv -> ackInterceptor.before(inv), inv -> ackInterceptor.after(inv))
+            .onException(inv -> ackInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -280,6 +284,7 @@ public class RabbitMQPlugin extends AbstractPlugin {
             .methodPattern("newConnection")
             .around(
                 inv -> connectionInterceptor.before(inv), inv -> connectionInterceptor.after(inv))
+            .onException(inv -> connectionInterceptor.onException(inv))
             .priority(10)
             .build());
   }

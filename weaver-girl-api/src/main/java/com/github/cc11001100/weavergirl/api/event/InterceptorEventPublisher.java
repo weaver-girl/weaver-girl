@@ -153,12 +153,15 @@ public class InterceptorEventPublisher {
 
   /**
    * Attach the span that is current on this thread. Plugins do not copy trace ids themselves. With
-   * no current span the ids are omitted.
+   * no current span the event is left as published: an entry-point plugin (trace-correlation) that
+   * generates and writes its own {@code traceId} before opening the span, or one that publishes
+   * during cleanup after the span ended, keeps the id it deliberately recorded. Stripping it would
+   * erase the only correlation such an event has.
    */
   static InterceptorEvent stampActiveSpan(InterceptorEvent event) {
     SpanContext span = Tracer.getCurrentSpan();
     if (span == null || span.getTraceId() == null || span.getSpanId() == null) {
-      return event.withTrace(null, null);
+      return event;
     }
     return event.withTrace(span.getTraceId(), span.getSpanId());
   }

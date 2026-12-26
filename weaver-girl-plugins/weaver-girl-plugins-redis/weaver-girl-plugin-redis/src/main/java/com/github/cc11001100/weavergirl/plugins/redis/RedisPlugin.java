@@ -151,6 +151,9 @@ public class RedisPlugin extends AbstractPlugin {
               .methodPattern(
                   "get|set|del|hget|hset|lpush|rpush|sadd|zadd|expire|exists|incr|decr|publish|subscribe|ping|info|flushDB|flushAll")
               .around(inv -> redisInterceptor.before(inv), inv -> redisInterceptor.after(inv))
+              // Two-arg around makes after the exceptional path; bind onException explicitly or
+              // the redis-error event and ThreadLocal cleanup never run.
+              .onException(inv -> redisInterceptor.onException(inv))
               .priority(10)
               .build());
     }
@@ -163,6 +166,7 @@ public class RedisPlugin extends AbstractPlugin {
               .methodPattern(
                   "get|set|del|hget|hset|lpush|rpush|sadd|zadd|expire|exists|incr|decr|publish|subscribe|ping|info")
               .around(inv -> redisInterceptor.before(inv), inv -> redisInterceptor.after(inv))
+              .onException(inv -> redisInterceptor.onException(inv))
               .priority(10)
               .build());
     }

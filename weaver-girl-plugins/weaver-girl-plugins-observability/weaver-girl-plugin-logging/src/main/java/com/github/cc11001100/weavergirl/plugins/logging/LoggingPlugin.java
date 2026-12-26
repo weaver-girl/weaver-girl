@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.plugins.logging;
 
+import com.github.cc11001100.weavergirl.api.context.MdcAvailability;
 import com.github.cc11001100.weavergirl.api.context.ThreadContext;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEvent;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
@@ -14,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
+
 
 /**
  * Logging support plugin. Two things, both about log lines:
@@ -209,13 +210,17 @@ public class LoggingPlugin extends AbstractPlugin {
   public static void injectContext(String className, String methodName) {
     String traceId = ThreadContext.get("traceId");
     String spanId = ThreadContext.get("spanId");
+    // MdcAvailability, not this plugin's own org.slf4j.MDC: a capability jar is shaded, so its
+    // org.slf4j references resolve to the agent's relocated copy (...shade.org.slf4j) and a value
+    // written there never reaches the application's log lines. MdcAvailability lives in the API on
+    // the system loader and reflects into the application's real org.slf4j.MDC.
     if (traceId != null) {
-      MDC.put("traceId", traceId);
+      MdcAvailability.put("traceId", traceId);
     }
     if (spanId != null) {
-      MDC.put("spanId", spanId);
+      MdcAvailability.put("spanId", spanId);
     }
-    MDC.put("method", className + "." + methodName);
+    MdcAvailability.put("method", className + "." + methodName);
     InterceptorEventPublisher.getInstance()
         .publish(
             InterceptorEvent.builder()
@@ -229,9 +234,9 @@ public class LoggingPlugin extends AbstractPlugin {
 
   /** Remove the MDC entries written by {@link #injectContext(String, String)}. */
   public static void clearContext() {
-    MDC.remove("traceId");
-    MDC.remove("spanId");
-    MDC.remove("method");
+    MdcAvailability.remove("traceId");
+    MdcAvailability.remove("spanId");
+    MdcAvailability.remove("method");
   }
 
   // Expose for testing

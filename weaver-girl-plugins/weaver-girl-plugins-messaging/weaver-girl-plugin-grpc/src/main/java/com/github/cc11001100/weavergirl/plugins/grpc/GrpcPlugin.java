@@ -142,6 +142,9 @@ public class GrpcPlugin extends AbstractPlugin {
         interceptSubclassOf(SERVER_UNARY_METHOD)
             .method("invoke")
             .around(inv -> grpcInterceptor.before(inv), inv -> grpcInterceptor.after(inv))
+            // The two-arg around makes after the exceptional path; bind onException explicitly so
+            // the grpc-error event and ThreadLocal cleanup actually run.
+            .onException(inv -> grpcInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -150,6 +153,7 @@ public class GrpcPlugin extends AbstractPlugin {
         interceptClassPattern(CLIENT_CALLS.replace(".", "\\."))
             .methodPattern("blockingUnaryCall|futureUnaryCall|blockingServerStreamingCall")
             .around(inv -> grpcInterceptor.before(inv), inv -> grpcInterceptor.after(inv))
+            .onException(inv -> grpcInterceptor.onException(inv))
             .priority(10)
             .build());
   }
