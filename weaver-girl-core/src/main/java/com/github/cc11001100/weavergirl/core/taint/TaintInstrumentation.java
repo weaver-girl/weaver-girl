@@ -241,6 +241,28 @@ public final class TaintInstrumentation {
           .type(named("java.util.Scanner"))
           .transform(new TaintTransformers.ScannerTransformer())
           .installOn(instrumentation);
+      // The builder above arms its matchers lazily: it sees a type only when that type is first
+      // loaded after the builder installed. Every class listed here is defined by the JVM at
+      // startup, long before the agent runs (java.util.stream.*, io.*, nio.* and the boxed
+      // numbers are all reachable from the bootstrap path), so the lazy matcher never fires and
+      // the transform is silently skipped. The first builder avoids this with the rawHooked()
+      // retransform sweep; the second builder had no equivalent, which is why
+      // String.codePoints().toArray(), ByteArrayInputStream.read(byte[]), and the GZIP/Zip
+      // read-back all came out CLEAN although their advice was written and correct.
+      //
+      // Retransforming after install applies the builder's transform to each already-defined
+      // class: the transformer chain runs against the current bytecode, so this is the same
+      // rewrite a later load would have received.
+      for (Class<?> c : instrumentation.getAllLoadedClasses()) {
+        String n = c.getName();
+        if (secondBuilderHooked(n) && instrumentation.isModifiableClass(c)) {
+          try {
+            instrumentation.retransformClasses(c);
+          } catch (Throwable skipped) {
+            // one class refusing must not stop the rest; the remaining hooks still apply
+          }
+        }
+      }
     } catch (Throwable ignored) {
       // number rendering and code-point streams are additive; string tracking still works
     }
@@ -354,6 +376,75 @@ public final class TaintInstrumentation {
       }
     }
   }
+
+  /**
+   * The classes the taint builders target that are defined before the agent installs.
+   *
+   * <p>{@link TaintFoldTransformer} raw-hooks a narrow set (its constructor/wrap rewrite needs the
+   * class retransformed after the transformer is installed, because these are all defined before
+   * the agent installs and the builder's lazy matchers never see them). The second {@code
+   * AgentBuilder} has the same problem for a much larger set — the stream plumbing, the boxed
+   * numbers, the zip streams — and had no equivalent sweep, so every one of those transforms
+   * silently did nothing on a normal JVM. See {@code docs/taint-weaving-gaps.md}.
+   *
+   * <p>Matched by exact name or by {@code name + "$"} prefix so the nested classes a builder
+   * transform reaches indirectly ({@code IntPipeline$Head}, the {@code GZIPInputStream} inner
+   * classes) are swept too.
+   */
+  private static boolean secondBuilderHooked(String n) {
+    for (int i = 0; i < SECOND_BUILDER_TYPES.length; i++) {
+      String type = SECOND_BUILDER_TYPES[i];
+      if (n.equals(type) || n.startsWith(type + "$")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Every {@code .type(named(...))} the second {@code AgentBuilder} in {@link #instrumentJdk}
+   * installs, kept next to the sweep in {@link #secondBuilderHooked}. A type added to the builder
+   * without being added here will silently not be woven on a JVM that already defined it.
+   */
+  private static final String[] SECOND_BUILDER_TYPES = {
+    "java.util.stream.IntPipeline",
+    "java.util.stream.ReferencePipeline",
+    "java.lang.Integer",
+    "java.lang.Long",
+    "java.lang.Short",
+    "java.lang.Byte",
+    "java.lang.Double",
+    "java.lang.Float",
+    "java.lang.Character",
+    "java.io.ByteArrayOutputStream",
+    "java.io.ByteArrayInputStream",
+    "java.util.zip.GZIPInputStream",
+    "java.util.zip.InflaterInputStream",
+    "java.util.zip.ZipInputStream",
+    "java.util.zip.ZipOutputStream",
+    "java.io.BufferedInputStream",
+    "java.io.BufferedOutputStream",
+    "java.io.PipedInputStream",
+    "java.io.PipedOutputStream",
+    "java.io.FilterInputStream",
+    "java.io.FilterOutputStream",
+    "java.io.BufferedReader",
+    "java.io.StringReader",
+    "java.io.InputStreamReader",
+    "java.io.DataInputStream",
+    "java.io.DataOutputStream",
+    "java.io.StringWriter",
+    "java.io.OutputStreamWriter",
+    "java.io.BufferedWriter",
+    "java.nio.charset.CharsetEncoder",
+    "java.nio.charset.CharsetDecoder",
+    "java.nio.ByteBuffer",
+    "java.nio.CharBuffer",
+    "java.io.ObjectOutputStream",
+    "java.io.ObjectInputStream",
+    "java.util.Properties",
+    "java.util.Scanner"
+  };
 
   /**
    * The JDK classes {@link TaintFoldTransformer} raw-hooks. Its constructor/wrap rewrite needs the

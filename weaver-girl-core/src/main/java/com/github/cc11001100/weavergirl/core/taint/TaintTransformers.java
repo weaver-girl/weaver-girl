@@ -281,6 +281,11 @@ public final class TaintTransformers {
         net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
         net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
         net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
+      // The read half: a ByteArrayInputStream was linked to the array it wraps by the constructor
+      // advice below, and a read fills the caller's buffer from that array. Without it the
+      // getBytes -> ByteArrayInputStream -> read(byte[]) cop-out ends clean (gap 2 in
+      // docs/taint-weaving-gaps.md). ByteArrayOutputStream has no read method, so the matcher
+      // simply finds nothing there.
       return tb
           .visit(Advice.to(TaintAdvice.ByteArrayStreamConstructorAdvice.class)
               .on(ElementMatchers.isConstructor()))
@@ -289,7 +294,11 @@ public final class TaintTransformers {
           .visit(Advice.to(TaintAdvice.ByteArrayOutputStreamToArrayAdvice.class)
               .on(named("toByteArray").and(takesArguments(0))))
           .visit(Advice.to(TaintAdvice.ByteArrayOutputStreamToStringAdvice.class)
-              .on(named("toString").and(ElementMatchers.returns(String.class))));
+              .on(named("toString").and(ElementMatchers.returns(String.class))))
+          .visit(Advice.to(TaintAdvice.StreamReadAdvice.class)
+              .on(named("read").and(takesArguments(byte[].class, int.class, int.class))))
+          .visit(Advice.to(TaintAdvice.StreamReadArrayAdvice.class)
+              .on(named("read").and(takesArguments(byte[].class))));
     }
   }
 
