@@ -105,6 +105,12 @@ bash scripts/check-module-descriptors.sh || { echo "FAIL: a plugin module descri
 echo "== documentation =="
 python3 scripts/check-docs-links.py
 
+echo "== plugin catalogue =="
+# Generated from the sources and cross-checked against the jars the build just produced, so this
+# belongs after `clean verify` and after the dist archive: a plugin the catalogue lists but the
+# package does not carry is a failure, not a silently smaller catalogue.
+python3 scripts/gen-plugin-catalogue.py --check
+
 echo "== supply chain =="
 # The aggregate BOM was written by the `clean verify` above; this only hashes and cross-checks.
 # It runs last because the reproducibility proof needs a clean rebuild of two modules, and that

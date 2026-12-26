@@ -83,6 +83,12 @@ jobs:
         # that keeps the index honest as the tree grows.
         run: python3 scripts/check-docs-links.py
 
+      - name: Verify the plugin catalogue
+        # The catalogue is generated, and it is what a reader uses to decide whether their stack is
+        # covered. `--check` fails when a plugin's marker, name, version or packaged jar disagrees
+        # with it, so the two cannot drift apart without this going red.
+        run: python3 scripts/gen-plugin-catalogue.py --check
+
       - name: Upload JaCoCo Report
         if: always()
         uses: actions/upload-artifact@v7
@@ -145,6 +151,13 @@ jobs:
           # plugins/ (shipped in the dist archive and validated by release-check.sh).
           echo "Plugin jars in dist archive:"
           unzip -l weaver-girl-agent/target/weaver-girl-agent-*-dist.zip | grep -c 'plugins/weaver-girl-plugin-.*\.jar$'
+
+      - name: Build and test the third-party plugin example
+        # The example builds from the released coordinates (JitPack), with no reactor and no
+        # parent pom. Its DistDiscoveryTest drops the jar it just built into this job's dist
+        # archive and starts a real -javaagent process, so this step proves the whole third-party
+        # path end to end: package, ServiceLoader discovery, class-loader isolation, callback.
+        run: ./mvnw -B -f examples/third-party-plugin/pom.xml verify
 
       - uses: actions/upload-artifact@v7
         with:

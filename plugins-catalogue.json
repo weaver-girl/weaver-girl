@@ -1,0 +1,2625 @@
+{
+  "schemaVersion": 1,
+  "agentVersion": "1.1.0",
+  "pluginApiVersion": "1.0.0",
+  "generated": "scripts/gen-plugin-catalogue.py — edit the plugin source, not this file",
+  "evidenceLegend": {
+    "CI-tested": "A CI job boots the framework with the agent attached and asserts interception.",
+    "Harness-tested": "PluginTestHarness loads this plugin, weaves the real library, and asserts a callback ran — an interception proof, run on every mvn test.",
+    "Loaded in CI": "The framework is on the classpath of a CI boot with the agent attached, but no assertion is specific to this plugin.",
+    "Best-effort": "Unit tests assert the matcher only; no automation has booted the target library under the agent.",
+    "Untested": "No unit test and no matrix row: the plugin exists and compiles, nothing more."
+  },
+  "counts": {
+    "plugins": 143,
+    "modules": 142,
+    "instrumentation": 127,
+    "runtime": 16,
+    "withInstrumentedLibrary": 121,
+    "withConfigKeys": 143,
+    "byEvidence": {
+      "CI-tested": 2,
+      "Harness-tested": 8,
+      "Loaded in CI": 4,
+      "Best-effort": 129,
+      "Untested": 0
+    },
+    "byGroup": {
+      "runtime": 16,
+      "weaver-girl-plugins-cloud": 5,
+      "weaver-girl-plugins-http": 13,
+      "weaver-girl-plugins-jdbc": 9,
+      "weaver-girl-plugins-messaging": 10,
+      "weaver-girl-plugins-nosql": 11,
+      "weaver-girl-plugins-observability": 16,
+      "weaver-girl-plugins-redis": 6,
+      "weaver-girl-plugins-scheduling": 10,
+      "weaver-girl-plugins-spring": 10,
+      "weaver-girl-plugins-web": 37
+    }
+  },
+  "plugins": [
+    {
+      "name": "activej",
+      "module": "weaver-girl-plugin-activej",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "activej instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ActivejPlugin",
+      "instrumentedLibraries": [
+        "io.activej.http.AsyncServlet"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "ai-control",
+      "module": "weaver-girl-runtime-ai",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "AI-native control: an OpenAI-compatible LLM turns a natural-language instruction into a Hook rule (or a management operation) that the base then applies through its own registry.",
+      "pluginClass": "AiControlPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "aiApiKey",
+        "aiBreakerCooldownMs",
+        "aiBreakerFailures",
+        "aiDecisionCacheMs",
+        "aiDecisionEnabled",
+        "aiEnabled",
+        "aiEndpoint",
+        "aiMaxAttempts",
+        "aiModel",
+        "aiPropagateContext",
+        "aiRateLimit",
+        "aiRateWindowMs",
+        "aiRequireApiKey",
+        "aiRetryBackoffMs",
+        "aiRuleSet",
+        "aiTimeoutMs",
+        "aiTokenBudget"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "ai-governance",
+      "module": "weaver-girl-runtime-ai-governance",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Applies the shared AI bases where they have a authority: a model-proposed hook is reviewed before it is registered, and incident events are triaged into a judgement that is published on the event bus.",
+      "pluginClass": "AiGovernancePlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "aiReviewHooks",
+        "aiTriage",
+        "aiTriageEvents",
+        "aiTriageRules"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "alert-file",
+      "module": "weaver-girl-runtime-alert-file",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Appends alerts to a file when alertFile is set.",
+      "pluginClass": "AlertFilePlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "alertFile"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "annotation-scan",
+      "module": "weaver-girl-runtime-annotation-scan",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Loads @WeaveClass interceptors from annotationPackages.",
+      "pluginClass": "AnnotationScanPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "annotationPackages"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "async-context-propagation",
+      "module": "weaver-girl-plugin-async",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Async context propagation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AsyncContextPropagationPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "enabled"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "asynchttp",
+      "module": "weaver-girl-plugin-asynchttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "asynchttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AsyncHttpPlugin",
+      "instrumentedLibraries": [
+        "org.asynchttpclient.AsyncHttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "avaje",
+      "module": "weaver-girl-plugin-avaje",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "avaje instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AvajePlugin",
+      "instrumentedLibraries": [
+        "io.avaje.jex.http.ExchangeHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "awslambda",
+      "module": "weaver-girl-plugin-awslambda",
+      "groupId": "weaver-girl-plugins-cloud",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "awslambda instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AwsLambdaPlugin",
+      "instrumentedLibraries": [
+        "com.amazonaws.services.lambda.runtime.RequestHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowInvocationThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "awssdk",
+      "module": "weaver-girl-plugin-awssdk",
+      "groupId": "weaver-girl-plugins-cloud",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "awssdk instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AwsSdkPlugin",
+      "instrumentedLibraries": [
+        "com.amazonaws.http.AmazonHttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "awssdk2",
+      "module": "weaver-girl-plugin-awssdk2",
+      "groupId": "weaver-girl-plugins-cloud",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "awssdk2 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AwsSdk2Plugin",
+      "instrumentedLibraries": [
+        "software.amazon.awssdk.awscore.client.handler.AwsAsyncClientHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "azurecore",
+      "module": "weaver-girl-plugin-azurecore",
+      "groupId": "weaver-girl-plugins-cloud",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "azurecore instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "AzureCorePlugin",
+      "instrumentedLibraries": [
+        "com.azure.core.http.HttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "c3p0",
+      "module": "weaver-girl-plugin-c3p0",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "c3p0 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "C3p0Plugin",
+      "instrumentedLibraries": [
+        "com.mchange.v2.c3p0.impl.AbstractPoolBackedDataSource"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowConnectionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "caffeine",
+      "module": "weaver-girl-plugin-caffeine",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Caffeine cache instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CaffeinePlugin",
+      "instrumentedLibraries": [
+        "com.github.benmanes.caffeine.cache.BoundedLocalCache"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowLoadThreshold"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "camel",
+      "module": "weaver-girl-plugin-camel",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "camel instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CamelPlugin",
+      "instrumentedLibraries": [
+        "org.apache.camel.processor.SendProcessor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowExchangeThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "cassandra",
+      "module": "weaver-girl-plugin-cassandra",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache Cassandra instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CassandraPlugin",
+      "instrumentedLibraries": [
+        "com.datastax.oss.driver.api.core.cql.CqlSession"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "clickhouse",
+      "module": "weaver-girl-plugin-clickhouse",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "ClickHouse instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ClickHousePlugin",
+      "instrumentedLibraries": [
+        "com.clickhouse.client.ClickHouseClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "commonshttp",
+      "module": "weaver-girl-plugin-commonshttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "commonshttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CommonsHttpPlugin",
+      "instrumentedLibraries": [
+        "org.apache.commons.httpclient.HttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "completable-future-context-propagation",
+      "module": "weaver-girl-plugin-async",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Async context propagation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CompletableFuturePropagationPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "enabled"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "config-watch",
+      "module": "weaver-girl-runtime-config-watch",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Reloads YAML config on change when watch=true.",
+      "pluginClass": "ConfigWatchPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "config",
+        "watch"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "couchbase",
+      "module": "weaver-girl-plugin-couchbase",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "couchbase instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CouchbasePlugin",
+      "instrumentedLibraries": [
+        "com.couchbase.client.core.CouchbaseCore"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "cxf",
+      "module": "weaver-girl-plugin-cxf",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "cxf instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "CxfPlugin",
+      "instrumentedLibraries": [
+        "org.apache.cxf.jaxrs.JAXRSInvoker"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "dbcp",
+      "module": "weaver-girl-plugin-dbcp",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "dbcp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "DbcpPlugin",
+      "instrumentedLibraries": [
+        "org.apache.commons.dbcp2.BasicDataSource"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowConnectionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "diagnostics",
+      "module": "weaver-girl-runtime-diagnostics",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Serves /stats, /metrics and the interception toggle on diagnosticsPort.",
+      "pluginClass": "DiagnosticsPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "diagnosticsPort",
+        "endpointAuthToken",
+        "endpointBindAddress",
+        "endpointMaxThreads"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "dropwizard",
+      "module": "weaver-girl-plugin-dropwizard",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "dropwizard instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "DropwizardPlugin",
+      "instrumentedLibraries": [
+        "io.dropwizard.views.ViewRenderer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRenderThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "druid",
+      "module": "weaver-girl-plugin-druid",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Alibaba Druid instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "DruidPlugin",
+      "instrumentedLibraries": [
+        "com.alibaba.druid.pool.DruidDataSource"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowConnectionThreshold",
+        "slowSqlThreshold"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "dubbo",
+      "module": "weaver-girl-plugin-dubbo",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache Dubbo instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "DubboPlugin",
+      "instrumentedLibraries": [
+        "org.apache.dubbo.rpc.Invoker"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowInvocationThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "dynamic-refresh",
+      "module": "weaver-girl-runtime-dynamic-refresh",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Periodically refreshes the interceptor registry when refreshIntervalSeconds is set.",
+      "pluginClass": "DynamicRefreshPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "refreshIntervalSeconds"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "elasticapm",
+      "module": "weaver-girl-plugin-elasticapm",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "elasticapm instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ElasticApmPlugin",
+      "instrumentedLibraries": [
+        "co.elastic.apm.api.Traced"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMethodThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "elasticjob",
+      "module": "weaver-girl-plugin-elasticjob",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "elasticjob instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ElasticJobPlugin",
+      "instrumentedLibraries": [
+        "org.apache.shardingsphere.elasticjob.simple.executor.SimpleJobExecutor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowJobThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "elasticsearch",
+      "module": "weaver-girl-plugin-elasticsearch",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Elasticsearch client instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ElasticsearchPlugin",
+      "instrumentedLibraries": [
+        "org.elasticsearch.client.RestClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "propagateTrace",
+        "slowQueryThreshold",
+        "trackBulkSize"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "estransport",
+      "module": "weaver-girl-plugin-estransport",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "estransport instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "EsTransportPlugin",
+      "instrumentedLibraries": [
+        "org.elasticsearch.client.support.AbstractClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "exception-monitor",
+      "module": "weaver-girl-plugin-exception",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Exception monitoring. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ExceptionMonitorPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "alertOnNewException",
+        "classPattern",
+        "enabled",
+        "maxStackTraceDepth"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "feign",
+      "module": "weaver-girl-plugin-feign",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "OpenFeign instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "FeignPlugin",
+      "instrumentedLibraries": [
+        "feign.Client"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "finatra",
+      "module": "weaver-girl-plugin-finatra",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "finatra instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "FinatraPlugin",
+      "instrumentedLibraries": [
+        "com.twitter.finatra.http.internal.routing.Route"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "geode",
+      "module": "weaver-girl-plugin-geode",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "geode instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GeodePlugin",
+      "instrumentedLibraries": [
+        "org.apache.geode.cache.Region"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowOperationThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "ghttp",
+      "module": "weaver-girl-plugin-ghttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "ghttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GHttpPlugin",
+      "instrumentedLibraries": [
+        "com.google.api.client.http.HttpRequest"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "googlehttp",
+      "module": "weaver-girl-plugin-googlehttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "googlehttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GoogleHttpPlugin",
+      "instrumentedLibraries": [
+        "com.google.api.client.http.HttpRequest"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "grails",
+      "module": "weaver-girl-plugin-grails",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "grails instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GrailsPlugin",
+      "instrumentedLibraries": [
+        "org.grails.web.mapping.mvc.UrlMappingsInfoHandlerAdapter"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "graphql",
+      "module": "weaver-girl-plugin-graphql",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "GraphQL Java instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GraphQLPlugin",
+      "instrumentedLibraries": [
+        "graphql.GraphQL"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "grizzly",
+      "module": "weaver-girl-plugin-grizzly",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "grizzly instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GrizzlyPlugin",
+      "instrumentedLibraries": [
+        "org.glassfish.grizzly.http.server.HttpHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "grpc",
+      "module": "weaver-girl-plugin-grpc",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "gRPC client/server instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GrpcPlugin",
+      "instrumentedLibraries": [
+        "io.grpc.stub.ClientCalls"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "gwt",
+      "module": "weaver-girl-plugin-gwt",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "gwt instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "GwtPlugin",
+      "instrumentedLibraries": [
+        "com.google.gwt.user.server.rpc.RPC"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "hbase",
+      "module": "weaver-girl-plugin-hbase",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache HBase instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HBasePlugin",
+      "instrumentedLibraries": [
+        "org.apache.hadoop.hbase.ipc.AbstractRpcClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "health",
+      "module": "weaver-girl-runtime-health",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Serves /health and /ready on healthPort.",
+      "pluginClass": "HealthPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "endpointAuthToken",
+        "endpointBindAddress",
+        "endpointMaxThreads",
+        "healthPort"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "hibernate",
+      "module": "weaver-girl-plugin-hibernate",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "hibernate instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HibernatePlugin",
+      "instrumentedLibraries": [
+        "org.hibernate.Query"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "hibernatesearch",
+      "module": "weaver-girl-plugin-hibernatesearch",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "hibernatesearch instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HibernateSearchPlugin",
+      "instrumentedLibraries": [
+        "org.hibernate.search.FullTextQuery"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "hikari",
+      "module": "weaver-girl-plugin-hikari",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "HikariCP pool instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HikariPlugin",
+      "instrumentedLibraries": [
+        "com.zaxxer.hikari.pool.HikariPool"
+      ],
+      "configKeys": [
+        "leakThresholdMs",
+        "trackAcquisition"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "httpasync",
+      "module": "weaver-girl-plugin-httpasync",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "httpasync instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HttpAsyncPlugin",
+      "instrumentedLibraries": [
+        "org.apache.http.nio.client.HttpAsyncClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "httpclient",
+      "module": "weaver-girl-plugin-httpclient",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache HttpClient instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HttpClientPlugin",
+      "instrumentedLibraries": [
+        "org.apache.http.impl.client.CloseableHttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "propagateTrace",
+        "slowThreshold",
+        "traceHeaderName"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "httpclient5",
+      "module": "weaver-girl-plugin-httpclient5",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "httpclient5 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HttpClient5Plugin",
+      "instrumentedLibraries": [
+        "org.apache.hc.client5.http.classic.HttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "hystrix",
+      "module": "weaver-girl-plugin-hystrix",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "hystrix instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "HystrixPlugin",
+      "instrumentedLibraries": [
+        "com.netflix.hystrix.HystrixCommand"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCommandThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "influxdb",
+      "module": "weaver-girl-plugin-influxdb",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "influxdb instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "InfluxDbPlugin",
+      "instrumentedLibraries": [
+        "org.influxdb.impl.InfluxDBImpl"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "javalin",
+      "module": "weaver-girl-plugin-javalin",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "javalin instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JavalinPlugin",
+      "instrumentedLibraries": [
+        "io.javalin.http.Handler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jaxrs",
+      "module": "weaver-girl-plugin-jaxrs",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jaxrs instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JaxrsPlugin",
+      "instrumentedLibraries": [
+        "javax.ws.rs.container.ContainerRequestFilter"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jaxws",
+      "module": "weaver-girl-plugin-jaxws",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jaxws instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JaxwsPlugin",
+      "instrumentedLibraries": [
+        "javax.xml.ws.Provider"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jdbc",
+      "module": "weaver-girl-plugin-jdbc",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "JDBC statement instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JdbcPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "enabled",
+        "logSql",
+        "maxSqlLength",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": false
+    },
+    {
+      "name": "jedis",
+      "module": "weaver-girl-plugin-jedis",
+      "groupId": "weaver-girl-plugins-redis",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jedis instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JedisPlugin",
+      "instrumentedLibraries": [
+        "redis.clients.jedis.Connection"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCommandThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jersey",
+      "module": "weaver-girl-plugin-jersey",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jersey instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JerseyPlugin",
+      "instrumentedLibraries": [
+        "org.glassfish.jersey.server.model.internal.AbstractJavaResourceMethodDispatcher"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jetty",
+      "module": "weaver-girl-plugin-jetty",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Eclipse Jetty instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JettyPlugin",
+      "instrumentedLibraries": [
+        "org.eclipse.jetty.server.HttpChannel"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Loaded in CI",
+      "unitTest": true
+    },
+    {
+      "name": "jetty12http",
+      "module": "weaver-girl-plugin-jetty12http",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jetty12http instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "Jetty12HttpPlugin",
+      "instrumentedLibraries": [
+        "org.eclipse.jetty.client.transport.HttpRequest"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jettyhttp",
+      "module": "weaver-girl-plugin-jettyhttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jettyhttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JettyHttpPlugin",
+      "instrumentedLibraries": [
+        "org.eclipse.jetty.client.HttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jfinal",
+      "module": "weaver-girl-plugin-jfinal",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jfinal instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JFinalPlugin",
+      "instrumentedLibraries": [
+        "com.jfinal.aop.Invocation"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowActionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jms",
+      "module": "weaver-girl-plugin-jms",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "JMS instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JmsPlugin",
+      "instrumentedLibraries": [
+        "javax.jms.MessageProducer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowSendThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jmx",
+      "module": "weaver-girl-runtime-jmx",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Registers the agent MBean. On unless jmx=false.",
+      "pluginClass": "JmxPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "jmx"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jodd",
+      "module": "weaver-girl-plugin-jodd",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jodd instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JoddPlugin",
+      "instrumentedLibraries": [
+        "jodd.http.HttpRequest"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jsf",
+      "module": "weaver-girl-plugin-jsf",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jsf instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JsfPlugin",
+      "instrumentedLibraries": [
+        "javax.faces.event.ActionListener"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowActionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "json-events",
+      "module": "weaver-girl-runtime-json-events",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Prints interceptor events as JSON lines when jsonEvents=true.",
+      "pluginClass": "JsonEventsPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "jsonEvents"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "jsp",
+      "module": "weaver-girl-plugin-jsp",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "jsp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "JspPlugin",
+      "instrumentedLibraries": [
+        "javax.servlet.jsp.HttpJspPage"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRenderThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "kafka",
+      "module": "weaver-girl-plugin-kafka",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Kafka producer/consumer instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "KafkaPlugin",
+      "instrumentedLibraries": [
+        "org.apache.kafka.clients.producer.KafkaProducer"
+      ],
+      "configKeys": [
+        "enabled",
+        "logTopic",
+        "slowThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "kotlin",
+      "module": "weaver-girl-plugin-kotlin",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Kotlin coroutines instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "KotlinPlugin",
+      "instrumentedLibraries": [
+        "kotlinx.coroutines.CoroutineDispatcher"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowDispatchThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "kubernetes",
+      "module": "weaver-girl-plugin-kubernetes",
+      "groupId": "weaver-girl-plugins-cloud",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "kubernetes instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "KubernetesPlugin",
+      "instrumentedLibraries": [
+        "io.kubernetes.client.openapi.ApiClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "lettuce",
+      "module": "weaver-girl-plugin-lettuce",
+      "groupId": "weaver-girl-plugins-redis",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "lettuce instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "LettucePlugin",
+      "instrumentedLibraries": [
+        "io.lettuce.core.protocol.RedisChannelHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCommandThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "liberty",
+      "module": "weaver-girl-plugin-liberty",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "liberty instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "LibertyPlugin",
+      "instrumentedLibraries": [
+        "com.ibm.ws.webcontainer.webapp.WebApp"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "logging",
+      "module": "weaver-girl-plugin-logging",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Logging framework instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "LoggingPlugin",
+      "instrumentedLibraries": [
+        "ch.qos.logback.classic.Logger",
+        "org.apache.logging.log4j.core.Logger"
+      ],
+      "configKeys": [
+        "baggageKeys",
+        "enabled",
+        "mdcKeys"
+      ],
+      "evidence": "Loaded in CI",
+      "unitTest": true
+    },
+    {
+      "name": "management-api",
+      "module": "weaver-girl-runtime-management-api",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Serves the management REST API on apiPort.",
+      "pluginClass": "ManagementApiPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "apiPort",
+        "endpointAuthToken",
+        "endpointBindAddress"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "memcached",
+      "module": "weaver-girl-plugin-memcached",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "memcached instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "MemcachedPlugin",
+      "instrumentedLibraries": [
+        "net.spy.memcached.MemcachedClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowOperationThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "method-timing",
+      "module": "weaver-girl-plugin-timing",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Method timing instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "MethodTimingPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "classPattern",
+        "enabled",
+        "logLevel",
+        "methodPattern",
+        "slowThreshold"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "mongo",
+      "module": "weaver-girl-plugin-mongo",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "MongoDB driver instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "MongoPlugin",
+      "instrumentedLibraries": [
+        "com.mongodb.client.internal.MongoClientImpl"
+      ],
+      "configKeys": [
+        "enabled",
+        "logCollection",
+        "maxDocLength",
+        "slowThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "mybatis",
+      "module": "weaver-girl-plugin-mybatis",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "MyBatis instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "MyBatisPlugin",
+      "instrumentedLibraries": [
+        "org.apache.ibatis.executor.Executor"
+      ],
+      "configKeys": [
+        "enabled",
+        "logStatementId",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "nats",
+      "module": "weaver-girl-plugin-nats",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "nats instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "NatsPlugin",
+      "instrumentedLibraries": [
+        "io.nats.client.Connection"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowPublishThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "netty",
+      "module": "weaver-girl-plugin-netty",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Netty instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "NettyPlugin",
+      "instrumentedLibraries": [
+        "io.netty.channel.AbstractChannelHandlerContext"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowDispatchThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "ninghttp",
+      "module": "weaver-girl-plugin-ninghttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "ninghttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "NingHttpPlugin",
+      "instrumentedLibraries": [
+        "com.ning.http.client.AsyncHttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "okhttp",
+      "module": "weaver-girl-plugin-okhttp",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "OkHttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "OkHttpPlugin",
+      "instrumentedLibraries": [
+        "okhttp3.internal.connection.RealCall"
+      ],
+      "configKeys": [
+        "enabled",
+        "propagateTrace",
+        "slowThreshold",
+        "trackConnectionPool",
+        "trackRequestBodySize"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "opensearch",
+      "module": "weaver-girl-plugin-opensearch",
+      "groupId": "weaver-girl-plugins-nosql",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "opensearch instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "OpenSearchPlugin",
+      "instrumentedLibraries": [
+        "org.opensearch.client.RestClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "otlp",
+      "module": "weaver-girl-runtime-otlp",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Exports interceptor events to an OTLP/HTTP endpoint when otlpEndpoint is set.",
+      "pluginClass": "OtlpPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "otlpEndpoint",
+        "otlpLogsEndpoint",
+        "otlpTimeoutMs"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "play",
+      "module": "weaver-girl-plugin-play",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "play instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "PlayPlugin",
+      "instrumentedLibraries": [
+        "play.api.mvc.Action"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "playws",
+      "module": "weaver-girl-plugin-playws",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "playws instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "PlayWsPlugin",
+      "instrumentedLibraries": [
+        "play.shaded.ahc.org.asynchttpclient.AsyncHttpClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "pool",
+      "module": "weaver-girl-plugin-pool",
+      "groupId": "weaver-girl-plugins-jdbc",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "pool instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "PoolPlugin",
+      "instrumentedLibraries": [
+        "org.apache.commons.pool2.impl.GenericObjectPool"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowBorrowThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "powerjob",
+      "module": "weaver-girl-plugin-powerjob",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "powerjob instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "PowerJobPlugin",
+      "instrumentedLibraries": [
+        "tech.powerjob.worker.core.processor.sdk.BasicProcessor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowJobThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "prometheus",
+      "module": "weaver-girl-runtime-prometheus",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Serves Prometheus metrics on metricsPort.",
+      "pluginClass": "PrometheusPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "endpointAuthToken",
+        "endpointBindAddress",
+        "endpointMaxThreads",
+        "metricsPort"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "pulsar",
+      "module": "weaver-girl-plugin-pulsar",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache Pulsar instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "PulsarPlugin",
+      "instrumentedLibraries": [
+        "org.apache.pulsar.client.impl.ProducerImpl"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowConsumeThreshold",
+        "slowSendThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "quarkus",
+      "module": "weaver-girl-plugin-quarkus",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "quarkus instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "QuarkusPlugin",
+      "instrumentedLibraries": [
+        "org.jboss.resteasy.reactive.common.core.AbstractResteasyReactiveContext"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "quartz",
+      "module": "weaver-girl-plugin-quartz",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Quartz scheduler instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "QuartzPlugin",
+      "instrumentedLibraries": [
+        "org.quartz.Job"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowJobThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "rabbitmq",
+      "module": "weaver-girl-plugin-rabbitmq",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "RabbitMQ client instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RabbitMQPlugin",
+      "instrumentedLibraries": [
+        "com.rabbitmq.client.impl.ChannelN"
+      ],
+      "configKeys": [
+        "enabled",
+        "propagateTrace",
+        "slowConsumeThreshold",
+        "slowPublishThreshold",
+        "trackMessageSize"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "ratpack",
+      "module": "weaver-girl-plugin-ratpack",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "ratpack instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RatpackPlugin",
+      "instrumentedLibraries": [
+        "ratpack.http.client.internal.RequestActionSupport"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "reactor",
+      "module": "weaver-girl-plugin-reactor",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Project Reactor instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ReactorPlugin",
+      "instrumentedLibraries": [
+        "reactor.core.publisher.Mono"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowSubscribeThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "redis",
+      "module": "weaver-girl-plugin-redis",
+      "groupId": "weaver-girl-plugins-redis",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Jedis / Lettuce instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RedisPlugin",
+      "instrumentedLibraries": [
+        "io.lettuce.core.api.StatefulRedisConnection",
+        "redis.clients.jedis.Jedis"
+      ],
+      "configKeys": [
+        "enabled",
+        "logKeys",
+        "maxKeyLength",
+        "slowCommandThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "rediscala",
+      "module": "weaver-girl-plugin-rediscala",
+      "groupId": "weaver-girl-plugins-redis",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "rediscala instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RediscalaPlugin",
+      "instrumentedLibraries": [
+        "redis.ActorRequest"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCommandThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "redisson",
+      "module": "weaver-girl-plugin-redisson",
+      "groupId": "weaver-girl-plugins-redis",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Redisson instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RedissonPlugin",
+      "instrumentedLibraries": [
+        "org.redisson.command.RedisExecutor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCommandThreshold",
+        "slowLockThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "resteasy",
+      "module": "weaver-girl-plugin-resteasy",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "resteasy instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ResteasyPlugin",
+      "instrumentedLibraries": [
+        "org.jboss.resteasy.core.ResourceMethodInvoker"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "restlet",
+      "module": "weaver-girl-plugin-restlet",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "restlet instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RestletPlugin",
+      "instrumentedLibraries": [
+        "org.restlet.Server"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "resttemplate",
+      "module": "weaver-girl-plugin-resttemplate",
+      "groupId": "weaver-girl-plugins-http",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "resttemplate instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RestTemplatePlugin",
+      "instrumentedLibraries": [
+        "org.springframework.http.client.ClientHttpRequest"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "rocketmq",
+      "module": "weaver-girl-plugin-rocketmq",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache RocketMQ instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RocketMQPlugin",
+      "instrumentedLibraries": [
+        "org.apache.rocketmq.client.producer.DefaultMQProducer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowConsumeThreshold",
+        "slowSendThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "rxjava",
+      "module": "weaver-girl-plugin-rxjava",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "RxJava instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "RxJavaPlugin",
+      "instrumentedLibraries": [
+        "io.reactivex.Observable"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowSubscribeThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "scalaforkjoin",
+      "module": "weaver-girl-plugin-scalaforkjoin",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "scalaforkjoin instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ScalaForkJoinPlugin",
+      "instrumentedLibraries": [
+        "scala.concurrent.forkjoin.ForkJoinTask"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowTaskThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "scalafuture",
+      "module": "weaver-girl-plugin-scalafuture",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "scalafuture instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ScalaFuturePlugin",
+      "instrumentedLibraries": [
+        "scala.concurrent.impl.Promise"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallbackThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "scheduled",
+      "module": "weaver-girl-plugin-scheduled",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "scheduled instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ScheduledPlugin",
+      "instrumentedLibraries": [
+        "javax.ejb.Schedule"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowTaskThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "scheduling",
+      "module": "weaver-girl-plugin-scheduling",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "scheduling instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SchedulingPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.scheduling.support.DelegatingErrorHandlingRunnable"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowTaskThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "servlet",
+      "module": "weaver-girl-plugin-servlet",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Servlet / Filter instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ServletPlugin",
+      "instrumentedLibraries": [
+        "jakarta.servlet.http.HttpServlet",
+        "javax.servlet.http.HttpServlet"
+      ],
+      "configKeys": [
+        "enabled",
+        "logHeaders",
+        "slowThreshold"
+      ],
+      "evidence": "CI-tested",
+      "unitTest": true
+    },
+    {
+      "name": "span-export",
+      "module": "weaver-girl-runtime-span-export",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Exports completed trace spans when otlpEndpoint or spanExport=true is set.",
+      "pluginClass": "SpanExportPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "otlpEndpoint",
+        "otlpTracesEndpoint",
+        "spanExport"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "sparkjava",
+      "module": "weaver-girl-plugin-sparkjava",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "sparkjava instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SparkJavaPlugin",
+      "instrumentedLibraries": [
+        "spark.route.Routes"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "spring",
+      "module": "weaver-girl-plugin-spring",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Spring MVC instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.stereotype.Service"
+      ],
+      "configKeys": [
+        "enabled",
+        "logArguments",
+        "slowThreshold"
+      ],
+      "evidence": "Loaded in CI",
+      "unitTest": true
+    },
+    {
+      "name": "springamqp",
+      "module": "weaver-girl-plugin-springamqp",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springamqp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringAmqpPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.amqp.rabbit.listener.AbstractMessageListenerContainer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMessageThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "springbatch",
+      "module": "weaver-girl-plugin-springbatch",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springbatch instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringBatchPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.batch.core.step.item.SimpleChunkProcessor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowChunkThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "springjms",
+      "module": "weaver-girl-plugin-springjms",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springjms instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringJmsPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.jms.listener.AbstractPollingMessageListenerContainer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMessageThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "springkafka",
+      "module": "weaver-girl-plugin-springkafka",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springkafka instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringKafkaPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.kafka.listener.KafkaMessageListenerContainer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowBatchThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "springmvc",
+      "module": "weaver-girl-plugin-springmvc",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springmvc instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringMvcPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.web.servlet.HandlerAdapter"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "CI-tested",
+      "unitTest": true
+    },
+    {
+      "name": "springpulsar",
+      "module": "weaver-girl-plugin-springpulsar",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springpulsar instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringPulsarPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.pulsar.listener.DefaultPulsarMessageListenerContainer"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMessageThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "springrmi",
+      "module": "weaver-girl-plugin-springrmi",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springrmi instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringRmiPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.remoting.rmi.RmiClientInterceptor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "springws",
+      "module": "weaver-girl-plugin-springws",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "springws instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "SpringWsPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.ws.server.endpoint.annotation.PayloadRoot"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "struts",
+      "module": "weaver-girl-plugin-struts",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "struts instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "StrutsPlugin",
+      "instrumentedLibraries": [
+        "com.opensymphony.xwork2.ActionInvocation"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowActionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "struts2",
+      "module": "weaver-girl-plugin-struts2",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "struts2 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "Struts2Plugin",
+      "instrumentedLibraries": [
+        "org.apache.struts2.ActionInvocation"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowActionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "taint",
+      "module": "weaver-girl-runtime-taint",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Instruments String and process execution for taint tracking when taint=true.",
+      "pluginClass": "TaintPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "taint"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "tapestry",
+      "module": "weaver-girl-plugin-tapestry",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "tapestry instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "TapestryPlugin",
+      "instrumentedLibraries": [
+        "org.apache.tapestry5.internal.structure.ComponentPageElementImpl"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowEventThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "thrift",
+      "module": "weaver-girl-plugin-thrift",
+      "groupId": "weaver-girl-plugins-messaging",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache Thrift instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ThriftPlugin",
+      "instrumentedLibraries": [
+        "org.apache.thrift.TServiceClient"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "tomcat",
+      "module": "weaver-girl-plugin-tomcat",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Apache Tomcat instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "TomcatPlugin",
+      "instrumentedLibraries": [
+        "org.apache.catalina.connector.CoyoteAdapter"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Loaded in CI",
+      "unitTest": true
+    },
+    {
+      "name": "trace-correlation",
+      "module": "weaver-girl-plugin-trace",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "HTTP trace-context correlation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "TraceCorrelationPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "enabled",
+        "entryPointPattern",
+        "headerName",
+        "mdcKey"
+      ],
+      "evidence": "Harness-tested",
+      "unitTest": true
+    },
+    {
+      "name": "traceanno",
+      "module": "weaver-girl-plugin-traceanno",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "traceanno instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "TraceAnnoPlugin",
+      "instrumentedLibraries": [
+        "com.newrelic.api.agent.Trace"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMethodThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "traced",
+      "module": "weaver-girl-plugin-traced",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "traced instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "TracedPlugin",
+      "instrumentedLibraries": [
+        "io.opentelemetry.extension.annotations.WithSpan"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMethodThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "twilio",
+      "module": "weaver-girl-plugin-twilio",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "twilio instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "TwilioPlugin",
+      "instrumentedLibraries": [
+        "com.twilio.base.Creator"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCallThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "undertow",
+      "module": "weaver-girl-plugin-undertow",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "Undertow instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "UndertowPlugin",
+      "instrumentedLibraries": [
+        "io.undertow.server.HttpHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "update-check",
+      "module": "weaver-girl-runtime-update-check",
+      "groupId": "runtime",
+      "kind": "runtime",
+      "version": "1.1.0",
+      "description": "Polls a version endpoint and stages a newer agent when updateCheckEndpoint is set.",
+      "pluginClass": "UpdateCheckPlugin",
+      "instrumentedLibraries": [],
+      "configKeys": [
+        "updateCheckEndpoint"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "vaadin",
+      "module": "weaver-girl-plugin-vaadin",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "vaadin instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "VaadinPlugin",
+      "instrumentedLibraries": [
+        "com.vaadin.flow.server.RequestHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "vertx",
+      "module": "weaver-girl-plugin-vertx",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "vertx instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "VertxPlugin",
+      "instrumentedLibraries": [
+        "io.vertx.ext.web.RoutingContext"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "vertxredis",
+      "module": "weaver-girl-plugin-vertxredis",
+      "groupId": "weaver-girl-plugins-redis",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "vertxredis instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "VertxRedisPlugin",
+      "instrumentedLibraries": [
+        "io.vertx.redis.client.impl.RedisStandaloneConnection"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowCommandThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "vertxsql",
+      "module": "weaver-girl-plugin-vertxsql",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "vertxsql instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "VertxSqlPlugin",
+      "instrumentedLibraries": [
+        "io.vertx.sqlclient.impl.QueryExecutor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowQueryThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "vibur",
+      "module": "weaver-girl-plugin-vibur",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "vibur instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "ViburPlugin",
+      "instrumentedLibraries": [
+        "org.vibur.dbcp.ViburDBCPDataSource"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowConnectionThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "webflux",
+      "module": "weaver-girl-plugin-webflux",
+      "groupId": "weaver-girl-plugins-spring",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "webflux instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "WebFluxPlugin",
+      "instrumentedLibraries": [
+        "org.springframework.web.reactive.DispatcherHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "websocket",
+      "module": "weaver-girl-plugin-websocket",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "websocket instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "WebSocketPlugin",
+      "instrumentedLibraries": [
+        "javax.websocket.server.ServerEndpoint"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMessageThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "wicket",
+      "module": "weaver-girl-plugin-wicket",
+      "groupId": "weaver-girl-plugins-web",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "wicket instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "WicketPlugin",
+      "instrumentedLibraries": [
+        "org.apache.wicket.request.RequestHandlerExecutor"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowRequestThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "withspan",
+      "module": "weaver-girl-plugin-withspan",
+      "groupId": "weaver-girl-plugins-observability",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "withspan instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "WithSpanPlugin",
+      "instrumentedLibraries": [
+        "io.opentelemetry.instrumentation.annotations.WithSpan"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowMethodThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    },
+    {
+      "name": "xxljob",
+      "module": "weaver-girl-plugin-xxljob",
+      "groupId": "weaver-girl-plugins-scheduling",
+      "kind": "instrumentation",
+      "version": "1.1.0",
+      "description": "xxl-job instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
+      "pluginClass": "XxlJobPlugin",
+      "instrumentedLibraries": [
+        "com.xxl.job.core.handler.IJobHandler"
+      ],
+      "configKeys": [
+        "enabled",
+        "slowJobThreshold"
+      ],
+      "evidence": "Best-effort",
+      "unitTest": true
+    }
+  ]
+}

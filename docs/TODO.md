@@ -12,19 +12,21 @@
 
 | 指标 | 数值 | 口径 / 复跑命令 |
 |------|------|------------------|
-| 主源码文件 | **595** 个 / **115,789** 行 | `find . \( -path '*/src/main/java/*.java' -o -path '*/src/main/java9/*.java' \) -not -path '*/target/*' \| wc -l`（行数把 `find ... -print0 \| xargs -0 cat \| wc -l` 换成这条） |
-| 测试源码文件 | **740** 个 / **112,588** 行 | `find . -path '*/src/test/java/*.java' -not -path '*/target/*' \| wc -l` |
-| 测试用例 | **4,670** 个，0 失败 | 全量 `./mvnw -B -o test -Djacoco.skip -Dcheckstyle.skip -Dspotbugs.skip`，日志里 567 条 `Tests run: N ... -- in <class>` 的 N 求和 = 4,670；独立口径 `grep -rn --include=*.java --exclude-dir=target '@Test' . \| wc -l` 同样 = 4,670，两者一致 |
-| 有测试的模块 | **152** 个 | `find . -path '*/src/test/java' -type d -not -path '*/target/*' \| wc -l` |
-| 提交总数 | **699** | `git rev-list --count HEAD` |
+| 主源码文件 | **595** 个 / **115,801** 行 | `find . \( -path '*/src/main/java/*.java' -o -path '*/src/main/java9/*.java' \) -not -path '*/target/*' -not -path './examples/*' \| wc -l`（行数把 `find ... -print0 \| xargs -0 cat \| wc -l` 换成这条） |
+| 测试源码文件 | **740** 个 / **112,612** 行 | `find . -path '*/src/test/java/*.java' -not -path '*/target/*' -not -path './examples/*' \| wc -l` |
+| 测试用例 | **4,673** 个，0 失败 | 全量 `./mvnw -B -o test -Djacoco.skip -Dcheckstyle.skip -Dspotbugs.skip`，日志里 567 条 `Tests run: N ... -- in <class>` 的 N 求和 = 4,673；独立口径 `grep -rn --include=*.java --exclude-dir=target '@Test' . \| grep -v './examples/' \| wc -l` = 4,676（3 个差异来自带 `assumeTrue` 的跳过用例） |
+| 有测试的模块 | **153** 个 | `find . -path '*/src/test/java' -type d -not -path '*/target/*' \| wc -l` |
+| 提交总数 | **700** | `git rev-list --count HEAD` |
 | Maven reactor 模块 | **167** 个（根 pom 声明 13 个顶层 `<module>`） | `./mvnw -B -o validate ... \| grep -c 'Building '`；`grep -c '<module>' pom.xml` |
-| 内置插件（capability） | **126** 个 | `find weaver-girl-plugins -mindepth 2 -maxdepth 2 -type d -name 'weaver-girl-plugin-*' \| wc -l` |
+| 内置插件（capability） | **126** 个模块 / **127** 个插件名 | `find weaver-girl-plugins -mindepth 2 -maxdepth 2 -type d -name 'weaver-girl-plugin-*' \| wc -l`；插件名以 `plugins-catalogue.json` 的 `counts.instrumentation` 为准（`async` 一个 jar 带两个 `name()`） |
 | 运行时插件（runtime） | **16** 个 | `ls -d weaver-girl-runtime-plugins/*/ \| grep -v target \| wc -l` |
 | 插件元数据覆盖 | **142** 个 jar 全部带 `META-INF/weaver-girl-plugin.properties` | `python3 scripts/check-plugin-metadata.py` → `PLUGIN METADATA OK on 142 jar(s)` |
+| 插件目录覆盖 | **143** 个插件名 / 142 个模块，字段齐全 | `python3 scripts/gen-plugin-catalogue.py --check` → `PLUGIN CATALOGUE OK: 143 plugins in 142 modules, 142 packaged jars agree` |
 | 真实织入 harness 用例 | **22** 例 / 10 个内置插件（11 个测试类）/ 0 失败 | `python3 scripts/check-plugin-harness.py` → `HARNESS GATE OK: 22 cases in 11 classes, 0 failures` |
-| 文档 | **60** 篇 / **30,324** 行（其中 11 篇归档为 `docs/superpowers/plans/`，1 篇 `index.md` 索引） | `find docs -name '*.md' \| wc -l`；行数 `find docs -name '*.md' -print0 \| xargs -0 cat \| wc -l` |
+| 文档 | **61** 篇 / **30,581** 行（其中 11 篇归档为 `docs/superpowers/plans/`，1 篇 `index.md` 索引） | `find docs -name '*.md' \| wc -l`；行数 `find docs -name '*.md' -print0 \| xargs -0 cat \| wc -l` |
 | CI workflow | **10** 个 | `ls .github/workflows/*.yml \| wc -l` |
-| 构建/校验脚本 | **24** 个 | `ls scripts/*.sh scripts/*.py \| wc -l` |
+| 构建/校验脚本 | **25** 个 | `ls scripts/*.sh scripts/*.py \| wc -l` |
+| 第三方接入示例 | **11** 个文件，3 个测试全绿 | `./mvnw -B -f examples/third-party-plugin/pom.xml clean verify` → `Tests run: 3, Failures: 0` |
 | 分发包 | `weaver-girl-agent-1.1.0-dist.zip`，150 条目 = 126 capability + 16 runtime + agent/CLI/示例配置/README/LICENSE/NOTICE | `unzip -l weaver-girl-agent/target/weaver-girl-agent-1.1.0-dist.zip` |
 
 > 口径提醒：`clean` 会删掉部分模块的 `target/surefire-reports/`，所以"按 surefire XML 统计"
@@ -37,8 +39,8 @@
 - Maven 多模块架构（api / weave / core / annotation / agent / plugins / runtime-plugins）
 - 字节码织入引擎：28 个 weaver、`InstructionProbe` 的 22 个事件族、native 方法接管
 - SPI 插件加载机制 + 每个 jar 独立 `PluginClassLoader`（child-first，advice 桥父优先）
-- 126 个内置能力插件 + 16 个运行时插件，覆盖 HTTP/Spring/JDBC/Redis/Kafka/gRPC/MongoDB/
-  HTTP 客户端/调度/云/可观测等 11 个分组
+- 126 个内置能力插件模块（127 个插件名，`async` 一个 jar 带两个）+ 16 个运行时插件，覆盖
+  HTTP/Spring/JDBC/Redis/Kafka/gRPC/MongoDB/HTTP 客户端/调度/云/可观测等 11 个分组
 - CI（GitHub Actions，JDK 8/11/17/21 矩阵 + 多厂商 JVM 夜间矩阵）
 - Docker 集成测试（`Dockerfile` 的 HEALTHCHECK 已改为 `bash`，在 Temurin 8 下可用）
 
@@ -95,7 +97,11 @@
 - 配置真值治理：用真实键生成 `yaml-config-reference.md`，清理遗留死键。
 
 ### P2 —— 1.x 生态
-- 插件目录（生成式 `plugins-catalogue.json` + 文档页）与最小第三方接入示例（T5）。
+- 插件目录与最小第三方接入示例：**已做**——`plugins-catalogue.json` +
+  `docs/plugin-catalogue.md` 由 `scripts/gen-plugin-catalogue.py` 生成（143 插件 / 142 模块，
+  含 jar 交叉核对，CI 与 `release-check.sh` 都跑 `--check`），`examples/third-party-plugin`
+  独立构建并在 `DistDiscoveryTest` 里解压真实 dist 子进程验证 ServiceLoader 发现。
+  仍缺：第三方插件名录（catalogue 目前只覆盖内置插件）、Helm。
 - 性能基准进 CI（`verify-benchmarks.sh` 目前只守 1 条端到端 scenario，且不在 CI）。
 - Helm chart 补 deployment 与 `helm lint/template` CI。
 - build provenance / attestation（当前只有 SBOM，没有签名证明）。

@@ -1,6 +1,6 @@
 # Documentation index
 
-All 59 documents under `docs/` (plus this index), grouped by the question each one answers.
+All 60 documents under `docs/` (plus this index), grouped by the question each one answers.
 The four groups are the four kinds of reader:
 
 - **[Using it](#using-it)** — an application team that runs the agent and wants to configure,
@@ -24,6 +24,7 @@ weaver-girl is and, just as usefully, what it is not.
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Module layout, hook pipeline, plugin lifecycle, and the class-loader boundaries |
 | [`yaml-config-reference.md`](yaml-config-reference.md) | Every configuration key the agent reads, with defaults and valid values |
 | [`compatibility-matrix.md`](compatibility-matrix.md) | Which libraries each of the 126 plugins covers, and how far each is tested |
+| [`plugin-catalogue.md`](plugin-catalogue.md) | Every plugin (143 of them) with its module, pinned version, instrumented libraries, configuration keys and evidence level — generated from the sources and checked against the packaged jars |
 | [`troubleshooting.md`](troubleshooting.md) | A hook that does not fire, an agent that does not start, a plugin that fails to load |
 | [`versioning-and-compatibility.md`](versioning-and-compatibility.md) | Version scheme, supported JDKs, and what a 1.x upgrade may change |
 | [`supply-chain.md`](supply-chain.md) | What a release contains: SBOM, reproducible jars, wrapper pin, NOTICE |

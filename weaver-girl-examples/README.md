@@ -12,6 +12,11 @@ which is a different and much easier thing to get wrong.
 |---|---|---|
 | [`spring-boot-jdbc`](spring-boot-jdbc/) | A Spring Boot 3.3 + H2 application, attached with `-javaagent`, serving REST endpoints over JDBC. Servlet, Spring MVC and JDBC interception, plus the agent's `/health`, `/ready`, `/metrics` and `/stats` endpoints. | Spring Boot 3.3.5, H2. **No** weaver-girl artifact at compile time. |
 
+Writing a plugin of your own is the other direction, and it lives one level up:
+[`../examples/third-party-plugin/`](../examples/third-party-plugin/) builds a plugin outside the
+reactor against the JitPack coordinates, and its test drops the jar into a real agent distribution
+to prove `ServiceLoader` discovery under `-javaagent`.
+
 ## `spring-boot-jdbc`
 
 ```bash

@@ -212,9 +212,12 @@ public class MyInterceptor {
 
 ## Built-in Plugins
 
-126 instrumentation plugins ship as individual jars in `weaver-girl-plugins/` (plus 14 runtime
-capability jars in `weaver-girl-runtime-plugins/`). The table below covers the most common ones;
-the full list is the module directory itself.
+127 instrumentation plugins ship as individual jars in `weaver-girl-plugins/` (plus 16 runtime
+capability jars in `weaver-girl-runtime-plugins/`); 143 plugin names in all, because the `async`
+jar carries two. The table below covers the most common ones;
+the full list — every plugin's module, version, instrumented libraries and configuration keys — is
+[`docs/plugin-catalogue.md`](docs/plugin-catalogue.md), generated from the sources by
+`scripts/gen-plugin-catalogue.py` and cross-checked against the packaged jars.
 
 | Plugin | Target | Key Config |
 |--------|--------|------------|
@@ -241,6 +244,12 @@ the full list is the module directory itself.
 artifacts — no reactor build, no weaver-girl dependency at compile time. Start with
 [`spring-boot-jdbc`](weaver-girl-examples/spring-boot-jdbc/): a Spring Boot 3.3 application over H2,
 attached with `-javaagent`, proving servlet / Spring MVC / JDBC interception end to end.
+
+[`examples/third-party-plugin/`](examples/third-party-plugin/) is the other direction: a plugin
+written outside the reactor, with the two `META-INF` files and one interceptor. It builds from the
+JitPack coordinates, its test drops the jar into a real agent distribution's `plugins/` and asserts
+a `-javaagent` process discovers it through `ServiceLoader` — the smallest complete proof that a
+third party can add a hook without touching this repository.
 
 ## Running the Sample
 
@@ -423,6 +432,7 @@ short version.
 - [Positioning](docs/positioning.md) — what this project is, and what it is not
 - [Architecture](docs/ARCHITECTURE.md)
 - [Plugin Developer Guide](docs/plugin-developer-guide.md)
+- [Plugin Catalogue](docs/plugin-catalogue.md) — all 143 plugins with libraries, keys and evidence
 - [Plugin Template](https://github.com/weaver-girl/weaver-girl-plugin-template) — start a third-party plugin
 - [Hook Skills & Pointcut Preview](https://github.com/weaver-girl/weaver-girl-skills) — write a hook that actually fires
 - [Versioning and Compatibility](docs/versioning-and-compatibility.md)
