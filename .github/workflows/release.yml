@@ -126,6 +126,12 @@ jobs:
           ./mvnw -B -Prelease clean verify -DskipTests
           -Djacoco.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true
 
+      - name: Verify the supply chain
+        # Reproducible jars, the wrapper pin, and a NOTICE that covers the whole component
+        # inventory. It runs before the checksum step so a supply-chain failure stops the
+        # release before anything is signed or published.
+        run: python3 scripts/supply-chain-check.py
+
       - name: Verify agent JAR
         run: |
           echo "Agent JAR: $AGENT_JAR"

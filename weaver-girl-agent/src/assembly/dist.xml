@@ -35,6 +35,12 @@
             <source>${project.basedir}/../LICENSE</source>
             <outputDirectory>/</outputDirectory>
         </file>
+        <!-- The distribution ships shaded third-party code (SLF4J, Byte Buddy, ASM...), so the
+             attribution list travels with the bytes rather than only in the repository. -->
+        <file>
+            <source>${project.basedir}/../NOTICE</source>
+            <outputDirectory>/</outputDirectory>
+        </file>
     </files>
 
     <fileSets>

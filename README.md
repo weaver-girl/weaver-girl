@@ -427,6 +427,7 @@ cd weaver-girl.github.io && npm ci && npm run dev   # local preview
 - [Observability Guide](docs/observability.md)
 - [Extension Point Guide](docs/extension-point-guide.md)
 - [Hook Capability Gap Review (2026-12-22)](docs/hook-capability-gap-review-2026-12-22.md) — what the base still lacks
+- [Supply Chain](docs/supply-chain.md) — SBOM, reproducible jars, wrapper pin, NOTICE, and what is still missing
 - [Troubleshooting](docs/troubleshooting.md)
 - [Operations Runbook](docs/runbook.md)
 - [Build Notifications](docs/notifications.md) — CI results to the Feishu group bot

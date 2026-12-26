@@ -112,6 +112,18 @@
         <checkstyle.version>3.6.0</checkstyle.version>
         <jacoco.coverage.minimum>0.80</jacoco.coverage.minimum>
         <jacoco.branch.minimum>0.70</jacoco.branch.minimum>
+
+        <!-- Supply chain: two jars built from the same commit must be byte-identical, and a
+             build must say what went into it. A fixed timestamp makes the jar entries (and the
+             generated manifests and resources) reproducible; the CycloneDX plugin writes the
+             component inventory. Both are checked by scripts/supply-chain-check.py.
+             Keep the timestamp a release date, not "now": a jar stamped with the build time is
+             reproducible only on the machine that built it within the same second. -->
+        <project.build.outputTimestamp>2026-12-26T00:00:00Z</project.build.outputTimestamp>
+        <!-- Not `cyclonedx.version`: the antrun module-path execution exports every property
+             into an Ant context that already has one of that name, and antrun warns on the clash
+             and skips the export for that name. A private name avoids the noise. -->
+        <cyclonedx.plugin.version>2.9.1</cyclonedx.plugin.version>
     </properties>
 
     <dependencyManagement>
@@ -1169,6 +1181,47 @@
                          generated docs still fail on tool errors; doclint is disabled
                          only for these code examples. -->
                     <doclint>none</doclint>
+                </configuration>
+            </plugin>
+
+            <!-- Supply chain: a component inventory rooted at the reactor. It runs first in the
+                 lifecycle (`validate`), so every `mvn package` and the release gate write
+                 target/bom.json; a CycloneDX consumer can then ask what a release contains without
+                 reading every pom. The aggregate form is the useful one here: the contract
+                 modules declare their dependencies `provided` (the agent ships them), and a
+                 per-module BOM of a provided-only module lists no components at all. `makeBom`
+                 is therefore off and `makeAggregateBom` writes one inventory over every module. -->
+            <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+                <version>${cyclonedx.plugin.version}</version>
+                <!-- Root only: a child module inherits its parent's plugins, so without this every
+                     family aggregator and every leaf jar wrote its own partial BOM into its own
+                     target/ directory. -->
+                <inherited>false</inherited>
+                <executions>
+                    <execution>
+                        <id>make-aggregate-bom</id>
+                        <!-- `validate`, not `package`: the inventory is a statement about the
+                             dependency model, not about compiled artifacts, and the aggregate
+                             goal only sees the modules of the *current* reactor session. Bound to
+                             `package` it was missing exactly when it was needed — a partial
+                             reactor (`-pl weaver-girl-api -am` for the gate's repackage check)
+                             produced a BOM of two components. At `validate` the whole reactor is
+                             walked without compiling anything, so the gate gets the real
+                             inventory in seconds. -->
+                        <phase>validate</phase>
+                        <goals>
+                            <goal>makeAggregateBom</goal>
+                        </goals>
+                    </execution>
+                </executions>
+                <configuration>
+                    <outputName>bom</outputName>
+                    <outputFormat>json</outputFormat>
+                    <outputDirectory>${project.build.directory}</outputDirectory>
+                    <projectType>application</projectType>
+                    <includeTestScope>false</includeTestScope>
                 </configuration>
             </plugin>
 

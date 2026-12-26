@@ -1,7 +1,32 @@
 #!/usr/bin/env bash
 # Reproducible release gate. Every command is a hard failure.
+#
+# Usage:
+#   scripts/release-check.sh                    # the full gate (requires JDK 17)
+#   scripts/release-check.sh --supply-chain-only # SBOM, reproducibility, wrapper pin, NOTICE
+#
+# `--supply-chain-only` deliberately skips the JDK 17 prerequisite: the supply-chain checks read
+# a BOM and hash two jars, so they run on any JDK, and a contributor on JDK 21 keeps the ability
+# to check the chain without a second toolchain. The full gate still demands 17 because the
+# publication artifacts it verifies are built by the pinned release toolchain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+supply_chain_only=false
+case "${1:-}" in
+  --supply-chain-only) supply_chain_only=true ;;
+  "") ;;
+  *) echo "FAIL: unknown argument $1 (expected --supply-chain-only)" >&2; exit 2 ;;
+esac
+
+if $supply_chain_only; then
+  # The check regenerates the BOM itself (the goal is bound to `validate`), so this works from a
+  # cold checkout too. `--build` additionally packages the whole reactor first.
+  if [[ -n "${2:-}" ]]; then
+    exec python3 scripts/supply-chain-check.py "$2"
+  fi
+  exec python3 scripts/supply-chain-check.py
+fi
 
 java_major="$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
 if [[ "$java_major" != "17" ]]; then
@@ -76,5 +101,11 @@ sha256sum "$dist_zip" > "$dist_zip.sha256"
 # module the shade step relocated into the jar (the earlier 'requires org.slf4j' bug) is a
 # descriptor a consumer cannot use. This resolves each descriptor the way the JVM would.
 bash scripts/check-module-descriptors.sh || { echo "FAIL: a plugin module descriptor does not resolve" >&2; exit 1; }
+
+echo "== supply chain =="
+# The aggregate BOM was written by the `clean verify` above; this only hashes and cross-checks.
+# It runs last because the reproducibility proof needs a clean rebuild of two modules, and that
+# rebuild would otherwise invalidate the artifacts the checks above just verified.
+python3 scripts/supply-chain-check.py
 
 echo "RELEASE CHECK PASSED"
