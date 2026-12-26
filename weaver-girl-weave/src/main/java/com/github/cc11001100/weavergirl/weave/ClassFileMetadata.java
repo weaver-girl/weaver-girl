@@ -173,14 +173,64 @@ public final class ClassFileMetadata {
    * @return the declared methods, in class-file order; empty when the resource is not readable
    */
   public static java.util.List<MethodInfo> methodsOf(String internalName, ClassLoader loader) {
-    java.util.List<MethodInfo> methods = new java.util.ArrayList<>();
     InputStream in = resourceFor(internalName, loader);
     if (in == null) {
-      return methods;
+      return new java.util.ArrayList<>();
     }
-    methods.clear();
     try {
-      new ClassReader(in).accept(
+      return readMethods(in);
+    } finally {
+      try {
+        in.close();
+      } catch (java.io.IOException ignored) {
+        // best effort
+      }
+    }
+  }
+
+  /**
+   * Lists the methods declared by a class from class-file bytes already in hand.
+   *
+   * <p>The class-file twin of {@link #methodsOf(String, ClassLoader)}, for a caller that is already
+   * holding the bytes: the definition path is inside the transform callback, where the bytes handed
+   * to it are the only copy guaranteed to be this loader's class. Looking the resource up again is a
+   * second class-path read and, for a type defined from a byte array that was never on the class
+   * path, finds nothing at all.
+   *
+   * @param classfileBuffer the class file bytes
+   * @return the declared methods, in class-file order; empty when the bytes are unreadable
+   * @since 1.2.0
+   */
+  public static java.util.List<MethodInfo> methodsOf(byte[] classfileBuffer) {
+    if (classfileBuffer == null) {
+      return new java.util.ArrayList<>();
+    }
+    try {
+      return readMethods(new ClassReader(
+              new java.io.ByteArrayInputStream(classfileBuffer)));
+    } catch (Throwable unreadable) {
+      return new java.util.ArrayList<>();
+    }
+  }
+
+  /**
+   * Reads the method table from an open stream, closing nothing (the caller owns the stream).
+   *
+   * <p>The single visitor every methodsOf overload shares, so the resource path and the byte-array
+   * path report exactly the same table.
+   */
+  private static java.util.List<MethodInfo> readMethods(InputStream in) {
+    try {
+      return readMethods(new ClassReader(in));
+    } catch (Throwable unreadable) {
+      return new java.util.ArrayList<>();
+    }
+  }
+
+  private static java.util.List<MethodInfo> readMethods(ClassReader reader) {
+    java.util.List<MethodInfo> methods = new java.util.ArrayList<>();
+    try {
+      reader.accept(
           new ClassVisitor(Opcodes.ASM9) {
             @Override
             public MethodVisitor visitMethod(
@@ -216,12 +266,6 @@ public final class ClassFileMetadata {
           ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
     } catch (Throwable unreadable) {
       methods.clear();
-    } finally {
-      try {
-        in.close();
-      } catch (java.io.IOException ignored) {
-        // best effort
-      }
     }
     return methods;
   }
