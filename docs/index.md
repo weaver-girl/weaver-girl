@@ -40,6 +40,7 @@ weaver-girl is and, just as usefully, what it is not.
 | [`extension-point-guide.md`](extension-point-guide.md) | The observability extension points a plugin can plug into (exporters, metrics, topology) |
 | [`context-propagation-guide.md`](context-propagation-guide.md) | Carrying context across threads and async boundaries with the `ContextPropagator` SPI |
 | [`pointcut-capability-matrix.md`](pointcut-capability-matrix.md) | Which pointcut expressions the matcher supports, and which are approximations |
+| [`pointcut-preview.md`](pointcut-preview.md) | Asking "which classes would this expression weave?" without loading them (API + `/pointcuts/preview`) |
 | [`hook-capability-vs-jvm-sandbox.md`](hook-capability-vs-jvm-sandbox.md) | The same matrix against jvm-sandbox: where this base reaches further, where it does not |
 | [`late-loaded-class-matchers.md`](late-loaded-class-matchers.md) | How `bySuperClass`/`byInterface` decide on the definition path for late-loaded classes |
 | [`string-reentry-chains.md`](string-reentry-chains.md) | How one logical string edit maps to one write and one propagation edge |
