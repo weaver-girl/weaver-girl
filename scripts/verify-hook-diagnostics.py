@@ -89,7 +89,10 @@ def read_reports(directory):
 
 
 def maven_test(module, pattern, env):
-    command = ['./mvnw', '-B', '-q', '-o', '-pl', module, 'test',
+    # `-am` is not optional: a single-module reactor compiles against the jars in ~/.m2, so on an
+    # uninstalled working tree the module under test would link against another session's build of
+    # its dependencies (and fail to find a type added here) rather than against this tree's.
+    command = ['./mvnw', '-B', '-q', '-o', '-pl', module, '-am', 'test',
                '-Dtest=' + pattern, '-Dsurefire.failIfNoSpecifiedTests=false',
                '-Djacoco.skip', '-Dcheckstyle.skip', '-Dspotbugs.skip', '-Djapicmp.skip']
     return run(command, env)
@@ -98,10 +101,22 @@ def maven_test(module, pattern, env):
 def classpath(env):
     """The runtime classpath the probe needs, assembled from what Maven just built.
 
+    Every module of this reactor that core depends on is prepended as target/classes, ahead of the
+    jars `dependency:build-classpath` resolves from ~/.m2. Without that order the probe would run
+    against whatever another session last installed: the compile step is `-am`, so this tree's
+    bytecode is on disk, but the classpath file still names the repository jar. The failure that
+    produces is a NoSuchMethodError for a method this tree added — the probe then tests a build
+    nobody asked about.
+
     The exporter is a runtime-plugin module core does not depend on, so it is appended by its own
     target/classes (plus the API and slf4j jars it needs from core's test classpath) rather than
     through a core dependency that would drag a runtime plugin into the engine.
     """
+    command = ['./mvnw', '-B', '-q', '-o', '-pl', CORE, '-am', 'compile', '-DskipTests',
+               '-Djacoco.skip', '-Dcheckstyle.skip', '-Dspotbugs.skip', '-Djapicmp.skip']
+    code, output, _ = run(command, env)
+    if code != 0:
+        raise SystemExit('FAIL: compiling the reactor exited %d\n%s' % (code, output))
     command = ['./mvnw', '-B', '-q', '-o', '-pl', CORE,
                'dependency:build-classpath',
                '-Dmdep.includeScope=test,runtime',
@@ -117,10 +132,13 @@ def classpath(env):
     if not os.path.isdir(exporter):
         raise SystemExit('FAIL: the Prometheus exporter was not compiled; the scrape channel '
                          'cannot be checked without it (%s)' % exporter)
-    base = os.path.join(REPO, CORE, 'target', 'test-classes') + os.pathsep + \
-        os.path.join(REPO, CORE, 'target', 'classes') + os.pathsep + \
-        os.path.join(REPO, 'weaver-girl-api', 'target', 'classes') + os.pathsep + \
-        exporter
+    reactor_modules = ('weaver-girl-annotation', 'weaver-girl-annotation-runtime',
+                       'weaver-girl-api', 'weaver-girl-weave', 'weaver-girl-weave-native')
+    reactor = [os.path.join(REPO, module, 'target', 'classes') for module in reactor_modules]
+    reactor.append(os.path.join(REPO, CORE, 'target', 'test-classes'))
+    reactor.append(os.path.join(REPO, CORE, 'target', 'classes'))
+    reactor.append(exporter)
+    base = os.pathsep.join(reactor)
     return base + (os.pathsep + extra if extra else '')
 
 
