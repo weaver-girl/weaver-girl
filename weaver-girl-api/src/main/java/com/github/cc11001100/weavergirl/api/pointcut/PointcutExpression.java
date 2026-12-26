@@ -1096,57 +1096,155 @@ public class PointcutExpression {
     return ctx.matches(inner, className, methodName);
   }
 
-  private boolean evaluateIf(Object[] arguments, Object returnValue, Throwable throwable) {
-    String condition = ifCondition;
-    if (condition == null || condition.isEmpty()) {
-      return true;
+  /**
+   * Whether a runtime condition is evaluated by {@link #evaluateIf} at every call.
+   *
+   * <p>An unknown condition is reported by the registration path and answered {@code false} at
+   * dispatch. This method is the one the registration path asks, so both agree by construction:
+   * a condition this returns {@code true} for is never rejected, and one it returns {@code false}
+   * for is never silently widened.
+   *
+   * @param condition the condition, possibly null or blank
+   * @return true when the condition is null/blank (no filter) or one of the supported forms
+   */
+  public static boolean isIfConditionSupported(String condition) {
+    return parseIfCondition(condition) != null;
+  }
+
+  private static boolean isInteger(String text) {
+    if (text.isEmpty()) {
+      return false;
     }
-    // Simple if() evaluation: support basic expressions on args/return/exception.
-    // This is intentionally lightweight; for complex conditions users should use @Around.
+    try {
+      Integer.parseInt(text.trim());
+      return true;
+    } catch (NumberFormatException notANumber) {
+      return false;
+    }
+  }
+
+  /**
+   * Parses one {@code if()} condition into the small form the dispatch path evaluates.
+   *
+   * <p>One parse, two callers: {@link #isIfConditionSupported} answers "was it parsed", and {@link
+   * #evaluateIf} switches on the parsed form. Keeping them on the same parser is what stops the
+   * registration-time check from accepting a spelling dispatch does not understand — the failure
+   * mode this whole change exists to close.
+   *
+   * @param condition the condition, possibly null or blank
+   * @return the parsed form, or null when the spelling is not one the evaluator answers
+   */
+  private static IfCondition parseIfCondition(String condition) {
+    if (condition == null || condition.trim().isEmpty()) {
+      return IfCondition.NONE;
+    }
     String trimmed = condition.trim();
+    // "args.length >3" (no space) is not one of the forms evaluateIf answers, so accepting it here
+    // would make the two disagree: the registration path would stay quiet and dispatch would
+    // answer false. The space is part of the syntax, exactly as the help text documents it.
     if (trimmed.startsWith("args.length > ")) {
-      try {
-        int threshold = Integer.parseInt(trimmed.substring("args.length > ".length()).trim());
-        return arguments != null && arguments.length > threshold;
-      } catch (NumberFormatException e) {
-        return false;
-      }
+      return integerOrNull(trimmed.substring("args.length > ".length()), IfConditionKind.ARGS_MORE_THAN);
     }
     if (trimmed.startsWith("args.length >= ")) {
-      try {
-        int threshold = Integer.parseInt(trimmed.substring("args.length >= ".length()).trim());
-        return arguments != null && arguments.length >= threshold;
-      } catch (NumberFormatException e) {
-        return false;
-      }
+      return integerOrNull(
+          trimmed.substring("args.length >= ".length()), IfConditionKind.ARGS_AT_LEAST);
     }
     if ("args != null".equals(trimmed)) {
-      return arguments != null;
+      return IfCondition.Kind(IfConditionKind.ARGS_NOT_NULL);
     }
     if ("args == null".equals(trimmed)) {
-      return arguments == null;
+      return IfCondition.Kind(IfConditionKind.ARGS_NULL);
     }
-    if (trimmed.startsWith("args[") && trimmed.contains("!= null")) {
-      // Simple arg index != null check
+    if (trimmed.startsWith("args[") && trimmed.endsWith("!= null")) {
       int start = trimmed.indexOf('[') + 1;
       int end = trimmed.indexOf(']');
       if (start > 0 && end > start) {
-        try {
-          int idx = Integer.parseInt(trimmed.substring(start, end));
-          return arguments != null && idx >= 0 && idx < arguments.length && arguments[idx] != null;
-        } catch (NumberFormatException e) {
-          return false;
-        }
+        return integerOrNull(trimmed.substring(start, end), IfConditionKind.ARG_INDEX_NOT_NULL);
       }
+      return null;
     }
-    if (trimmed.startsWith("result != null") || trimmed.startsWith("return != null")) {
-      return returnValue != null;
+    // These three are equality tests, not prefixes: "result != null && x" is not a form evaluateIf
+    // answers, and accepting the prefix would reject nothing while dispatch answered false.
+    if ("result != null".equals(trimmed) || "return != null".equals(trimmed)) {
+      return IfCondition.Kind(IfConditionKind.RETURN_NOT_NULL);
     }
-    if (trimmed.startsWith("exception != null")) {
-      return throwable != null;
+    if ("exception != null".equals(trimmed)) {
+      return IfCondition.Kind(IfConditionKind.EXCEPTION_NOT_NULL);
     }
-    // Unknown condition: default to true to avoid silently disabling advice
-    return true;
+    return null;
+  }
+
+  private static IfCondition integerOrNull(String text, IfConditionKind kind) {
+    if (!isInteger(text)) {
+      return null;
+    }
+    return IfCondition.Operand(kind, Integer.parseInt(text.trim()));
+  }
+
+  /** The shapes an {@code if()} condition can take; see {@link #parseIfCondition}. */
+  private enum IfConditionKind {
+    NONE,
+    ARGS_MORE_THAN,
+    ARGS_AT_LEAST,
+    ARGS_NOT_NULL,
+    ARGS_NULL,
+    ARG_INDEX_NOT_NULL,
+    RETURN_NOT_NULL,
+    EXCEPTION_NOT_NULL
+  }
+
+  /** A parsed condition: its shape and, for the two counting forms, the threshold/index. */
+  private static final class IfCondition {
+    static final IfCondition NONE = new IfCondition(IfConditionKind.NONE, 0);
+
+    final IfConditionKind kind;
+    final int operand;
+
+    private IfCondition(IfConditionKind kind, int operand) {
+      this.kind = kind;
+      this.operand = operand;
+    }
+
+    static IfCondition Kind(IfConditionKind kind) {
+      return new IfCondition(kind, 0);
+    }
+
+    static IfCondition Operand(IfConditionKind kind, int operand) {
+      return new IfCondition(kind, operand);
+    }
+  }
+
+  private boolean evaluateIf(Object[] arguments, Object returnValue, Throwable throwable) {
+    IfCondition parsed = parseIfCondition(ifCondition);
+    if (parsed == null) {
+      // A condition the language cannot parse is a typo, not "no filter": answering true would
+      // widen the hook to every call of the selected methods, which is the opposite of what the
+      // author wrote. It answers false here, and the registration path warns about it.
+      return false;
+    }
+    switch (parsed.kind) {
+      case NONE:
+        return true;
+      case ARGS_MORE_THAN:
+        return arguments != null && arguments.length > parsed.operand;
+      case ARGS_AT_LEAST:
+        return arguments != null && arguments.length >= parsed.operand;
+      case ARGS_NOT_NULL:
+        return arguments != null;
+      case ARGS_NULL:
+        return arguments == null;
+      case ARG_INDEX_NOT_NULL:
+        return arguments != null
+            && parsed.operand >= 0
+            && parsed.operand < arguments.length
+            && arguments[parsed.operand] != null;
+      case RETURN_NOT_NULL:
+        return returnValue != null;
+      case EXCEPTION_NOT_NULL:
+        return throwable != null;
+      default:
+        return false;
+    }
   }
 
   /**

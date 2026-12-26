@@ -814,6 +814,41 @@ public interface PluginContext {
             + "' cannot register a ClassFileTransformer: the agent has no Instrumentation handle");
   }
 
+  /**
+   * Answers "would this pointcut expression weave any of these classes?" without loading them.
+   *
+   * <p>The question a plugin author actually asks when a hook silently does nothing is the one the
+   * engine answers internally per class: does the registry's current definition set select this
+   * class, and which methods of it? Until this method existed, answering it meant either loading
+   * the class and observing (a side effect, and impossible for a type that is not on the path yet)
+   * or re-implementing the engine's matching rules in a separate tool. This is the engine's own
+   * answer, computed from class files opened as resources and never defined.
+   *
+   * <p>The result distinguishes three answers that used to look the same from outside: nothing
+   * selects the class, the class cannot be rewritten by this agent at all (a JDK internal, the
+   * agent's own packages), and the class file could not be read. It also flags the parts of the
+   * selection that are decided per call ({@code args()}, {@code target()}, {@code if()}, …) and
+   * the parts that need the loaded type (a class-level annotation): those widen the answer instead
+   * of narrowing it, because reporting them as "no match" is the silent failure this exists to
+   * expose.
+   *
+   * <p>The default implementation returns {@link
+   * com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult#unsupported(String)}, so a
+   * test double and a host without an engine keep working. The agent's context answers for real.
+   *
+   * @param expression a pointcut expression, as {@code PointcutParser} accepts it
+   * @param classNames the dotted names to test; the caller supplies them, since discovery over a
+   *     whole class path is a different question
+   * @param classLoader the loader to read class files from, or null for the context loader
+   * @return the engine's answer, never null
+   * @since 1.2.0
+   */
+  default com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult previewPointcut(
+      String expression, java.util.List<String> classNames, ClassLoader classLoader) {
+    return com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult.unsupported(
+        expression);
+  }
+
   default String getConfigEnum(String key, String defaultValue, String... allowedValues) {
     String value = getConfig(key);
     if (value == null) return defaultValue;

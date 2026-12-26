@@ -309,8 +309,9 @@ class PointcutExpressionTest {
     assertFalse(
         PointcutExpression.ifCondition("args[x] != null")
             .evaluateRuntimeCondition("c", "m", args, null, null));
-    // malformed (missing closing bracket) falls through to the "unknown condition" default
-    assertTrue(
+    // malformed (missing closing bracket) is an unparseable condition: it no longer matches,
+    // where before 2026-12-26 it fell through to the "unknown condition" true default
+    assertFalse(
         PointcutExpression.ifCondition("args[0 != null")
             .evaluateRuntimeCondition("c", "m", args, null, null));
   }
@@ -335,14 +336,41 @@ class PointcutExpressionTest {
   }
 
   @Test
-  void evaluateIf_nullOrEmptyOrUnknownConditionDefaultsToTrue() {
+  void evaluateIf_nullOrEmptyConditionAlwaysMatches() {
+    // No condition at all is not a condition that failed: it is "no filter", which must match.
     assertTrue(PointcutExpression.ifCondition(null).evaluateRuntimeCondition("c", "m", null, null, null));
     assertTrue(PointcutExpression.ifCondition("").evaluateRuntimeCondition("c", "m", null, null, null));
     assertTrue(
         PointcutExpression.ifCondition("   ").evaluateRuntimeCondition("c", "m", null, null, null));
-    assertTrue(
+  }
+
+  @Test
+  void evaluateIf_unknownConditionDoesNotMatch() {
+    // Before 2026-12-26 an unparseable condition answered true, so a typo in if(...) silently
+    // widened the hook to every call of the selected methods. It now answers false, and
+    // isIfConditionSupported lets the registration path warn about it.
+    assertFalse(
         PointcutExpression.ifCondition("some.unsupported.expression")
             .evaluateRuntimeCondition("c", "m", null, null, null));
+    assertFalse(
+        PointcutExpression.ifCondition("args.length > 2 && args[0] != null")
+            .evaluateRuntimeCondition("c", "m", new Object[] {"a", "b", "c"}, null, null));
+    assertFalse(PointcutExpression.isIfConditionSupported("args.lenth > 2"));
+    assertFalse(PointcutExpression.isIfConditionSupported("args.length > two"));
+  }
+
+  @Test
+  void evaluateIf_knownConditionsAreReportedSupported() {
+    assertTrue(PointcutExpression.isIfConditionSupported(null));
+    assertTrue(PointcutExpression.isIfConditionSupported(""));
+    assertTrue(PointcutExpression.isIfConditionSupported("args.length > 2"));
+    assertTrue(PointcutExpression.isIfConditionSupported("args.length >= 0"));
+    assertTrue(PointcutExpression.isIfConditionSupported("args != null"));
+    assertTrue(PointcutExpression.isIfConditionSupported("args == null"));
+    assertTrue(PointcutExpression.isIfConditionSupported("args[0] != null"));
+    assertTrue(PointcutExpression.isIfConditionSupported("result != null"));
+    assertTrue(PointcutExpression.isIfConditionSupported("return != null"));
+    assertTrue(PointcutExpression.isIfConditionSupported("exception != null"));
   }
 
   @Test
