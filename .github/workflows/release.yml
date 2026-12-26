@@ -126,6 +126,11 @@ jobs:
           ./mvnw -B -Prelease clean verify -DskipTests
           -Djacoco.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true
 
+      - name: Verify the documentation index
+        # A release ships its docs: the index must reach every document and every relative link
+        # must resolve, or the published tag carries a map with holes in it.
+        run: python3 scripts/check-docs-links.py
+
       - name: Verify the supply chain
         # Reproducible jars, the wrapper pin, and a NOTICE that covers the whole component
         # inventory. It runs before the checksum step so a supply-chain failure stops the

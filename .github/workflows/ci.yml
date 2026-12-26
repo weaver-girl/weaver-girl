@@ -77,6 +77,12 @@ jobs:
       - name: Verify with quality gate
         run: ./mvnw -B -Pquality-gate verify
 
+      - name: Verify the documentation index
+        # Every .md under docs/ must be reachable from docs/index.md and every relative link must
+        # resolve. A document nobody can find is a document nobody maintains; this is the check
+        # that keeps the index honest as the tree grows.
+        run: python3 scripts/check-docs-links.py
+
       - name: Upload JaCoCo Report
         if: always()
         uses: actions/upload-artifact@v7

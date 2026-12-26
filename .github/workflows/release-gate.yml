@@ -17,6 +17,10 @@ on:
       - '**/pom.xml'
       - 'weaver-girl-agent/**'
       - 'scripts/release-check.sh'
+      - 'scripts/check-docs-links.py'
+      - 'scripts/supply-chain-check.py'
+      - 'docs/**'
+      - 'README.md'
       - '.github/workflows/release-gate.yml'
       - '.github/workflows/release.yml'
   workflow_dispatch:

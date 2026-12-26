@@ -416,6 +416,10 @@ cd weaver-girl.github.io && npm ci && npm run dev   # local preview
 
 ## Documentation
 
+**Start here: [`docs/index.md`](docs/index.md)** — every document in this repository, grouped by
+reader (using it, building on it, operating it) and by decision record. The list below is the
+short version.
+
 - [Positioning](docs/positioning.md) — what this project is, and what it is not
 - [Architecture](docs/ARCHITECTURE.md)
 - [Plugin Developer Guide](docs/plugin-developer-guide.md)

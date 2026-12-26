@@ -102,6 +102,9 @@ sha256sum "$dist_zip" > "$dist_zip.sha256"
 # descriptor a consumer cannot use. This resolves each descriptor the way the JVM would.
 bash scripts/check-module-descriptors.sh || { echo "FAIL: a plugin module descriptor does not resolve" >&2; exit 1; }
 
+echo "== documentation =="
+python3 scripts/check-docs-links.py
+
 echo "== supply chain =="
 # The aggregate BOM was written by the `clean verify` above; this only hashes and cross-checks.
 # It runs last because the reproducibility proof needs a clean rebuild of two modules, and that
