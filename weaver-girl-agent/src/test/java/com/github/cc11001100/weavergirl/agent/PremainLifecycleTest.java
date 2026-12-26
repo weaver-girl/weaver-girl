@@ -127,6 +127,38 @@ class PremainLifecycleTest {
     assertTrue(args.isEmpty());
   }
 
+  /**
+   * A comma inside a list value is the same separator as between options, so
+   * {@code enabledPlugins=jdbc,servlet} — the form the README documents — must keep both names.
+   * Dropping the tail silently narrowed the allowlist to the first plugin.
+   */
+  @Test
+  void parseAgentArgsKeepsCommasInsideListValues() throws Exception {
+    Map<String, String> args =
+        invokeParseAgentArgs("plugins=/tmp/p,enabledPlugins=clock-plugin,method-timing,debug=true");
+
+    assertEquals("/tmp/p", args.get("plugins"));
+    assertEquals("clock-plugin,method-timing", args.get("enabledPlugins"));
+    assertEquals("true", args.get("debug"));
+    assertEquals(3, args.size(), "each option is still its own key: " + args);
+  }
+
+  @Test
+  void parseAgentArgsKeepsThreeNamesInOneList() throws Exception {
+    Map<String, String> args = invokeParseAgentArgs("enabledPlugins=jdbc,servlet,timing");
+
+    assertEquals("jdbc,servlet,timing", args.get("enabledPlugins"));
+  }
+
+  /** A stray token after a boolean switch is not glued onto it: {@code debug=true} stays true. */
+  @Test
+  void parseAgentArgsDoesNotExtendNonListValues() throws Exception {
+    Map<String, String> args = invokeParseAgentArgs("debug=true,typoWithoutEquals");
+
+    assertEquals("true", args.get("debug"));
+  }
+
+
   @Test
   void parseAgentArgsWithEmpty() throws Exception {
     Map<String, String> args = invokeParseAgentArgs("");
