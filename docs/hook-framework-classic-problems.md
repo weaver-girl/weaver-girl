@@ -321,8 +321,13 @@
     carrier 的 `ThreadLocalMap` 里（`ThreadLocal` 在虚拟线程上编译为无字段对象），HO 版本
     （JDK 24+）改为 per-thread 的 `ThreadLocalMap` 并带清理。两个版本的成本模型不同，**必须分别在
     两个 JVM 上测**，不能用一个数字代表"虚拟线程"。
+    → **JDK 21 这一半已做**（2026-12-27）：[`benchmarks/virtual-threads.md`](benchmarks/virtual-threads.md)，
+    探针 `VirtualThreadProbe` + 闸门 `scripts/verify-virtual-threads.sh`；JDK 24+ 那一半仍是空缺，
+    但闸门可复跑，换一台 JVM 跑同一条命令即可补上。
   - 决定要不要把 taint 的 per-thread 状态从 `ThreadLocal` 换成**显式传参**（scope 作为参数穿过
     `String` 方法不可行）或 `ScopedValue`（JDK 20/21 preview、JDK 25 才 final；JDK 8 目标下不可能）。
+    已有测量说明当前 ThreadLocal 的成本在短命虚拟线程上不是瓶颈（~4–5 µs/任务，其中 hook 只占 ns 级），
+    因此这个换法目前**没有数字支撑的收益**，暂不做。
   - 在 JDK 8/11/17 上虚拟线程不支持，所以"要么维持 ThreadLocal、要么做版本分支"是产品选择。
 
 ### 6.3 MDC 残留
@@ -595,7 +600,7 @@ scope）"：
 | 1 | `WOVEN_CLASSES` / `byInterceptorType` / `DELEGATION_CAPABLE` 改 `ClassValue` 或弱键 | 缺陷 | 插件热卸载 = metaspace 泄漏；已有可复现实验 |
 | 2 | `health/prometheus/diagnostics` 纳入 `endpointAuthToken` | 安全 | 绑非 loopback 时是暴露面 |
 | 3 | `intercept` 含 glob 字符时的 WARN；定义 N 秒无匹配类的 WARN | 可用性 | 两个"静默失配"的经典坑，改动小 |
-| 4 | 虚拟线程专项评估（10⁵ 任务、scope 开/关、metaspace） | 未知风险 | JDK 21+ 部署已经在用；现在没有任何数据 |
+| 4 | 虚拟线程专项评估（10⁵ 任务、scope 开/关、metaspace） | ~~未知风险~~ 已测 | `benchmarks/virtual-threads.md`（2026-12-27，JDK 21）：10 万短命虚拟线程 ×2 轮、每任务一 scope + 一上下文值 + 一次真实织入回调；第二轮 settled 堆增长 ~0.1–0.3 MB、metaspace 一次性 ~1.2 MB、carrier 峰值 ~41。尚未覆盖 JDK 24+ 的 ThreadLocal 模型与长命虚拟线程 |
 | 4b | ~~公开线程栈工具类~~ | 已做 | `api/util/ThreadStacks` 落地，`TaintFindings`/`InterceptorHolder` 已收敛；2026-12-18 补 Java 9 有界 walker 后端（深栈 600 帧时比全量 `Throwable` 便宜 ~30×） |
 | 5 | 补 `TaintWarmup` 覆盖检查（常量池/反射扫描"每个公开 helper 都有预热） | 回归 | 494471d6 已经证明这类回归会发生第二次 |
 | 6 | TOP 20 插件的 smoke + 断言 | 证据 | "支持 X" 的产品承诺需要机器执行 |

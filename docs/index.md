@@ -31,6 +31,7 @@ weaver-girl is and, just as usefully, what it is not.
 | [`notifications.md`](notifications.md) | Build and repository events delivered to the Feishu group bot |
 | [`examples/`](examples/) | Runnable example plugins: audit log, custom metric, custom observability, stack helpers |
 | [`benchmarks/baseline-v1.md`](benchmarks/baseline-v1.md) | The measured per-hook overhead of v1, and how the numbers were taken |
+| [`benchmarks/virtual-threads.md`](benchmarks/virtual-threads.md) | 100,000 short-lived virtual threads measured on JDK 21: per-task cost, per-thread state, no leak |
 
 ## Building on it
 
