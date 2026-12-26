@@ -180,7 +180,7 @@ public class InterceptAdvice {
     // On a miss it resolves through the normal path below, which applies the registry-generation
     // and serial checks; the cache never decides freshness on its own.
     InterceptorHolder.DispatchView dispatch =
-        InterceptorHolder.siteCache(targetClass.getName(), weaverGirlMethodName);
+        InterceptorHolder.siteCache(targetClass, targetClass.getName(), weaverGirlMethodName);
     if (dispatch == null) {
       return enterOutOfLine(
           targetClass, target, arguments, weaverGirlMethodName, weaverGirlMethodDescriptor);
@@ -272,8 +272,8 @@ public class InterceptAdvice {
       String methodName = weaverGirlMethodName;
       String className = targetClass.getName();
       // Cache miss: resolve through the normal path, then hand off to the shared body.
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
-      InterceptorHolder.publishSiteCache(className, methodName, dispatch);
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(targetClass, methodName);
+      InterceptorHolder.publishSiteCache(targetClass, className, methodName, dispatch);
       if (dedupe && dispatch.definitions.length > 0) {
         // One logical call may traverse several woven methods (a Clojure fn's invoke ->
         // invokeStatic, a Scala companion's static forwarder -> its MODULE$ instance). A definition
@@ -711,7 +711,7 @@ public class InterceptAdvice {
       if (carried != null && carriedGeneration == InterceptorHolder.currentGeneration()) {
         dispatch = carried;
       } else {
-        dispatch = InterceptorHolder.dispatch(className, methodName);
+        dispatch = InterceptorHolder.dispatch(targetClass, methodName);
       }
       InterceptorDefinition[] defs = dispatch.definitions;
       for (int d = 0; d < defs.length; d++) {

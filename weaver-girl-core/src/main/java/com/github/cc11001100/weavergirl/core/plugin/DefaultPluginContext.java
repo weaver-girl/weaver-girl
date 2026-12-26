@@ -659,6 +659,15 @@ public class DefaultPluginContext implements PluginContext {
   }
 
   @Override
+  public com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult previewPointcut(
+      String expression, List<String> classNames, ClassLoader classLoader) {
+    // The loader only supplies class-file bytes; a null loader means "whatever this thread sees",
+    // which is what a plugin asking from its own callback thread wants.
+    return com.github.cc11001100.weavergirl.core.management.PointcutPreviewService.preview(
+        expression, classNames, classLoader, registry);
+  }
+
+  @Override
   public String getConfig(String key) {
     return lookup(key);
   }

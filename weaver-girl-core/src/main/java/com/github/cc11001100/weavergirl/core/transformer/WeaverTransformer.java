@@ -1977,8 +1977,7 @@ public class WeaverTransformer {
         // hooks was removed): there the surviving hook needs the shell, so the class must keep it.
         // Here no hook is left, and nothing needs the shell.
         if (selfTransformer != null
-            && com.github.cc11001100.weavergirl.weave.SelfTransformer.wovenClass(
-                    className.replace('.', '/')) != null) {
+            && com.github.cc11001100.weavergirl.weave.SelfTransformer.isWoven(clazz)) {
           toRestore.add(clazz);
         }
         continue;

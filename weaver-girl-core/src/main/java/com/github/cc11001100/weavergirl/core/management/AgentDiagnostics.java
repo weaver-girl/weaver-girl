@@ -1,5 +1,6 @@
 package com.github.cc11001100.weavergirl.core.management;
 
+import com.github.cc11001100.weavergirl.api.status.NeverHitRegistry;
 import java.lang.management.*;
 import java.util.*;
 import org.slf4j.Logger;
@@ -238,6 +239,22 @@ public class AgentDiagnostics {
             String.format(
                 "  %d. %s — %d calls, avg %.3fms, total %.1fms\n",
                 i + 1, h.name, h.invocationCount, h.getAverageTimeMs(), h.getTotalTimeMs()));
+      }
+      sb.append("\n");
+    }
+
+    // Definitions registered but never fired. This is the report an operator reads first when a
+    // plugin "is on" and nothing happens: the watchdog names the definition and its pointcut, so the
+    // typo (or the absent library) is visible instead of inferred.
+    java.util.List<NeverHitRegistry.Entry> neverHit = NeverHitRegistry.entries();
+    if (!neverHit.isEmpty()) {
+      sb.append(
+          String.format("Definitions Never Hit (%d):\n", neverHit.size()));
+      for (NeverHitRegistry.Entry entry : neverHit) {
+        sb.append(
+            String.format(
+                "  %s — %ds with 0 invocations (pointcut: %s)\n",
+                entry.definitionName(), entry.quietSeconds(), entry.pointcut()));
       }
       sb.append("\n");
     }

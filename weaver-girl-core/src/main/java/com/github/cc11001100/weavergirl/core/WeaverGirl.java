@@ -51,6 +51,13 @@ public class WeaverGirl {
   private com.github.cc11001100.weavergirl.core.sampling.SamplingMonitor samplingMonitor;
 
   /**
+   * The definition-never-hit watchdog. Like the sampling monitor it was a class with no production
+   * caller: the review's last unfixed silent-failure surface. Started at bootstrap, stopped at
+   * shutdown; see {@link com.github.cc11001100.weavergirl.core.status.ZeroHitWatch}.
+   */
+  private com.github.cc11001100.weavergirl.core.status.ZeroHitWatch zeroHitWatch;
+
+  /**
    * Periodic state snapshot, or null when {@code stateFile} is not configured. The class existed
    * with no production caller, so the documented "state persistence" capability never ran.
    */
@@ -257,6 +264,23 @@ public class WeaverGirl {
         weaverGirl.samplingMonitor.start();
       }
 
+      // Zero-hit watchdog: the one failure with no other signal — a definition that is registered
+      // and never runs. The system property -Dweavergirl.hook.zeroHitSeconds=0 (or the zeroHitSeconds
+      // argument) turns it off; with a grace window of 0 no thread is started at all. It reads the
+      // same AgentStatus counters the diagnostics and Prometheus endpoints already render, and its
+      // reports go to the API-level NeverHitRegistry those endpoints read, so no endpoint wiring is
+      // needed here.
+      weaverGirl.zeroHitWatch = new com.github.cc11001100.weavergirl.core.status.ZeroHitWatch();
+      String zeroHitGrace = pluginConfig.get("zeroHitSeconds");
+      if (zeroHitGrace != null && !zeroHitGrace.trim().isEmpty()) {
+        try {
+          weaverGirl.zeroHitWatch.setGraceMillis(Long.parseLong(zeroHitGrace.trim()) * 1000L);
+        } catch (NumberFormatException notANumber) {
+          log.warn("Invalid zeroHitSeconds '{}', using the default", zeroHitGrace);
+        }
+      }
+      weaverGirl.zeroHitWatch.start(weaverGirl.registry);
+
       // Span export (otlpEndpoint / spanExport) and the version check (updateCheckEndpoint) are
       // runtime plugins. They start themselves when their config key is set and stop themselves in
       // destroy(), so starting them here too would run a second exporter and a second checker.
@@ -403,6 +427,9 @@ public class WeaverGirl {
     }
     if (samplingMonitor != null) {
       samplingMonitor.stop();
+    }
+    if (zeroHitWatch != null) {
+      zeroHitWatch.stop();
     }
     if (statePersister != null) {
       // Take one last snapshot before the counters go away, then stop the scheduler.

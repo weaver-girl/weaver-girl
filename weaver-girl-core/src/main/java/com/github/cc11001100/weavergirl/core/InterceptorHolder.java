@@ -11,6 +11,7 @@ import com.github.cc11001100.weavergirl.core.management.AgentMonitor;
 import com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry;
 import com.github.cc11001100.weavergirl.core.status.AgentStatus;
 import com.github.cc11001100.weavergirl.core.switches.GlobalInterceptionSwitch;
+import com.github.cc11001100.weavergirl.weave.ClassIdentity;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -119,6 +120,8 @@ public class InterceptorHolder {
   /** Per-class selection, built on first use in a registry generation. */
   private static final class ClassPlan {
     final String className;
+    /** The class this plan was built for; its loader decides the reflective matchers. */
+    final Class<?> targetClass;
     final InterceptorDefinition[] all;
     final java.util.List<InterceptorDefinition> allView;
     final boolean tracksCallSite;
@@ -127,13 +130,22 @@ public class InterceptorHolder {
     final java.util.concurrent.ConcurrentHashMap<String, DispatchView> views =
         new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * @param registry the registry the selection is taken from
+     * @param targetClass the loaded class, or null when only the name is known (then the
+     *     superclass/interface/annotation clauses answer false, because deciding them from a bare
+     *     name would define the class)
+     * @param exactName the class's dotted name
+     */
     ClassPlan(
         DefaultInterceptorRegistry registry,
-        String className,
+        Class<?> targetClass,
+        String exactName,
         java.util.Map<String, java.util.List<InterceptorDefinition>> exactIndex,
         InterceptorDefinition[] nonExact,
         java.util.Map<String, Integer> precedence) {
-      this.className = className;
+      this.className = exactName;
+      this.targetClass = targetClass;
       java.util.List<InterceptorDefinition> matched = new java.util.ArrayList<>();
       java.util.List<InterceptorDefinition> exactMatches = exactIndex.get(className);
       if (exactMatches != null) {
@@ -143,9 +155,13 @@ public class InterceptorHolder {
         InterceptorDefinition def = nonExact[i];
         ClassMatcher classMatcher = def.getPointcut().getClassMatcher();
         // Keep the two checks the registry has always used: the name-based one decides patterns
-        // and ANY, the reflective one decides interface/superclass/annotation.
+        // and ANY, the reflective one decides interface/superclass/annotation. The reflective one
+        // gets the real class: resolving its own name from a thread's context loader would either
+        // define it a second time or, for a class an isolated loader defined from an array, fail
+        // outright — and a class whose pointcut was decided from its class file header would then
+        // carry the weave with no interceptor to dispatch to.
         if (classMatcher.matches(className)
-            || registry.matchesByReflection(classMatcher, className)) {
+            || (targetClass != null && registry.matchesLoadedClass(classMatcher, targetClass))) {
           matched.add(def);
         }
       }
@@ -219,7 +235,14 @@ public class InterceptorHolder {
      * load of N pointcuts from N full rebuilds into one rebuild plus N appends.
      */
     final java.util.concurrent.atomic.AtomicLong appliedGeneration;
-    final java.util.concurrent.ConcurrentHashMap<String, ClassPlan> plans =
+    final java.util.concurrent.ConcurrentHashMap<ClassIdentity, ClassPlan> plans =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * Plans for names no class was found for, kept apart from {@link #plans}: a bare name carries no
+     * loader, so keying it in the identity map could answer (or be answered by) a bootstrap-defined
+     * class of the same name.
+     */
+    final java.util.concurrent.ConcurrentHashMap<String, ClassPlan> nameOnlyPlans =
         new java.util.concurrent.ConcurrentHashMap<>();
     final java.util.concurrent.ConcurrentHashMap<Class<?>, InterceptorDefinition[]> byInterceptorType =
         new java.util.concurrent.ConcurrentHashMap<>();
@@ -275,8 +298,9 @@ public class InterceptorHolder {
         list.add(definition);
         list.sort(orderComparator(precedence));
         exactByClass.put(key, java.util.Collections.unmodifiableList(list));
-        // The cached plan for that class is stale; drop it so the next lookup rebuilds one class.
-        plans.remove(key);
+        // The cached plan for that class is stale; drop every copy of it (one per loader that
+        // defined a class of that name) so the next lookup rebuilds one class.
+        dropPlansNamed(key);
       } else {
         InterceptorDefinition[] current = nonExact;
         boolean present = false;
@@ -319,14 +343,58 @@ public class InterceptorHolder {
       return true;
     }
 
-    ClassPlan plan(String className) {
-      ClassPlan plan = plans.get(className);
+    /**
+     * The selection for one class, keyed by (defining loader, name).
+     *
+     * <p>The loader is part of the key because a reflective decision depends on it: an isolated
+     * loader may define two classes with one name from different bytes, with different supertypes
+     * and annotations. A view cached by the name alone would then answer the second class with the
+     * first one's definitions, and the class whose matcher selected it would dispatch against
+     * another class's hook set.
+     */
+    ClassPlan plan(Class<?> targetClass, String internalName) {
+      ClassIdentity key = ClassIdentity.of(targetClass.getClassLoader(), internalName);
+      ClassPlan plan = plans.get(key);
       if (plan != null) {
         return plan;
       }
-      ClassPlan created = new ClassPlan(registry, className, exactByClass, nonExact, precedence);
-      ClassPlan prior = plans.putIfAbsent(className, created);
+      ClassPlan created =
+          new ClassPlan(registry, targetClass, targetClass.getName(), exactByClass, nonExact,
+              precedence);
+      ClassPlan prior = plans.putIfAbsent(key, created);
       return prior != null ? prior : created;
+    }
+
+    /**
+     * The selection for a class the caller has only a name for.
+     *
+     * <p>Only name-decidable matchers are kept: a superclass/interface/annotation clause is answered
+     * by the loaded-class form of {@link #plan}, and a bare name cannot decide it without defining
+     * the class. Every class-targeted dispatch path resolves the class first and falls back here
+     * only when no class of that name exists, so this is a cold path (a diagnostic query, or a hook
+     * running for a name that was never loaded).
+     */
+    ClassPlan planWithoutClass(String internalName) {
+      ClassPlan plan = nameOnlyPlans.get(internalName);
+      if (plan != null) {
+        return plan;
+      }
+      ClassPlan created =
+          new ClassPlan(registry, null, internalName.replace('/', '.'), exactByClass, nonExact,
+              precedence);
+      ClassPlan prior = nameOnlyPlans.putIfAbsent(internalName, created);
+      return prior != null ? prior : created;
+    }
+
+    /** Drops every plan whose class has this name, whichever loader defined it. */
+    void dropPlansNamed(String className) {
+      String internalName = className.replace('.', '/');
+      for (ClassIdentity key : plans.keySet()) {
+        if (key.internalName().equals(internalName)) {
+          plans.remove(key);
+        }
+      }
+      nameOnlyPlans.remove(internalName);
     }
 
     /**
@@ -612,12 +680,14 @@ public class InterceptorHolder {
    * that existed before this cache.
    */
   private static volatile Object siteCacheView0;
-  private static volatile String siteCacheClass0;
+  private static volatile Class<?> siteCacheClass0;
+  private static volatile String siteCacheName0;
   private static volatile String siteCacheMethod0;
   private static volatile long siteCacheSerial0;
 
   private static volatile Object siteCacheView1;
-  private static volatile String siteCacheClass1;
+  private static volatile Class<?> siteCacheClass1;
+  private static volatile String siteCacheName1;
   private static volatile String siteCacheMethod1;
   private static volatile long siteCacheSerial1;
 
@@ -631,17 +701,36 @@ public class InterceptorHolder {
    */
   @SuppressWarnings("ReferenceEquality")
   public static DispatchView siteCache(String className, String methodName) {
+    return siteCache(null, className, methodName);
+  }
+
+  /**
+   * The cached dispatch view for one call site, keyed by the class, its name and the method.
+   *
+   * <p>The class is part of the key, not only its name: an isolated loader may define two classes
+   * with the same name, and one site's view would then answer the other's call with a hook set
+   * decided against the wrong supertypes. Passing null keeps the name-only behaviour.
+   *
+   * @param targetClass the class the woven call declares, or null for a name-only entry
+   * @param className the class's dotted name (a compile-time constant in the woven code)
+   * @param methodName the method name (also a compile-time constant)
+   * @return the cached view, or null on a miss
+   */
+  @SuppressWarnings("ReferenceEquality")
+  public static DispatchView siteCache(Class<?> targetClass, String className, String methodName) {
     long serial = SITE_SERIAL.get();
     Object view0 = siteCacheView0;
     if (serial == siteCacheSerial0
-        && siteCacheClass0 == className
+        && siteCacheClass0 == targetClass
+        && siteCacheName0 == className
         && siteCacheMethod0 == methodName
         && view0 instanceof DispatchView) {
       return (DispatchView) view0;
     }
     Object view1 = siteCacheView1;
     if (serial == siteCacheSerial1
-        && siteCacheClass1 == className
+        && siteCacheClass1 == targetClass
+        && siteCacheName1 == className
         && siteCacheMethod1 == methodName
         && view1 instanceof DispatchView) {
       return (DispatchView) view1;
@@ -657,16 +746,31 @@ public class InterceptorHolder {
    * written field by field with the serial last, so a reader either sees a consistent entry or
    * misses and resolves.
    */
-  @SuppressWarnings("ReferenceEquality")
   public static void publishSiteCache(String className, String methodName, DispatchView view) {
+    publishSiteCache(null, className, methodName, view);
+  }
+
+  /**
+   * Publish a resolved view for one call site (see {@link #siteCache(Class, String, String)}).
+   *
+   * @param targetClass the class the woven call declares, or null for a name-only entry
+   * @param className the class's dotted name
+   * @param methodName the method name
+   * @param view the view to publish
+   */
+  @SuppressWarnings("ReferenceEquality")
+  public static void publishSiteCache(
+      Class<?> targetClass, String className, String methodName, DispatchView view) {
     long serial = SITE_SERIAL.get();
     if (siteCacheSerial0 == serial
-        && siteCacheClass0 == className
+        && siteCacheClass0 == targetClass
+        && siteCacheName0 == className
         && siteCacheMethod0 == methodName) {
       return; // already cached; another thread won the race
     }
     if (siteCacheSerial1 == serial
-        && siteCacheClass1 == className
+        && siteCacheClass1 == targetClass
+        && siteCacheName1 == className
         && siteCacheMethod1 == methodName) {
       return;
     }
@@ -675,12 +779,14 @@ public class InterceptorHolder {
     // the serial is stored last.
     boolean slotZeroIsStale = siteCacheSerial0 != serial;
     if (slotZeroIsStale) {
-      siteCacheClass0 = className;
+      siteCacheClass0 = targetClass;
+      siteCacheName0 = className;
       siteCacheMethod0 = methodName;
       siteCacheView0 = view;
       siteCacheSerial0 = serial;
     } else {
-      siteCacheClass1 = className;
+      siteCacheClass1 = targetClass;
+      siteCacheName1 = className;
       siteCacheMethod1 = methodName;
       siteCacheView1 = view;
       siteCacheSerial1 = serial;
@@ -726,7 +832,12 @@ public class InterceptorHolder {
     if (!(reg instanceof DefaultInterceptorRegistry)) {
       return reg.getInterceptorsForClass(className);
     }
-    return cacheFor((DefaultInterceptorRegistry) reg).plan(className).allView;
+    Class<?> loaded = loadedClass(className);
+    return loaded == null
+        ? reg.getInterceptorsForClass(className)
+        : cacheFor((DefaultInterceptorRegistry) reg)
+            .plan(loaded, className.replace('.', '/'))
+            .allView;
   }
 
   /**
@@ -743,6 +854,50 @@ public class InterceptorHolder {
    * @return the dispatch view, never null
    */
   public static DispatchView dispatch(String className, String methodName) {
+    Class<?> loaded = loadedClass(className);
+    return loaded == null
+        ? dispatchWithoutClass(className, methodName)
+        : dispatch(loaded, methodName);
+  }
+
+  /**
+   * The definitions that can apply to one method of a class the caller already holds.
+   *
+   * <p>Every advice has the class as a constant in the woven code, so this is the form they must
+   * use: the class's own <em>loader</em> decides the pointcut's superclass/interface/annotation
+   * clause. Resolving the candidate from its name through the thread's context loader answers null
+   * for a type an isolated loader defined (a plugin's own jar, or a class generated at run time and
+   * defined from an array), and a woven method then carries this engine's weave and dispatches to
+   * nothing — the silent under-firing case, not a slower path.
+   *
+   * <p>Do not call this with a class the JVM is still defining: the reflective clause resolves the
+   * <em>matcher's</em> pattern type, never the candidate itself, so a loaded class is safe.
+   *
+   * @param targetClass the intercepted class
+   * @param methodName the intercepted method name ({@code "<init>"} for constructors)
+   * @return the dispatch view, never null
+   */
+  public static DispatchView dispatch(Class<?> targetClass, String methodName) {
+    InterceptorRegistry reg = registry;
+    if (reg == null || targetClass == null) {
+      return DispatchView.EMPTY;
+    }
+    if (!(reg instanceof DefaultInterceptorRegistry)) {
+      return dispatchWithoutClass(targetClass.getName(), methodName);
+    }
+    return cacheFor((DefaultInterceptorRegistry) reg)
+        .plan(targetClass, targetClass.getName().replace('.', '/'))
+        .dispatchFor(methodName);
+  }
+
+  /**
+   * The name-only dispatch, for a caller that cannot supply the class.
+   *
+   * <p>Correct only when the registry's matchers are all name-decidable (a pattern or an exact
+   * name): a superclass/interface/annotation clause is answered false here, because deciding it
+   * from a bare name would require defining the class.
+   */
+  private static DispatchView dispatchWithoutClass(String className, String methodName) {
     InterceptorRegistry reg = registry;
     if (reg == null || className == null) {
       return DispatchView.EMPTY;
@@ -768,7 +923,63 @@ public class InterceptorHolder {
           methodKey,
           com.github.cc11001100.weavergirl.api.interceptor.ReturnVersion.counterFor(methodKey));
     }
-    return cacheFor((DefaultInterceptorRegistry) reg).plan(className).dispatchFor(methodName);
+    Class<?> loaded = loadedClass(className);
+    if (loaded == null) {
+      // A superclass/interface/annotation clause cannot be answered from a bare name without
+      // defining the class, and the class-targeted paths handed this name precisely because no
+      // such class was found. Answer with those definitions absent rather than with candidates the
+      // matcher never selected.
+      return cacheFor((DefaultInterceptorRegistry) reg)
+          .planWithoutClass(className.replace('.', '/'))
+          .dispatchFor(methodName);
+    }
+    return cacheFor((DefaultInterceptorRegistry) reg)
+        .plan(loaded, className.replace('.', '/'))
+        .dispatchFor(methodName);
+  }
+
+  /**
+   * The loaded class for a dotted name, or null when no loader can see it.
+   *
+   * <p>Resolution order: the class the engine recorded as woven (through its own loader), then the
+   * defining thread's context loader, then this class's loader. The record comes first because a
+   * generated or isolated class has no name an ordinary {@code Class.forName} resolves at all, while
+   * the engine saw it being defined.
+   *
+   * <p>Only called from paths that hold a name and no class (the engine passes the class wherever it
+   * has one). Every caller tolerates null, which is a cold path — a diagnostic query, or a hook
+   * running for a name no class carries.
+   */
+  private static Class<?> loadedClass(String className) {
+    if (className == null) {
+      return null;
+    }
+    String internalName = className.replace('.', '/');
+    ClassLoader context = Thread.currentThread().getContextClassLoader();
+    if (context != null) {
+      Class<?> woven = com.github.cc11001100.weavergirl.weave.SelfTransformer.wovenClass(
+          context, internalName);
+      if (woven != null) {
+        return woven;
+      }
+    }
+    Class<?> woven =
+        com.github.cc11001100.weavergirl.weave.SelfTransformer.wovenClass(internalName);
+    if (woven != null) {
+      return woven;
+    }
+    try {
+      if (context != null) {
+        return Class.forName(className, false, context);
+      }
+    } catch (Throwable notThere) {
+      // fall through to this class's loader
+    }
+    try {
+      return Class.forName(className, false, InterceptorHolder.class.getClassLoader());
+    } catch (Throwable unavailable) {
+      return null;
+    }
   }
 
   /**
@@ -1257,7 +1468,15 @@ public class InterceptorHolder {
       }
       return false;
     }
-    return cacheFor((DefaultInterceptorRegistry) reg).plan(className).tracksCallSite;
+    Class<?> loaded = loadedClass(className);
+    if (loaded == null) {
+      return cacheFor((DefaultInterceptorRegistry) reg)
+          .planWithoutClass(className.replace('.', '/'))
+          .tracksCallSite;
+    }
+    return cacheFor((DefaultInterceptorRegistry) reg)
+        .plan(loaded, className.replace('.', '/'))
+        .tracksCallSite;
   }
 
   /**

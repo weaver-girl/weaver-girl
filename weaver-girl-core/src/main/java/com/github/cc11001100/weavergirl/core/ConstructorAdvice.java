@@ -68,7 +68,7 @@ public class ConstructorAdvice {
 
       // Cached per class+method: with thousands of pointcuts registered this is two hash lookups,
       // not a scan of every definition.
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(targetClass, methodName);
 
       // Opt-in per definition and deferred; see InterceptAdvice for why the walk is neither
       // unconditional nor immediate.
@@ -177,7 +177,7 @@ public class ConstructorAdvice {
         return;
       }
 
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(targetClass, methodName);
       InterceptorDefinition[] defs = dispatch.definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];

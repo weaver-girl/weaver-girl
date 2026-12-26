@@ -4,6 +4,7 @@ import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.matcher.ClassMatcher;
 import com.github.cc11001100.weavergirl.api.matcher.MethodMatcher;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
+import com.github.cc11001100.weavergirl.weave.ClassIdentity;
 import com.github.cc11001100.weavergirl.weave.MethodWeaver;
 import com.github.cc11001100.weavergirl.weave.SelfTransformer;
 import java.lang.instrument.Instrumentation;
@@ -44,8 +45,16 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
   private final InterceptorRegistry registry;
   private final List<String> excludedClassPatterns;
 
-  /** Per-class plans, invalidated whenever the registry generation changes. */
-  private final Map<String, CachedPlans> planCache = new ConcurrentHashMap<>();
+  /**
+   * Per-class plans, invalidated whenever the registry generation changes.
+   *
+   * <p>Keyed by (defining loader, internal name): two products under one agent may each define a
+   * class with the same name from different bytes, and the method table read from the class file
+   * (which decides a pattern/signature matcher on the definition path) is the loader's class
+   * path, so the plans genuinely differ. Keying by the name alone would answer one product's
+   * class with the other's plans.
+   */
+  private final Map<ClassIdentity, CachedPlans> planCache = new ConcurrentHashMap<>();
 
   /**
    * Creates the planner.
@@ -54,9 +63,29 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * @param excludedClassPatterns class-name prefixes that must never be woven
    */
   public SelfWeavePlanner(InterceptorRegistry registry, List<String> excludedClassPatterns) {
+    this(registry, excludedClassPatterns, true);
+  }
+
+  /**
+   * Creates a planner, optionally without registering it as an installed one.
+   *
+   * <p>A preview compiles one throwaway planner over the same registry, so its answer comes from
+   * the same code the transform path runs instead of a parallel matcher. It must not join {@link
+   * #ACTIVE}: that set exists so a loader unload reaches the planners actually serving transforms,
+   * and a preview lives for one request.
+   *
+   * @param registry the interceptor registry to derive plans from
+   * @param excludedClassPatterns class-name prefixes that must never be woven
+   * @param registerActive whether this planner is one that serves transforms
+   */
+  private SelfWeavePlanner(
+      InterceptorRegistry registry, List<String> excludedClassPatterns, boolean registerActive) {
     this.registry = registry;
     this.excludedClassPatterns =
         excludedClassPatterns == null ? new ArrayList<>() : new ArrayList<>(excludedClassPatterns);
+    if (registerActive) {
+      ACTIVE.add(this);
+    }
   }
 
   /**
@@ -74,7 +103,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       return null;
     }
     long generation = generation();
-    CachedPlans cached = planCache.get(internalName);
+    ClassIdentity key = ClassIdentity.of(classLoader, internalName);
+    ClassIdentity.purge(planCache);
+    CachedPlans cached = planCache.get(key);
     if (cached != null && cached.generation == generation) {
       return cached.plans;
     }
@@ -84,7 +115,7 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     // that needs the loaded type is resolved only for classes that are already loaded (the
     // retransform path passes a real class loader).
     List<MethodWeaver.Plan> plans = computePlans(dottedName, null);
-    planCache.put(internalName, new CachedPlans(generation, plans));
+    planCache.put(key, new CachedPlans(generation, plans));
     return plans;
   }
 
@@ -105,13 +136,66 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
       return null;
     }
     long generation = generation();
-    CachedPlans cached = planCache.get(internalName);
+    ClassIdentity key = ClassIdentity.of(classLoader, internalName);
+    ClassIdentity.purge(planCache);
+    CachedPlans cached = planCache.get(key);
     if (cached != null && cached.generation == generation) {
       return cached.plans;
     }
     List<MethodWeaver.Plan> plans =
-        computePlansFromHeader(dottedName, superName, interfaces, classLoader);
-    planCache.put(internalName, new CachedPlans(generation, plans));
+        computePlansFromHeader(dottedName, superName, interfaces, classLoader, null);
+    planCache.put(key, new CachedPlans(generation, plans));
+    return plans;
+  }
+
+   /**
+   * Plans for a class being defined, decided from the bytes the JVM is about to define it from.
+   *
+   * <p>The transform callback hands the planner the class's bytes. Reading the method table from
+   * them instead of looking the class file up again as a resource matters twice: the bytes are the
+   * only copy guaranteed to be this loader's definition (a type defined from an array that was
+   * never on the class path has no resource to read), and a second class-path read per class
+   * definition is a cost the definition path does not need to pay.
+   *
+   * <p>This is the same computation as the header-only overload; only the source of the method
+   * table differs, so the two paths cannot drift.
+   *
+   * @param internalName the class's internal name
+   * @param classLoader the defining loader, or null
+   * @param superName the internal name of its superclass, or null when unknown
+   * @param interfaces the internal names of its direct interfaces, or null when unknown
+   * @param classfileBuffer the bytes being defined, or null to read the resource instead
+   * @return the plans, or null when nothing selects the class
+   */
+  @Override
+  public List<MethodWeaver.Plan> plansForBeingDefined(
+      String internalName,
+      ClassLoader classLoader,
+      String superName,
+      String[] interfaces,
+      byte[] classfileBuffer) {
+    String dottedName = internalName.replace('/', '.');
+    if (isExcluded(dottedName)) {
+      return null;
+    }
+    long generation = generation();
+    ClassIdentity key = ClassIdentity.of(classLoader, internalName);
+    ClassIdentity.purge(planCache);
+    CachedPlans cached = planCache.get(key);
+    if (cached != null
+        && cached.generation == generation
+        && cached.usableFromBytes(classfileBuffer)) {
+      return cached.plans;
+    }
+    // A cache hit only happens on the second visit of the same class in the same generation, and
+    // only when the same bytes produced it. Two visits are not interchangeable: the bytes are
+    // optional (a caller may pass null), and one visit may have read the method table from the
+    // resource while the next holds none. Keying by the registry generation alone would then
+    // answer a class whose bytes were never analysed with plans computed without any bytes -- the
+    // exact zero-plan answer the definition path exists to avoid.
+    List<MethodWeaver.Plan> plans =
+        computePlansFromHeader(dottedName, superName, interfaces, classLoader, classfileBuffer);
+    planCache.put(key, new CachedPlans(generation, plans, false, classfileBuffer != null));
     return plans;
   }
 
@@ -131,49 +215,90 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * some later retransform, and that report is exactly what R1 describes.
    */
   private List<MethodWeaver.Plan> computePlansFromHeader(
-      String dottedName, String superName, String[] interfaces, ClassLoader loader) {
-    List<InterceptorDefinition> definitions;
-    if (registry
-        instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) {
-      definitions =
-          ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
-              .matchForClassBeingDefined(
-                  dottedName.replace('.', '/'), superName, interfaces, loader);
-    } else {
-      definitions = registry.getInterceptorsForClass(dottedName);
-    }
-    // Read the method table once for every definition that needs it. The class file is on the
-    // loader's class path at this point; a class whose bytes are not readable yields an empty
-    // list, which makes such definitions fall back to the name-only path's "not planned yet"
-    // answer rather than weaving something the matcher did not select.
+      String dottedName,
+      String superName,
+      String[] interfaces,
+      ClassLoader loader,
+      byte[] classfileBuffer) {
+    List<InterceptorDefinition> definitions =
+        candidatesFor(dottedName, superName, interfaces, loader);
+    // Read the method table once for every definition that needs it. The bytes handed to the
+    // transform callback are preferred over a class-path lookup: they are this loader's definition
+    // by construction, and a type defined from an array that was never on the class path has no
+    // resource to find. An unreadable table is an empty list, which makes such definitions fall
+    // back to the name-only path's "not planned yet" answer rather than weaving something the
+    // matcher did not select.
     List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo> methods =
-        methodsForDefinitions(definitions, dottedName, loader);
+        methodsForDefinitions(definitions, dottedName, loader, classfileBuffer);
     return emitPlans(dottedName, null, methods, definitions, true);
   }
 
   /** Loads the method table from the class file, only when at least one definition needs it. */
   private List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo>
       methodsForDefinitions(
-          List<InterceptorDefinition> definitions, String dottedName, ClassLoader loader) {
+          List<InterceptorDefinition> definitions,
+          String dottedName,
+          ClassLoader loader,
+          byte[] classfileBuffer) {
+    if (!definitionsNeedMethodTable(definitions)) {
+      return java.util.Collections.emptyList();
+    }
+    if (classfileBuffer != null) {
+      return com.github.cc11001100.weavergirl.weave.ClassFileMetadata.methodsOf(classfileBuffer);
+    }
+    return com.github.cc11001100.weavergirl.weave.ClassFileMetadata.methodsOf(
+        dottedName.replace('.', '/'), loader);
+  }
+
+  /** Whether at least one definition's method matcher needs the class file's method table. */
+  private static boolean definitionsNeedMethodTable(List<InterceptorDefinition> definitions) {
     for (int i = 0; i < definitions.size(); i++) {
       MethodMatcher matcher = definitions.get(i).getPointcut().getMethodMatcher();
       if (needsMethodTable(matcher)) {
-        return com.github.cc11001100.weavergirl.weave.ClassFileMetadata.methodsOf(
-            dottedName.replace('.', '/'), loader);
+        return true;
       }
     }
-    return java.util.Collections.emptyList();
+    return false;
   }
 
   /**
    * Whether the class file's method table is worth reading for this definition.
    *
-   * <p>Only the matchers {@link #canDecideFromTable} actually consumes need it; every other matcher
-   * (an exact name, a field accessor, a catch pointcut) is decided from the name or by a class-wide
-   * wildcard and must not pay for a class-file read it will not use.
+   * <p>Four matchers ask for it. {@link #canDecideFromTable} consumes the pattern ones (a name
+   * regex, a signature, a method annotation). {@code ANY} also needs it, because the definition
+   * path turns an "any method" definition into one plan per real method (see {@link
+   * #appendClassWideTableMethods}) so the engine's wildcard guards apply to each of them instead of
+   * being re-implemented as a class-wide plan. {@code EXACT_NAME} needs it so the plan carries the
+   * sender-visible descriptor, which is what the loaded path emits (see {@link
+   * #appendNamedTableMethods}); without it a class defined after install would be planned by name
+   * only, differently from the same class retransformed. The remaining matchers (a field accessor,
+   * a catch pointcut) are decided from the name or by a class-wide wildcard and must not pay for a
+   * class-file read they will not use.
    */
   private static boolean needsMethodTable(MethodMatcher matcher) {
-    return canDecideFromTable(matcher);
+    return canDecideFromTable(matcher)
+        || matcher.getMatchType() == MethodMatcher.MatchType.EXACT_NAME
+        || (matcher.getMatchType() == MethodMatcher.MatchType.ANY
+            && definitionPathClassWideEnabled());
+  }
+
+  /**
+   * Whether an {@code anyMethod()} definition is expanded to one plan per real method on the
+   * definition path. On by default; {@code -Dweavergirl.weave.definitionPathClassWide=false} turns
+   * it off, which is what the regression gate uses to prove the expansion is what makes a
+   * class-wide pointcut reach a class loaded after install (with it off, that class weaves nothing
+   * and the gate goes red). The switch is read once per JVM so a test run does not re-read a
+   * system property on every class definition.
+   */
+  static boolean definitionPathClassWideEnabled() {
+    return DEFINITION_PATH_CLASS_WIDE;
+  }
+
+  private static final boolean DEFINITION_PATH_CLASS_WIDE = readDefinitionPathClassWide();
+
+  private static boolean readDefinitionPathClassWide() {
+    return !"false".equalsIgnoreCase(
+        System.getProperty("weavergirl.weave.definitionPathClassWide", "true"));
   }
 
   /** Whether a class name is excluded by the operator's configuration. */
@@ -269,16 +394,21 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         boolean classInitializer = "<clinit>".equals(named);
         // A constructor or class initializer is not in getDeclaredMethods, so it keeps a
         // descriptor-less plan. An ordinary method is expanded to its exact overloads: the
-        // completion step below adds the class's other methods with real descriptors, and a
+        // class's other methods are added with real descriptors by the matcher loop, and a
         // name-only plan for the same method would make the plan set differ from the completed
         // one by shape alone -- a retransform with identical bytes, which is exactly the cost
         // this change exists to avoid.
-        if (classInitializer || "<init>".equals(named) || loaded == null) {
+        if (classInitializer || "<init>".equals(named)) {
           plans.add(
               new MethodWeaver.Plan(named, null, HOOK_OWNER, mode,
                   hookNamesFor(mode, classInitializer)));
-        } else {
+        } else if (loaded != null) {
           appendMatchingMethods(plans, loaded, methodMatcher, mode, definition);
+        } else if (!appendNamedTableMethods(plans, methods, named, mode)) {
+          // The class file declares no such method, or was unreadable: keep a descriptor-less plan,
+          // which the transform resolves against the method name alone.
+          plans.add(
+              new MethodWeaver.Plan(named, null, HOOK_OWNER, mode, hookNamesFor(mode)));
         }
         continue;
       }
@@ -326,12 +456,75 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
         // expression), so they are planned by the branches above.
         plans.add(
             new MethodWeaver.Plan(null, null, HOOK_OWNER, mode, hookNamesFor(mode, false)));
+      } else if (methodMatcher.getMatchType() == MethodMatcher.MatchType.ANY
+          && !methods.isEmpty()
+          && definitionPathClassWideEnabled()) {
+        // A definition whose class matcher selected this class and whose method matcher is "any
+        // method" — within(), subclassOf(), implementing(), bean(), @within... — was the one shape
+        // the definition path dropped entirely: the class-name matcher was already answered (by
+        // name or from the header), "any method" contributes no name, and no branch above fired,
+        // so the class loaded after install silently got zero plans while the same pointcut
+        // selected it on the retransform path. Emitting one exact plan per real method restores it
+        // and, unlike a class-wide wildcard, lets the guards that keep a wildcard honest (a
+        // generated type, the process entry point) decide per method.
+        appendClassWideTableMethods(plans, dottedName, methods, mode);
       }
       // A signature matcher is intentionally NOT planned at definition time: its pattern carries
       // parameter types, and a wildcard plan for it would weave every overload of that method name
       // and intercept the ones the signature excludes. It is decided on the retransform path.
     }
     return plans.isEmpty() ? null : composeSameMethodPlans(plans);
+  }
+
+  /**
+   * Emits one plan per real method for a definition that selected the class but not the methods.
+   *
+   * <p>The selection mirrors {@link #appendMatchingMethods(Class, …)} on the loaded path, so the
+   * definition path and the retransform path emit the same plan set for the same class: bridge
+   * methods are skipped (they duplicate a method that is already selected), and a synthetic method
+   * is skipped except a lambda body — the application's own code, which a framework asks to hook.
+   * Constructors and the class initializer are skipped because {@code getDeclaredMethods} does not
+   * return them either; a definition that selects them uses an explicit constructor/static-init
+   * matcher, which is planned by the branch above.
+   *
+   * <p>Two members are skipped here that a class-wide wildcard plan would also have skipped: a
+   * generated proxy type ({@link SelfTransformer#isGeneratedType}) and the process entry point
+   * ({@link SelfTransformer#isProtectedJoinPoint}). Emitting an exact plan for either would bypass
+   * the wildcard guards by naming it.
+   *
+   * @param plans the plan list to append to
+   * @param dottedName the dotted class name
+   * @param table the class file's method table
+   * @param mode the weaving protocol
+   */
+  private void appendClassWideTableMethods(
+      List<MethodWeaver.Plan> plans,
+      String dottedName,
+      List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo> table,
+      MethodWeaver.Mode mode) {
+    String internalName = dottedName.replace('.', '/');
+    boolean generatedType = SelfTransformer.isGeneratedType(internalName);
+    for (int m = 0; m < table.size(); m++) {
+      com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo method = table.get(m);
+      String name = method.name();
+      if ("<init>".equals(name) || "<clinit>".equals(name)) {
+        continue;
+      }
+      int access = method.access();
+      if ((access & BRIDGE) != 0) {
+        continue;
+      }
+      if ((access & SYNTHETIC) != 0 && !isLambdaBody(name)) {
+        continue;
+      }
+      if (generatedType
+          || SelfTransformer.isProtectedJoinPoint(name, method.descriptor(), access)) {
+        continue;
+      }
+      plans.add(
+          new MethodWeaver.Plan(
+              name, method.descriptor(), HOOK_OWNER, mode, hookNamesFor(mode)));
+    }
   }
 
   /**
@@ -404,12 +597,15 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     // Cache by generation too: a retransform of an unchanged class repeats every round, and the
     // planner's per-class work would otherwise grow with the number of reloads.
     long generation = generation();
-    CachedPlans cached = planCache.get(dottedName);
+    ClassIdentity key =
+        ClassIdentity.of(loaded.getClassLoader(), loaded.getName().replace('.', '/'));
+    ClassIdentity.purge(planCache);
+    CachedPlans cached = planCache.get(key);
     if (cached != null && cached.generation == generation && cached.forLoadedType) {
       return cached.plans;
     }
     List<MethodWeaver.Plan> plans = computePlans(dottedName, loaded);
-    planCache.put(dottedName, new CachedPlans(generation, plans, true));
+    planCache.put(key, new CachedPlans(generation, plans, true));
     return plans;
   }
 
@@ -489,6 +685,52 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
   }
 
   /**
+   * Emits one exact plan for every class-file method with the given name, and reports whether any
+   * was found.
+   *
+   * <p>The definition path twin of the exact-name branch on the loaded path: the loaded path gets
+   * the sender-visible descriptor from {@code getDeclaredMethods}, and reading the class file gives
+   * the same thing without defining the type. The guards mirror the loaded path (a bridge
+   * duplicates its real method, a synthetic method is compiler scaffolding unless it is a lambda
+   * body), plus the two the engine applies to a wildcard (a generated proxy and the process entry
+   * point), so a class defined after install is planned exactly like the same class retransformed.
+   *
+   * @param plans the plan list to append to
+   * @param table the class file's method table (empty when unreadable)
+   * @param name the exact method name
+   * @param mode the weaving protocol
+   * @return true when at least one plan was emitted
+   */
+  private boolean appendNamedTableMethods(
+      List<MethodWeaver.Plan> plans,
+      List<com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo> table,
+      String name,
+      MethodWeaver.Mode mode) {
+    boolean emitted = false;
+    for (int m = 0; m < table.size(); m++) {
+      com.github.cc11001100.weavergirl.weave.ClassFileMetadata.MethodInfo method = table.get(m);
+      if (!name.equals(method.name())) {
+        continue;
+      }
+      int access = method.access();
+      if ((access & BRIDGE) != 0) {
+        continue;
+      }
+      if ((access & SYNTHETIC) != 0 && !isLambdaBody(name)) {
+        continue;
+      }
+      if (SelfTransformer.isProtectedJoinPoint(name, method.descriptor(), access)) {
+        continue;
+      }
+      plans.add(
+          new MethodWeaver.Plan(
+              name, method.descriptor(), HOOK_OWNER, mode, hookNamesFor(mode)));
+      emitted = true;
+    }
+    return emitted;
+  }
+
+  /**
    * Emits one plan per method of the class-file method table that the matcher selects.
    *
    * <p>This is the definition-path twin of {@link #appendMatchingMethods(Class, …)}: it decides
@@ -533,10 +775,9 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
   /**
    * Whether a matcher can be decided from the method table read out of the class file.
    *
-   * <p>{@code ANY} is deliberately excluded: its class-wide wildcard is guarded by the engine
-   * (generated types and {@code main} are not woven by a wildcard), and turning it into a list of
-   * exact plans would bypass that guard. {@code ARGS} needs the parameter types' own annotations,
-   * which the table does not carry.
+   * <p>{@code ANY} is handled by its own branch ({@link #appendClassWideTableMethods}), which
+   * re-applies the same guards a class-wide wildcard gets; {@code ARGS} needs the parameter types'
+   * own annotations, which the table does not carry.
    */
   private static boolean canDecideFromTable(MethodMatcher matcher) {
     switch (matcher.getMatchType()) {
@@ -894,10 +1135,229 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     }
   }
 
+  /**
+   * The result of a pointcut preview against one class file.
+   *
+   * <p>A preview needs the compiled plan set to report the engine's would-weave decision, and the
+   * compatible definitions when the plan set is empty, so {@code wouldWeave=false} can be reported
+   * as "the class file was readable and nothing selected it" rather than "unknown".
+   *
+   * @since 1.2.0
+   */
+  public static final class Preview {
+    private final boolean readable;
+    private final List<MethodWeaver.Plan> plans;
+    private final List<String> definitionNames;
+
+    Preview(boolean readable, List<MethodWeaver.Plan> plans, List<String> definitionNames) {
+      this.readable = readable;
+      this.plans = plans == null ? java.util.Collections.<MethodWeaver.Plan>emptyList() : plans;
+      this.definitionNames =
+          definitionNames == null
+              ? java.util.Collections.<String>emptyList()
+              : definitionNames;
+    }
+
+    /** Whether the class file could be read from the loader chain at all. */
+    public boolean isReadable() {
+      return readable;
+    }
+
+    /** The plans the engine would emit, empty when none (or when unreadable). */
+    public List<MethodWeaver.Plan> plans() {
+      return plans;
+    }
+
+    /** The registry definitions whose class matcher selected the class, empty when unreadable. */
+    public List<String> definitionNames() {
+      return definitionNames;
+    }
+  }
+
+  /**
+   * Previews the engine's decision for one class without defining it.
+   *
+   * <p>This is the single answer a preview tool or endpoint may use: it compiles a throwaway
+   * planner over {@code registry} and runs the same header-based computation the transform path
+   * runs, so a preview can never disagree with the weave about a class name, a superclass, an
+   * interface or a method table. The class file is opened as a resource and never defined, so
+   * previewing a type whose static initializer has side effects is safe.
+   *
+   * <p>The planner's configured exclusions are not applied here: a preview is asked about a class
+   * that is already in the answer, and deciding whether to ask is the caller's job. This keeps a
+   * class the agent's own package protection covers out of the "no match" bucket; {@link
+   * #isEngineOwnClass(String)} and {@code SelfTransformer.mustNotRewrite} are the caller's tests.
+   *
+   * @param registry the definitions to decide against
+   * @param dottedName the class's dotted name
+   * @param loader the loader that would define the class and can read its file, or null
+   * @return the readable flag, the plans and the class-matching definitions
+   */
+  public static Preview preview(
+      InterceptorRegistry registry, String dottedName, ClassLoader loader) {
+    if (registry == null || dottedName == null || dottedName.isEmpty()) {
+      return new Preview(false, null, null);
+    }
+    String internalName = dottedName.replace('.', '/');
+    String[] dottedHeader = com.github.cc11001100.weavergirl.weave.ClassFileMetadata.superTypesOf(
+        internalName, loader);
+    if (dottedHeader == null) {
+      return new Preview(false, null, null);
+    }
+    String headerSuper = dottedHeader.length == 0 ? null : dottedHeader[0];
+    String[] headerInterfaces = new String[dottedHeader.length == 0 ? 0 : dottedHeader.length - 1];
+    for (int i = 1; i < dottedHeader.length; i++) {
+      headerInterfaces[i - 1] = dottedHeader[i] == null ? null : dottedHeader[i].replace('.', '/');
+    }
+    SelfWeavePlanner previewPlanner =
+        new SelfWeavePlanner(registry, java.util.Collections.<String>emptyList(), false);
+    List<MethodWeaver.Plan> plans =
+        previewPlanner.computePlansFromHeader(
+            dottedName,
+            headerSuper == null ? null : headerSuper.replace('.', '/'),
+            headerInterfaces,
+            loader,
+            null);
+    // Always carry the class-matching definitions, not only when a plan was emitted: the preview
+    // reports "another registered definition also selects this class" so an answer that came from
+    // the live set is never attributed to the preview expression alone.
+    List<String> names = new ArrayList<>();
+    List<InterceptorDefinition> definitions =
+        previewPlanner.candidatesFor(dottedName, headerSuper, headerInterfaces, loader);
+    for (int i = 0; i < definitions.size(); i++) {
+      names.add(definitions.get(i).getName());
+    }
+    return new Preview(true, plans, names);
+  }
+
+  /**
+   * The definitions whose class matcher selects a class, decided from its file header.
+   *
+   * <p>Shared by the preview (to name what selected an otherwise empty class) and by the plan
+   * computation above, so "which definitions see this class" has one answer.
+   */
+  private List<InterceptorDefinition> candidatesFor(
+      String dottedName, String superName, String[] interfaces, ClassLoader loader) {
+    if (registry
+        instanceof com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) {
+      return ((com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry) registry)
+          .matchForClassBeingDefined(
+              dottedName.replace('.', '/'), superName, interfaces, loader);
+    }
+    return registry.getInterceptorsForClass(dottedName);
+  }
+
+  /**
+   * The live definitions whose class matcher selects a class, decided from its class file header.
+   *
+   * <p>Used by the preview to report that a class is not only the preview expression's target. It
+   * takes the live registry directly rather than a preview copy, so no definition is copied and no
+   * plugin's {@code initialize()} is called; every matcher is answered by
+   * {@link ClassFileMetadata}, which reads the class file instead of defining the type.
+   *
+   * @param registry the live registry, or null
+   * @param dottedName the class's dotted name
+   * @param superName the header's superclass, dotted (null when the header was unreadable)
+   * @param loader the loader that would define the class, or null
+   * @return the matching definitions, empty when the registry is null
+   */
+  public static List<InterceptorDefinition> liveDefinitionsFor(
+      InterceptorRegistry registry, String dottedName, String superName, ClassLoader loader) {
+    if (registry == null || dottedName == null) {
+      return java.util.Collections.emptyList();
+    }
+    String[] dottedHeader =
+        com.github.cc11001100.weavergirl.weave.ClassFileMetadata.superTypesOf(
+            dottedName.replace('.', '/'), loader);
+    if (dottedHeader == null) {
+      return java.util.Collections.emptyList();
+    }
+    String resolvedSuper = superName == null && dottedHeader.length > 0 ? dottedHeader[0] : superName;
+    String[] interfaces = new String[dottedHeader.length == 0 ? 0 : dottedHeader.length - 1];
+    for (int i = 1; i < dottedHeader.length; i++) {
+      // Interfaces parsed from the header are dotted; the registry's header walk expects the same
+      // internal-name spelling the definition path passes, and it converts before matching.
+      interfaces[i - 1] = dottedHeader[i] == null ? null : dottedHeader[i].replace('.', '/');
+    }
+    SelfWeavePlanner probe =
+        new SelfWeavePlanner(registry, java.util.Collections.<String>emptyList(), false);
+    return probe.candidatesFor(
+        dottedName, resolvedSuper == null ? null : resolvedSuper.replace('.', '/'), interfaces,
+        loader);
+  }
+
+  /**
+   * Whether the engine never rewrites a class, because it is one of the agent's own packages.
+   *
+   * @param dottedName the dotted class name
+   * @return true when the engine's package protection covers it
+   */
+  public static boolean isEngineOwnClass(String dottedName) {
+    if (dottedName == null) {
+      return false;
+    }
+    String internalName = dottedName.replace('.', '/');
+    for (String prefix : protectedAgentPackages()) {
+      if (internalName.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Drops every cached plan; call after a registry change. */
   public void invalidate() {
     planCache.clear();
   }
+
+  /**
+   * Drops the cached plans of every class {@code loader} defined.
+   *
+   * <p>The cached key holds the loader weakly, so a plan entry disappears once the loader is
+   * unreachable; this entry point makes it disappear at the unload event itself, which is what an
+   * operator hot-swapping a plugin jar expects, and it also drops the emitted-plan fingerprints of
+   * a loader that is still reachable but permanently gone.
+   *
+   * @param loader the loader whose plans are dropped, or null (which never matches)
+   */
+  public void forgetLoader(ClassLoader loader) {
+    if (loader == null) {
+      return;
+    }
+    for (ClassIdentity key : planCache.keySet()) {
+      if (key.loader() == loader) {
+        planCache.remove(key);
+      }
+    }
+  }
+
+  /**
+   * Forget the process-wide state of a loader that is gone: the emitted-plan fingerprints, and
+   * the cached plans of every live planner.
+   *
+   * <p>Static because the plugin loader that closes a jar's loader does not hold the engine (the
+   * engine may even be reinstalled later); the planners register themselves for this one call.
+   *
+   * @param loader the loader that will not be used again
+   */
+  public static void forgetLoaderOf(ClassLoader loader) {
+    if (loader == null) {
+      return;
+    }
+    for (ClassIdentity key : PLAN_SIGNATURES.keySet()) {
+      if (key.loader() == loader) {
+        PLAN_SIGNATURES.remove(key);
+      }
+    }
+    SelfTransformer.forgetLoader(loader);
+    for (SelfWeavePlanner planner : new ArrayList<>(ACTIVE)) {
+      planner.forgetLoader(loader);
+    }
+  }
+
+  /** The planners that may still be serving transforms, so a loader unload reaches them. */
+  private static final java.util.Set<SelfWeavePlanner> ACTIVE =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   /** A plan list together with the registry generation it was computed for. */
   private static final class CachedPlans {
@@ -905,15 +1365,36 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
     final List<MethodWeaver.Plan> plans;
     /** Whether the plans were computed against a loaded class (and are therefore narrower). */
     final boolean forLoadedType;
+    /**
+     * Whether the plans were computed from the class file's bytes rather than a class-path lookup.
+     *
+     * <p>The two definition-path overloads share one cache. An entry computed without bytes is not
+     * interchangeable with the bytes the transform callback holds: a class the class path cannot
+     * serve has no method table without those bytes, and a class-wide pointcut then emits nothing.
+     * So a caller that brings bytes ignores an entry produced without them, while a caller that has
+     * none may reuse a bytes-derived entry — those plans were decided from the authoritative copy.
+     */
+    final boolean fromBytes;
 
     CachedPlans(long generation, List<MethodWeaver.Plan> plans) {
-      this(generation, plans, false);
+      this(generation, plans, false, false);
     }
 
     CachedPlans(long generation, List<MethodWeaver.Plan> plans, boolean forLoadedType) {
+      this(generation, plans, forLoadedType, false);
+    }
+
+    CachedPlans(
+        long generation, List<MethodWeaver.Plan> plans, boolean forLoadedType, boolean fromBytes) {
       this.generation = generation;
       this.plans = plans;
       this.forLoadedType = forLoadedType;
+      this.fromBytes = fromBytes;
+    }
+
+    /** Whether this entry answers a caller that holds {@code buffer} (possibly null). */
+    boolean usableFromBytes(byte[] buffer) {
+      return fromBytes || buffer == null;
     }
   }
 
@@ -956,16 +1437,19 @@ public final class SelfWeavePlanner implements SelfTransformer.Planner {
    * The record is process-wide because the classes are: a JVM has one copy of each class, no matter
    * how many transformers were installed over its life.
    */
-  private static final java.util.Map<String, String> PLAN_SIGNATURES =
+  private static final java.util.Map<ClassIdentity, String> PLAN_SIGNATURES =
       new java.util.concurrent.ConcurrentHashMap<>();
 
   /**
-   * The plan fingerprints recorded across engine installations, for tests that must start from a
-   * clean state.
+   * The plan fingerprints recorded across engine installations.
    *
-   * @return the shared map
+   * <p>Exposed so a test or an operator-facing diagnostic can verify that an unload dropped a
+   * loader's records, and so a test can start from a clean state; nothing in the engine reads it
+   * from outside.
+   *
+   * @return the shared map, never null
    */
-  static java.util.Map<String, String> planSignatures() {
+  public static java.util.Map<ClassIdentity, String> planSignatures() {
     return PLAN_SIGNATURES;
   }
 

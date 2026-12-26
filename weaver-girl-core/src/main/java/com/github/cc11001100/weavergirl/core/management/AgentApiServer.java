@@ -44,6 +44,8 @@ import org.slf4j.LoggerFactory;
  *   <li>{@code GET /audit} — security audit log records
  *   <li>{@code GET /lifecycle} — recent lifecycle event history
  *   <li>{@code GET /security/policy} — current security policy summary
+ *   <li>{@code GET|POST /pointcuts/preview} — what a pointcut expression would weave, answered
+ *       from class files without loading them (see {@link PointcutPreviewService})
  * </ul>
  *
  * @since 1.2.0
@@ -106,6 +108,8 @@ public class AgentApiServer {
     // The process-wide AI switch: GET reports it, POST {"enabled":true|false} flips it. A refused
     // call is the operator's lever for "stop spending now" without unloading the capability.
     server.createContext("/ai/state", guarded(this::handleAiState));
+    // The pointcut preview: the answer to "why is this hook not firing?" without loading a class.
+    server.createContext("/pointcuts/preview", guarded(this::handlePointcutPreview));
 
     // The executor is set by EndpointBinding.create: bounded, daemon threads.
     server.start();
@@ -407,6 +411,226 @@ public class AgentApiServer {
     }
     json.append("],\"count\":").append(faults.size()).append("}");
     sendJson(exchange, json.toString());
+  }
+
+  /**
+   * {@code GET|POST /pointcuts/preview}: what would this expression weave among these classes?
+   *
+   * <p>GET takes {@code ?expression=...&classes=a,b} (URL-encoded); POST takes a JSON body of
+   * {@code {"expression":"...","classes":["a","b"]}} or {@code {"classes":"a,b"}}. Both answers are
+   * the same body: {@code matchedClasses}, {@code matchedMethods}, {@code wouldWeave}, plus the
+   * notes that say why a candidate produced no answer — a class the agent never rewrites, a class
+   * file that could not be read, or a selection part no class file can decide.
+   *
+   * <p>A rejected expression is a 400 with the parser's own message. Answering 200 with an empty
+   * match list would be the silent failure this endpoint exists to remove.
+   */
+  private void handlePointcutPreview(HttpExchange exchange) throws IOException {
+    String method = exchange.getRequestMethod();
+    String expression;
+    List<String> classes;
+    if ("POST".equalsIgnoreCase(method)) {
+      String body = readRequestBody(exchange);
+      expression = requestField(body, "expression");
+      classes = requestStringArray(body, "classes");
+      if (classes.isEmpty()) {
+        classes = commaSeparated(requestField(body, "classes"));
+      }
+    } else if ("GET".equalsIgnoreCase(method)) {
+      java.util.Map<String, String> query = queryParameters(exchange.getRequestURI().getRawQuery());
+      expression = query.get("expression");
+      classes = commaSeparated(query.get("classes"));
+      if (classes.isEmpty()) {
+        classes = commaSeparated(query.get("classNames"));
+      }
+    } else {
+      sendError(exchange, 405, "use GET or POST");
+      return;
+    }
+    if (expression == null || expression.trim().isEmpty()) {
+      sendError(exchange, 400, "missing 'expression' parameter");
+      return;
+    }
+    if (classes.isEmpty()) {
+      sendError(exchange, 400, "missing 'classes' parameter (comma-separated dotted names)");
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry registry =
+        com.github.cc11001100.weavergirl.core.InterceptorHolder.getRegistry();
+    if (registry == null) {
+      sendError(exchange, 400, "no interceptor registry is installed in this JVM");
+      return;
+    }
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult result =
+        PointcutPreviewService.preview(
+            expression,
+            classes,
+            Thread.currentThread().getContextClassLoader(),
+            registry);
+    if (result.error() != null) {
+      sendError(exchange, 400, result.error());
+      return;
+    }
+    sendJson(exchange, pointcutPreviewJson(result));
+  }
+
+  /**
+   * The preview's JSON body. Package-visible so a test can compare it against the endpoint's
+   * output without a second JSON implementation.
+   */
+  static String pointcutPreviewJson(
+      com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult result) {
+    StringBuilder json = new StringBuilder();
+    json.append("{\"expression\":\"").append(esc(result.expression())).append("\",");
+    json.append("\"error\":");
+    if (result.error() == null) {
+      json.append("null");
+    } else {
+      json.append("\"").append(esc(result.error())).append("\"");
+    }
+    json.append(",\"matchedClasses\":[");
+    List<String> matchedClasses = result.matchedClasses();
+    for (int i = 0; i < matchedClasses.size(); i++) {
+      if (i > 0) {
+        json.append(",");
+      }
+      json.append("\"").append(esc(matchedClasses.get(i))).append("\"");
+    }
+    json.append("],\"matchedMethods\":[");
+    List<com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult.MethodMatch> methods =
+        result.matchedMethods();
+    for (int i = 0; i < methods.size(); i++) {
+      if (i > 0) {
+        json.append(",");
+      }
+      com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult.MethodMatch match =
+          methods.get(i);
+      json.append("{\"className\":\"").append(esc(match.className())).append("\",");
+      json.append("\"method\":");
+      if (match.method() == null) {
+        json.append("null");
+      } else {
+        json.append("\"").append(esc(match.method())).append("\"");
+      }
+      json.append(",\"descriptor\":");
+      if (match.descriptor() == null) {
+        json.append("null");
+      } else {
+        json.append("\"").append(esc(match.descriptor())).append("\"");
+      }
+      json.append(",\"mode\":\"").append(esc(match.mode())).append("\",");
+      json.append("\"wildcard\":").append(match.isWildcard()).append("}");
+    }
+    json.append("],\"wouldWeave\":").append(result.wouldWeave()).append(",");
+    json.append("\"runtimeOnly\":").append(result.isRuntimeOnly()).append(",");
+    json.append("\"notes\":[");
+    List<com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult.ClassNote> notes =
+        result.notes();
+    for (int i = 0; i < notes.size(); i++) {
+      if (i > 0) {
+        json.append(",");
+      }
+      com.github.cc11001100.weavergirl.api.pointcut.PointcutPreviewResult.ClassNote note =
+          notes.get(i);
+      json.append("{\"className\":");
+      if (note.className() == null) {
+        json.append("null");
+      } else {
+        json.append("\"").append(esc(note.className())).append("\"");
+      }
+      json.append(",\"status\":\"").append(note.status().name()).append("\",");
+      json.append("\"reason\":\"").append(esc(note.reason())).append("\"}");
+    }
+    json.append("]}");
+    return json.toString();
+  }
+
+  /** The request query, URL-decoded; tolerant, an empty map on anything unexpected. */
+  private static java.util.Map<String, String> queryParameters(String rawQuery) {
+    java.util.Map<String, String> parameters = new java.util.LinkedHashMap<>();
+    if (rawQuery == null || rawQuery.isEmpty()) {
+      return parameters;
+    }
+    String[] pairs = rawQuery.split("&");
+    for (String pair : pairs) {
+      int equals = pair.indexOf('=');
+      if (equals < 0) {
+        continue;
+      }
+      try {
+        String key = java.net.URLDecoder.decode(pair.substring(0, equals), "UTF-8");
+        String value = java.net.URLDecoder.decode(pair.substring(equals + 1), "UTF-8");
+        parameters.put(key, value);
+      } catch (Exception malformed) {
+        // A malformed pair contributes nothing; the handler then reports the missing parameter.
+      }
+    }
+    return parameters;
+  }
+
+  /** Splits a comma-separated list, dropping empty entries; null-safe. */
+  private static List<String> commaSeparated(String value) {
+    List<String> items = new ArrayList<>();
+    if (value == null) {
+      return items;
+    }
+    String[] parts = value.split(",");
+    for (String part : parts) {
+      String trimmed = part.trim();
+      if (!trimmed.isEmpty()) {
+        items.add(trimmed);
+      }
+    }
+    return items;
+  }
+
+  /**
+   * Reads a top-level JSON array of strings under {@code key}, or an empty list.
+   *
+   * <p>The endpoint accepts both {@code "classes": "a,b"} and {@code "classes": ["a","b"]}; the
+   * array form is parsed here with the same tolerant positional scan as {@link #requestField}, so
+   * a body cannot make the handler throw.
+   */
+  private static List<String> requestStringArray(String body, String key) {
+    List<String> values = new ArrayList<>();
+    if (body == null) {
+      return values;
+    }
+    String quotedKey = "\"" + key + "\"";
+    int keyAt = body.indexOf(quotedKey);
+    if (keyAt < 0) {
+      return values;
+    }
+    int colon = body.indexOf(':', keyAt + quotedKey.length());
+    if (colon < 0) {
+      return values;
+    }
+    int i = colon + 1;
+    while (i < body.length() && Character.isWhitespace(body.charAt(i))) {
+      i++;
+    }
+    if (i >= body.length() || body.charAt(i) != '[') {
+      return values;
+    }
+    i++;
+    while (i < body.length()) {
+      char c = body.charAt(i);
+      if (c == ']') {
+        return values;
+      }
+      if (c == '"') {
+        values.add(readJsonString(body, i).trim());
+        int close = body.indexOf('"', i + 1);
+        // A value may contain escaped quotes; scan past them to find the real terminator.
+        while (close >= 0 && body.charAt(close - 1) == '\\') {
+          close = body.indexOf('"', close + 1);
+        }
+        i = close < 0 ? body.length() : close + 1;
+        continue;
+      }
+      i++;
+    }
+    return values;
   }
 
   private void handleDiagnostics(HttpExchange exchange) throws IOException {

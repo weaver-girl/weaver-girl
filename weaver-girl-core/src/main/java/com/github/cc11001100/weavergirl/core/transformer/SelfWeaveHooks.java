@@ -493,7 +493,18 @@ public final class SelfWeaveHooks {
       return null;
     }
     // The transformer recorded every class it wove. That is the only reliable answer for a
-    // generated or isolated class, which Class.forName cannot resolve from a name.
+    // generated or isolated class, which Class.forName cannot resolve from a name. Two isolated
+    // loaders may define the same name, so the lookup starts with the calling thread's loader —
+    // the loader the woven method is running under for a request thread — and only then falls
+    // back to the name-only record.
+    ClassLoader context = Thread.currentThread().getContextClassLoader();
+    if (context != null) {
+      Class<?> inContext =
+          com.github.cc11001100.weavergirl.weave.SelfTransformer.wovenClass(context, className);
+      if (inContext != null) {
+        return inContext;
+      }
+    }
     Class<?> woven =
         com.github.cc11001100.weavergirl.weave.SelfTransformer.wovenClass(className);
     if (woven != null) {
@@ -501,10 +512,9 @@ public final class SelfWeaveHooks {
     }
     String binaryName = className.replace('/', '.');
     try {
-      ClassLoader loader = Thread.currentThread().getContextClassLoader();
-      if (loader != null) {
+      if (context != null) {
         try {
-          return Class.forName(binaryName, false, loader);
+          return Class.forName(binaryName, false, context);
         } catch (ClassNotFoundException notThere) {
           // fall through
         }

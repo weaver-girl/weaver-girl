@@ -65,7 +65,7 @@ public class StaticInitAdvice {
       if (PointcutExpression.isCflowTrackingRequired()) {
         PointcutExpression.enterCflow(className, methodName);
       }
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(targetClass, methodName);
       InterceptorDefinition[] defs = dispatch.definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
@@ -119,7 +119,7 @@ public class StaticInitAdvice {
         return;
       }
       InterceptorDefinition[] defs =
-          InterceptorHolder.dispatch(className, methodName).definitions;
+          InterceptorHolder.dispatch(targetClass, methodName).definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
         if (!def.getPointcut()
@@ -186,7 +186,7 @@ public class StaticInitAdvice {
 
       // Cached per class+method: with thousands of pointcuts registered this is two hash lookups,
       // not a scan of every definition.
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(targetClass, methodName);
       InterceptorDefinition[] defs = dispatch.definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
@@ -246,7 +246,7 @@ public class StaticInitAdvice {
         return;
       }
 
-      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(className, methodName);
+      InterceptorHolder.DispatchView dispatch = InterceptorHolder.dispatch(targetClass, methodName);
       InterceptorDefinition[] defs = dispatch.definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];

@@ -75,7 +75,7 @@ public class AsyncArgumentAdvice {
           new MethodInvocation(targetClass, methodName, null, null, arguments);
 
       InterceptorDefinition[] defs =
-          InterceptorHolder.dispatch(targetClass.getName(), methodName).definitions;
+          InterceptorHolder.dispatch(targetClass, methodName).definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
         if (def.getAdviceMode()
@@ -203,7 +203,7 @@ public class AsyncArgumentAdvice {
       MethodInvocation invocation =
           new MethodInvocation(targetClass, methodName, method, null, snapshot);
 
-      InterceptorDefinition[] defs = InterceptorHolder.dispatch(className, methodName).definitions;
+      InterceptorDefinition[] defs = InterceptorHolder.dispatch(targetClass, methodName).definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
         if (def.getAdviceMode()
