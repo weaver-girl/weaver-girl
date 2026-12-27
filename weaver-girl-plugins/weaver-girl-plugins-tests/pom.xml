@@ -1005,7 +1005,7 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec-dns</artifactId>
-            <version>4.1.101.Final</version>
+            <version>4.1.136.Final</version>
             <scope>test</scope>
         </dependency>
 
