@@ -306,7 +306,21 @@ public final class TaintBridge {
     /** An encode: the result keeps the flow and gains an encoding shape. */
     ENCODE,
     /** A plain reference: a copy or a hand-off that does not change the text. */
-    KEEP
+    KEEP,
+    /**
+     * A container element: one value written into a slot of an array/list/map and read back out
+     * ({@code castore}, {@code aastore}, {@code toCharArray}, {@code new String(char[])}). The
+     * element is a different datum from the container's text, so it carries its own step rather
+     * than a {@code KEEP}: a store can then say "the value came out of a slot" instead of
+     * presenting an unexplained hand-off, and the slot's index survives as operand {@code a}.
+     *
+     * <p>Added LAST on purpose: downstream products switch on this enum and some mirror the kind
+     * into their own persisted graph, so a constant inserted in the middle would renumber the ones
+     * after it (the base's own {@code OpKind} table is append-only, like the store's).
+     *
+     * @since 1.2.0
+     */
+    CONTAINER
   }
 
   /**

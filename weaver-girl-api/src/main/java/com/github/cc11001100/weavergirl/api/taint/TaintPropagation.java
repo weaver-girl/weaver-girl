@@ -174,7 +174,9 @@ public final class TaintPropagation {
     }
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyShifted(out, source, 0, 0, Math.min(result.length, source.length()));
-    TaintBridge.setRangesBounded(result, out);
+    // The array is a container written from the string's text, so its step is CONTAINER (the
+    // element offsets are the array's own indices); a plain KEEP would present it as a rename.
+    TaintBridge.setRangesBounded(result, out, TaintBridge.OpKind.CONTAINER, source, 0, result.length);
   }
 
   /**
@@ -304,7 +306,9 @@ public final class TaintPropagation {
     int to = Math.min(source.length, from + Math.max(0, count));
     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
     copyLenient(out, source, -from, from, to);
-    TaintBridge.setRangesBounded(result, out);
+    // Reading a string out of an array slot is a CONTAINER step with the slot as its operand, so a
+    // store can tell a rebuild from the array apart from a plain copy of the same text.
+    TaintBridge.setRangesBounded(result, out, TaintBridge.OpKind.CONTAINER, source, from, to);
   }
 
   /**
@@ -417,7 +421,11 @@ public final class TaintPropagation {
     // arithmetic registries for every position (measured on the JMH format case).
     collectSources(out, args, length);
     if (!out.isEmpty()) {
-      TaintBridge.setRanges(result, out, TaintBridge.OpKind.FORMAT, null, 0, 0);
+      // Same parent rule as join: the event must name the argument that actually carries the
+      // source, or a store's step attaches to nothing and the flow cannot be walked back to its
+      // origin. `args` is the format string plus its values, and the values are the leaves a
+      // whole-result mark came from.
+      TaintBridge.setRanges(result, out, TaintBridge.OpKind.FORMAT, eventParent(args), 0, length);
     }
   }
 
@@ -953,6 +961,12 @@ public final class TaintPropagation {
       copyShifted(out, receiver, -from, from, to);
       TaintBridge.setRanges(piece, out);
     }
+    // One SPLIT for the call, not one per piece: the pieces' own writes carry their slices, and
+    // the caller's step is "this receiver became these pieces" (the sibling exact walks report
+    // the same way). Without this the literal-separator overload was the one split shape a
+    // listening store never saw.
+    TaintBridge.firePropagation(
+        TaintBridge.OpKind.SPLIT, receiver, pieces, pieces.length, 0);
     return true;
   }
 
@@ -1251,7 +1265,9 @@ public final class TaintPropagation {
       }
     }
     if (!labels.isEmpty()) {
-      TaintBridge.addRanges(array, labels);
+      // The element's slot is the step: a store keyed on the array sees which index gained a
+      // source, instead of an anonymous hand-off (or, before this, no step at all).
+      TaintBridge.addRanges(array, labels, TaintBridge.OpKind.CONTAINER, element, index, index + 1);
     }
   }
 
