@@ -19,9 +19,9 @@
     "withConfigKeys": 143,
     "byEvidence": {
       "CI-tested": 2,
-      "Harness-tested": 10,
+      "Harness-tested": 17,
       "Loaded in CI": 4,
-      "Best-effort": 127,
+      "Best-effort": 120,
       "Untested": 0
     },
     "byGroup": {
@@ -791,7 +791,7 @@
         "enabled",
         "slowThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -1081,7 +1081,7 @@
         "enabled",
         "slowCommandThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -1292,7 +1292,7 @@
         "logTopic",
         "slowThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -1341,13 +1341,13 @@
       "description": "lettuce instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "LettucePlugin",
       "instrumentedLibraries": [
-        "io.lettuce.core.protocol.RedisChannelHandler"
+        "io.lettuce.core.RedisChannelHandler"
       ],
       "configKeys": [
         "enabled",
         "slowCommandThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -1544,6 +1544,7 @@
       "description": "OkHttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "OkHttpPlugin",
       "instrumentedLibraries": [
+        "okhttp3.RealCall",
         "okhttp3.internal.connection.RealCall"
       ],
       "configKeys": [
@@ -1553,7 +1554,7 @@
         "trackConnectionPool",
         "trackRequestBodySize"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -1934,13 +1935,16 @@
       "description": "RxJava instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RxJavaPlugin",
       "instrumentedLibraries": [
-        "io.reactivex.Observable"
+        "io.reactivex.Flowable",
+        "io.reactivex.Observable",
+        "io.reactivex.rxjava3.core.Flowable",
+        "io.reactivex.rxjava3.core.Observable"
       ],
       "configKeys": [
         "enabled",
         "slowSubscribeThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -2470,13 +2474,14 @@
       "description": "vertx instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "VertxPlugin",
       "instrumentedLibraries": [
+        "io.vertx.core.http.HttpClientRequest",
         "io.vertx.ext.web.RoutingContext"
       ],
       "configKeys": [
         "enabled",
         "slowRequestThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {

@@ -4,6 +4,80 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## Unreleased — 插件证据从 10 铺到 18：三个"注册成功却不生效"的真实缺陷（2026-12-28）
+
+把 `PluginTestHarness` 的真实织入断言从 10 个内置插件扩到 18 个（19 个测试类 / 41 例 / 0 失败），
+换真实库的弹药是 reactor-core 3.4.18、RxJava 3.1.6、OkHttp 3.12.12、lettuce-core 6.1.8、
+Jedis 3.8.0、vertx-core 4.4.9、grpc-stub 1.60.0、kafka-clients 3.6.1，全部离线可用、测试 fixture
+只绑 `127.0.0.1`（loopback HTTP 与假 socket 对）。这 8 个新用例没有一个是"照着写就能绿"的——每个
+都先红，红的原因都是底座或插件的真实缺陷：
+
+- **`MethodWeaver` 组合协议丢了整段退出路径。** 当一个方法上既有 `REWRITE_ARGUMENTS`（插件把参数
+  重写成带上下文的包装）又有 `CARRY` 等标准协议（计时插件要 enter/exit 各一次）时，
+  `SelfWeavePlanner` 把后者挂到前者的 `then` 上，但 `visitInsn` 的 return/exit 分支、`visitMaxs`
+  的异常 handler、`emitCatchHandler` / `emitCarryExitAndReturn` / `emitCarryThrowable` 读的仍是**外层
+  rewrite 计划**的 `mode()` 和占位钩子名（`unusedExit` / `unusedThrowable`）。织出来的字节码是
+  "有 enter、没有 exit、异常路径调用一个并不存在的方法"，并且那个 try/catch 包住整个方法体，
+  **任何 Throwable 都会被吞掉**。这就是 Reactor 插件 `subscribe` 计时事件一直缺失的真正根因。
+  改为统一走 `active()`（`composed != null ? composed : plan`），enter 路径保持读外层计划。
+  回归：`MethodWeaverTest` 两条新用例（组合后 exit 必须跑、组合后 throwable 必须收到）先红后绿。
+- **`TimingInterceptor` 的计时槽被同一次调用的内层 hop 覆盖。** 它用单个
+  `ThreadLocal<Long>` 存开始时间；一次真实调用命中两条同名定义（lettuce 的
+  `StatefulRedisConnectionImpl.dispatch` 内部 `invokespecial` 到基类 `RedisChannelHandler.dispatch`）
+  时，内层的 `before` 覆盖外层的开始时间、内层 `after` 又把它 `remove()` 掉，于是**外层——真正承载
+  工作的那一层——静默无事件**。30+ 个插件共用这个拦截器。改为每线程 `ArrayDeque` 栈，
+  `onException` 同样弹栈。回归：`TimingInterceptorTest` 两条新用例先红后绿；lettuce 端到端
+  现在同时断言内外两条 hop 都发事件（"not instead of"）。
+- **插件激活探测写死了单一版本 FQN，插件在另一版本上从不激活。** `OkHttpPlugin.instrumentedLibrary()`
+  只探测 4.x 的 `okhttp3.internal.connection.RealCall`，3.x 应用（`okhttp3.RealCall`）上插件
+  **inactive → 零定义 → 什么也不织**；`RxJavaPlugin` 只探测 RxJava 2 的 `io.reactivex.Observable`，
+  RxJava 3 应用上同样 inactive。两者都改为 `instrumentedLibraries()` 返回全部可得名字，任一存在即激活
+  （与 `VertxPlugin` 同一写法）。另外 OkHttp 3.x 的 `RealCall` 是包私有类，
+  `getClass().getMethod("request")` 会因 `IllegalAccessException` 被吞掉，url/method 属性全部变 null——
+  属性提取改为经公开接口 `okhttp3.Call.request()` 反射，跨 3.x/4.x 稳定。
+
+顺带修正的三处插件真值：`VertxPlugin` 织的是实现类 `HttpClientRequestImpl` 自己**声明**的
+`sendHead`/`end`（接口上的 `send` 是 default 方法，本织入器不改写接口 default 体，原先按接口名选
+`send` 从未命中）；`JedisPlugin` 与 `VertxPlugin`/`GrpcPlugin` 的注释把"bySuperClass 会跳过被命名
+的那个类本身"这一盲区写成注释并注册了精确类名定义；`LettucePlugin` 的 `instrumentedLibrary` 名曾
+误写为 `io.lettuce.core.protocol.RedisChannelHandler`（真实类型在 `io.lettuce.core`）。
+
+门禁与文档：`scripts/check-plugin-harness.py` 的 `EXPECTED` 10 类 / 22 例 → 19 类 / 41 例，
+`WATCHED_MODULES` +8；新增 `scripts/check-plugin-harness.sh` 包装（`validate` 命令此前指向一个不存在的
+脚本）；`docs/compatibility-matrix.md` 的 harness 表新增 8 行（每行写真实库版本、断言内容、已知限制：
+vertx 无 vertx-web / 接口 default 不可织、kafka 无 broker、reactor 单元素 publisher 之外是 `FluxArray`）。
+`scripts/release-check.sh` 的 JDK 17 前置检查改为优先读 `JAVA_HOME`：本机默认 `java` 是 21，此前
+`bash scripts/release-check.sh` 在真正构建前就被自己的版本检查判死，而 `mvnw` 本来就用 `JAVA_HOME`。
+
+---
+
+## Unreleased — 父优先/隔离边界漏了一个包，热路径每次调用重扫整张注册表（2026-12-28）
+
+隔离 loader 的父优先/子优先边界有一条不变量（`ParentFirstClosureTest` 守）：**父优先类只能引用父优先类**。
+此前这个门禁只遍历前缀包，精确类（含最关键的 `InterceptorHolder`）从不被扫描。把扫描补上后一次暴出
+三条既有违规，其中两条是真实运行缺陷：
+
+- **`ed10fc37` 把 `PointcutPreviewService` 放进父优先的 `core.management` 包，而它引用了隔离引擎
+  （`SelfWeavePlanner` / `MethodWeaver` / `DefaultInterceptorRegistry`）。** main 的 CI 自该提交起一直红
+  （run 52102093433，JDK 17 + 21 两矩阵同一报错）。修法：`core.management` 由整包前缀收窄为四个精确类
+  （`AgentMonitor` / `AgentMXBean` / `StartupMetrics` / `AgentSelfMonitor` 这个 InterceptorHolder 的指标闭集），
+  其余（API server、切点预演）恢复隔离。
+- **`InterceptorHolder -> DefaultInterceptorRegistry` 与 `-> SelfTransformer`：同一 jar 的两份 Class 副本。**
+  父优先的 `InterceptorHolder` 在系统加载器上解析到 `DefaultInterceptorRegistry` / `SelfTransformer` 的**第二份**，
+  而隔离加载器里的引擎往自己的那份写注册表和 woven 记录。实测（打包 agent jar + 真 `-javaagent`）：
+  `reg instanceof DefaultInterceptorRegistry == false`，于是每次被拦截调用都绕过按代 dispatch 缓存，
+  **重新做整张注册表的匹配扫描 + 反射**；`SelfTransformer.wovenClass` 指向的 `WOVEN_CLASSES` 永远是空的。
+  行为上 `bySuperClass` 仍能触发（不是功能静默失效），但代价是每调用一次全量扫描。修法：把两个已用字节码
+  验证为闭集的包提升父优先 —— `com.github.cc11001100.weavergirl.weave.`（只引用 api / annotation / ASM）
+  与 `com.github.cc11001100.weavergirl.core.registry.`（只反向引用 `InterceptorHolder` / `PluginCallStackTracker`），
+  外加精确类 `core.FieldAdvice`。复验：同一探针 `instanceof == true`，`ParentFirstClosureTest` 与
+  `AgentClassLoaderTest` 全绿。
+- `ParentFirstClosureTest` 扩展为也扫描精确类（此前 `InterceptorHolder` 这种最重要的桥类从未被检查），
+  能抓出这一类"父优先类引用隔离类"的违规；`AgentClassLoaderTest` 补了对应断言（registry/weave 包父优先、
+  `core.WeaverGirl` / `core.InterceptAdvice` 仍子优先、`core.FieldAdvice` 精确父优先）。
+
+---
+
 ## Unreleased — 业务异常被当成钩子失败，自适应降级把采样率抬到 1/50（2026-12-25）
 
 `agent-smoke.yml` 的 Jetty/H2 job 60 次全红，而 `ci.yml` 一直绿。不是抖动，是确定性缺陷：

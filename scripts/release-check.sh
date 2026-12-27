@@ -28,9 +28,16 @@ if $supply_chain_only; then
   exec python3 scripts/supply-chain-check.py
 fi
 
-java_major="$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
+# The gate must be checkable from a shell whose default `java` is not 17 (21 is the common
+# default on this machine). `mvnw` already builds with JAVA_HOME, so trusting JAVA_HOME here
+# keeps the check and the build on the same toolchain; PATH is the fallback when it is unset.
+java_bin="java"
+if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
+  java_bin="$JAVA_HOME/bin/java"
+fi
+java_major="$("$java_bin" -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
 if [[ "$java_major" != "17" ]]; then
-  echo "FAIL: release builds require JDK 17 (found ${java_major:-unknown})" >&2
+  echo "FAIL: release builds require JDK 17 (found ${java_major:-unknown} at $java_bin; set JAVA_HOME to a JDK 17)" >&2
   exit 1
 fi
 

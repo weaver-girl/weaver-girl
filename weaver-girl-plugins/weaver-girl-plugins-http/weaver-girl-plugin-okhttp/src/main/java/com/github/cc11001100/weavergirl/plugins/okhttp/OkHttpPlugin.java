@@ -63,8 +63,10 @@ public class OkHttpPlugin extends AbstractPlugin {
   }
 
   @Override
-  public String instrumentedLibrary() {
-    return "okhttp3.internal.connection.RealCall";
+  public String[] instrumentedLibraries() {
+    // 3.x keeps RealCall at the top level, 4.x moved it into internal.connection. Probing only the
+    // 4.x name left the plugin inactive -- and therefore unweaving -- on every 3.x application.
+    return new String[] {REAL_CALL, REAL_CALL_NEW};
   }
 
   @Override
@@ -325,23 +327,48 @@ public class OkHttpPlugin extends AbstractPlugin {
 
   /** Get Request object from the RealCall target. */
   private Object getRequestFromCall(MethodInvocation inv) {
+    Object target = inv.getTarget();
+    if (target == null) {
+      return null;
+    }
+    // OkHttp 3.x keeps RealCall package-private: getMethod on the concrete class throws
+    // IllegalAccessException, and every url/method attribute silently vanishes. okhttp3.Call is a
+    // public interface in every version and declares request(), so going in through the interface
+    // is version-proof.
+    Object viaInterface = invokeInterfaceMethod(target, "okhttp3.Call", "request");
+    if (viaInterface != null) {
+      return viaInterface;
+    }
     try {
-      // Try request() on the call target
-      if (inv.getTarget() != null) {
-        java.lang.reflect.Method requestMethod = inv.getTarget().getClass().getMethod("request");
-        return requestMethod.invoke(inv.getTarget());
-      }
+      return target.getClass().getMethod("request").invoke(target);
     } catch (Exception e) {
-      // Try originalRequest() for older OkHttp versions
       try {
-        if (inv.getTarget() != null) {
-          java.lang.reflect.Method requestMethod =
-              inv.getTarget().getClass().getMethod("originalRequest");
-          return requestMethod.invoke(inv.getTarget());
-        }
+        return target.getClass().getMethod("originalRequest").invoke(target);
       } catch (Exception e2) {
         // Reflection failed — ignore
       }
+    }
+    return null;
+  }
+
+  /**
+   * Finds an interface with {@code interfaceName} on {@code target}'s class or its superclasses and
+   * invokes {@code methodName} through it, so a package-private implementing class does not block
+   * the call.
+   */
+  private static Object invokeInterfaceMethod(Object target, String interfaceName, String methodName) {
+    Class<?> declared = target.getClass();
+    while (declared != null) {
+      for (Class<?> iface : declared.getInterfaces()) {
+        if (interfaceName.equals(iface.getName())) {
+          try {
+            return iface.getMethod(methodName).invoke(target);
+          } catch (Exception ignored) {
+            return null;
+          }
+        }
+      }
+      declared = declared.getSuperclass();
     }
     return null;
   }

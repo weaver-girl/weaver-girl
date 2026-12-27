@@ -22,10 +22,10 @@
 | 运行时插件（runtime） | **16** 个 | `ls -d weaver-girl-runtime-plugins/*/ \| grep -v target \| wc -l` |
 | 插件元数据覆盖 | **142** 个 jar 全部带 `META-INF/weaver-girl-plugin.properties` | `python3 scripts/check-plugin-metadata.py` → `PLUGIN METADATA OK on 142 jar(s)` |
 | 插件目录覆盖 | **143** 个插件名 / 142 个模块，字段齐全 | `python3 scripts/gen-plugin-catalogue.py --check` → `PLUGIN CATALOGUE OK: 143 plugins in 142 modules, 142 packaged jars agree` |
-| 真实织入 harness 用例 | **22** 例 / 10 个内置插件（11 个测试类）/ 0 失败 | `python3 scripts/check-plugin-harness.py` → `HARNESS GATE OK: 22 cases in 11 classes, 0 failures` |
-| 文档 | **61** 篇 / **30,581** 行（其中 11 篇归档为 `docs/superpowers/plans/`，1 篇 `index.md` 索引） | `find docs -name '*.md' \| wc -l`；行数 `find docs -name '*.md' -print0 \| xargs -0 cat \| wc -l` |
+| 真实织入 harness 用例 | **41** 例 / 18 个内置插件（19 个测试类）/ 0 失败 | `python3 scripts/check-plugin-harness.py` → `HARNESS GATE OK: 41 cases in 19 classes, 0 failures` |
+| 文档 | git 跟踪 **51** 篇 / **14,900** 行（含 `docs/index.md`；另有 11 篇 `docs/superpowers/plans/` 归档被 `.gitignore` 忽略，新克隆看不到） | `git ls-files docs \| grep -c '\.md$'`；行数 `git ls-files docs \| grep '\.md$' \| xargs cat \| wc -l`（上值剔除归档） |
 | CI workflow | **10** 个 | `ls .github/workflows/*.yml \| wc -l` |
-| 构建/校验脚本 | **25** 个 | `ls scripts/*.sh scripts/*.py \| wc -l` |
+| 构建/校验脚本 | **38** 个 | `ls scripts/*.sh scripts/*.py \| wc -l` |
 | 第三方接入示例 | **11** 个文件，3 个测试全绿 | `./mvnw -B -f examples/third-party-plugin/pom.xml clean verify` → `Tests run: 3, Failures: 0` |
 | 分发包 | `weaver-girl-agent-1.1.0-dist.zip`，150 条目 = 126 capability + 16 runtime + agent/CLI/示例配置/README/LICENSE/NOTICE | `unzip -l weaver-girl-agent/target/weaver-girl-agent-1.1.0-dist.zip` |
 
@@ -70,9 +70,10 @@
   构建、wrapper `distributionSha256Sum` 固定、`NOTICE` 与 SBOM 交叉校验，全部由
   `scripts/supply-chain-check.py` 守（release / CI 均接入）。
 - **插件元数据**（T1）：142 个插件 jar 全部带 `weaver-girl-plugin.properties`，`verify` 阶段逐 jar 校验。
-- **插件证据等级**（T2）：`PluginTestHarness` 真实织入真实类并断言回调，`check-plugin-harness.py`
-  守 11 个 `*EndToEndTest` / 22 用例 / 0 失败，覆盖 10 个内置插件（servlet / springmvc / jdbc（含 H2）/
-  hikari / druid / httpclient / caffeine / timing / trace-correlation / exception）；另有 testkit 的
+- **插件证据等级**（T2/T7）：`PluginTestHarness` 真实织入真实类并断言回调，`check-plugin-harness.py`
+  守 19 个 `*EndToEndTest` / 41 用例 / 0 失败，覆盖 18 个内置插件（servlet / springmvc / jdbc（含 H2）/
+  hikari / druid / httpclient / caffeine / timing / trace-correlation / exception / reactor / rxjava /
+  okhttp / lettuce / jedis / vertx / grpc / kafka）；另有 testkit 的
   harness 自测与 sample 侧的 redaction 插件 harness 测试。
 - **API 契约上机器**：japicmp 对 `api` / `annotation` / `annotation-runtime` 与 `v1.1.0` 基线比较，
   不兼容改动直接 BUILD FAILURE。
@@ -89,8 +90,14 @@
 - **"定义零命中"告警**：按定义的命中计数已有，缺"N 秒后命中 0 → WARN + 指标"。
 
 ### P1 —— 首个补丁窗口
-- `planCache` 以 `internalName` 为键（多产品隔离下同名类共享计划），应与 `WOVEN_CLASSES`
-  一并改成 `(loader, name)`。
+- ~~`planCache` 以 `internalName` 为键（多产品隔离下同名类共享计划），应与 `WOVEN_CLASSES`
+  一并改成 `(loader, name)`。~~ **已改（ClassIdentity）**。
+- **父优先闭包门禁扩到精确类，修掉两处边界破损（2026-12-28）**：`ParentFirstClosureTest` 此前只扫前缀包，
+  精确类（含最核心的 `InterceptorHolder`）从不被检查。扩展后暴出 `core.management` 整包父优先却引用隔离引擎
+  （`PointcutPreviewService`，main CI 因此连续红），以及 `InterceptorHolder`→`DefaultInterceptorRegistry`/
+  `SelfTransformer` 同 jar 双份 Class（真 agent 下 `instanceof` 恒假、热路径每次全量重扫）。修法：`core.management`
+  收窄为四个指标类精确父优先；`weave.` 与 `core.registry.` 两个闭集包 + `core.FieldAdvice` 提升父优先，
+  实测 `instanceof==true`。
 - `if()` 未知条件"当 true"是静默放大，应改为"解析不了就拒绝注册 + WARN"（会改变已发布语义，
   需在 2.0 或明确的迁移窗口做）。
 - ~~`alertRules` 仍是死键（`YamlConfigLoader` 认识它，core 不读）。~~ **已修（2026-12-27）**：

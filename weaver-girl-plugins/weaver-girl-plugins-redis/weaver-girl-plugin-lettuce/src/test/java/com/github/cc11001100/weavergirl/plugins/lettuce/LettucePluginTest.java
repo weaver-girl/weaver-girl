@@ -31,11 +31,21 @@ class LettucePluginTest {
   }
 
   @Test
-  void init_defaultRegistersTheConnectorAdapter() {
+  void init_defaultRegistersBothSpellingsOfTheConnection() {
     plugin.init(context(new HashMap<>()));
     List<InterceptorDefinition> defs = registerAndCollect();
-    assertEquals(1, defs.size());
+    // One definition for the concrete connection (bySuperClass) and one for the class that declares
+    // dispatch itself (exact name). bySuperClass excludes the class it names, so the exact-name
+    // definition is the only way the base class's own dispatch is selectable.
+    assertEquals(2, defs.size());
     assertEquals(MatchType.SUPER_CLASS, defs.get(0).getPointcut().getClassMatcher().getMatchType());
+    assertEquals(MatchType.EXACT_NAME, defs.get(1).getPointcut().getClassMatcher().getMatchType());
+    for (InterceptorDefinition def : defs) {
+      assertEquals(
+          "io.lettuce.core.RedisChannelHandler",
+          def.getPointcut().getClassMatcher().getPattern(),
+          "the class file is io.lettuce.core.RedisChannelHandler, not a class in its protocol package");
+    }
   }
 
   @Test
@@ -51,7 +61,7 @@ class LettucePluginTest {
     Map<String, String> config = new HashMap<>();
     config.put("slowCommandThreshold", "slow");
     plugin.init(context(config));
-    assertEquals(1, registerAndCollect().size());
+    assertEquals(2, registerAndCollect().size());
   }
 
   @Test

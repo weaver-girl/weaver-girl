@@ -1,6 +1,6 @@
 # Documentation index
 
-All 60 documents under `docs/` (plus this index), grouped by the question each one answers.
+All 62 documents under `docs/` (plus this index), grouped by the question each one answers.
 The four groups are the four kinds of reader:
 
 - **[Using it](#using-it)** — an application team that runs the agent and wants to configure,

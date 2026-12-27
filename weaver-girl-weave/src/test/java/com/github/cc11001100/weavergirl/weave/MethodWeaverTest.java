@@ -543,8 +543,76 @@ class MethodWeaverTest {
       if (original instanceof Long) {
         return (Long) original + 1000L;
       }
+      if (original instanceof Byte) {
+        return (byte) ((Byte) original + 100);
+      }
       return original;
     }
+  }
+
+  @Test
+  void argumentRewriteComposesWithACarryProtocolThatStillRunsItsExitHook() throws Exception {
+    // Reactor's subscribe is the real-world shape: an ARGUMENT_REWRITE definition (context
+    // propagation) and a CARRY definition (timing) select the same method, so the planner folds
+    // them into one rewrite plan whose follow-on is the carry protocol. The weave must run the
+    // rewrite, the carry enter, AND the carry exit: the exit used to be emitted from the outer
+    // rewrite plan (whose hook name is the engine's no-op placeholder), so the woven method had an
+    // enter and no exit — a timing hook then never started or finished, and every nested call
+    // silently published nothing.
+    byte[] bytes = classBytes(appfixture.RewriteTarget.class);
+    MethodWeaver.Plan rewrite =
+        new MethodWeaver.Plan(
+            "echoRef", null, RewriteHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            new MethodWeaver.HookNames("rewriteArguments", "unusedExit", "unusedThrowable"));
+    MethodWeaver.Plan carry =
+        new MethodWeaver.Plan(
+            "echoRef", null, Hooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.CARRY,
+            new MethodWeaver.HookNames("methodEnter", "methodExit", "methodThrowable"));
+    MethodWeaver.Plan composed =
+        new MethodWeaver.Plan(
+            "echoRef", null, rewrite.hookOwner(), MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            rewrite.hookNames(), carry);
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(composed));
+    Class<?> wovenType = load("appfixture.RewriteComposed", renamed(woven, "appfixture/RewriteComposed"));
+
+    Hooks.reset();
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    String result = (String) wovenType.getMethod("echoRef", String.class).invoke(instance, "x");
+
+    assertEquals("x-changed", result, "the rewrite must still reach the body");
+    assertEquals(1, Hooks.enters, "the composed carry enter must run");
+    assertEquals(1, Hooks.exits, "the composed carry exit must run; it used to be lost");
+  }
+
+  @Test
+  void aComposedCarryProtocolAlsoSeesAThrownBody() throws Exception {
+    byte[] bytes = classBytes(appfixture.ThrowingShapes.class);
+    MethodWeaver.Plan rewrite =
+        new MethodWeaver.Plan(
+            "boomVoid", null, RewriteHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            new MethodWeaver.HookNames("rewriteArguments", "unusedExit", "unusedThrowable"));
+    MethodWeaver.Plan carry =
+        new MethodWeaver.Plan(
+            "boomVoid", null, Hooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.CARRY,
+            new MethodWeaver.HookNames("methodEnter", "methodExit", "methodThrowable"));
+    MethodWeaver.Plan composed =
+        new MethodWeaver.Plan(
+            "boomVoid", null, rewrite.hookOwner(), MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            rewrite.hookNames(), carry);
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(composed));
+    Class<?> wovenType = load("appfixture.ComposedThrow", renamed(woven, "appfixture/ComposedThrow"));
+
+    Hooks.reset();
+    try {
+      wovenType.getMethod("boomVoid").invoke(wovenType.getDeclaredConstructor().newInstance());
+    } catch (java.lang.reflect.InvocationTargetException expected) {
+      // The body threw, as it must.
+    }
+    assertEquals(1, Hooks.throwables, "the composed carry throwable hook must run");
   }
 
   @Test
@@ -602,6 +670,37 @@ class MethodWeaverTest {
                 .getMethod("echoMixed", long.class, String.class, boolean.class)
                 .invoke(instance, 0L, "t", true);
     assertTrue(result >= 1000L, "the rewritten long must reach the body, result=" + result);
+  }
+
+  @Test
+  void argumentRewriteHandlesEveryPrimitiveSort() throws Exception {
+    // byte/char/short/float/double each take a distinct boxing and unboxing branch; a rewrite that
+    // covered only int/long/boolean would leave five branches — exactly the gap that pushed the
+    // module's branch ratio under its floor — and silently pass the narrow sorts through unboxed.
+    byte[] bytes = classBytes(appfixture.RewriteTarget.class);
+    MethodWeaver.Plan plan =
+        new MethodWeaver.Plan(
+            "echoAllPrimitives", null, RewriteHooks.class.getName().replace('.', '/'),
+            MethodWeaver.Mode.REWRITE_ARGUMENTS,
+            new MethodWeaver.HookNames("rewriteArguments", "unusedExit", "unusedThrowable"));
+    byte[] woven = MethodWeaver.weave(bytes, Collections.singletonList(plan));
+    Class<?> wovenType =
+        load("appfixture.RewriteAll", renamed(woven, "appfixture/RewriteAll"));
+
+    Object instance = wovenType.getDeclaredConstructor().newInstance();
+    double result =
+        (double)
+            wovenType
+                .getMethod(
+                    "echoAllPrimitives",
+                    byte.class, char.class, short.class, float.class, double.class,
+                    boolean.class, int.class)
+                .invoke(instance, (byte) 1, 'a', (short) 2, 3.5f, 4.5d, true, 6);
+    assertEquals(
+        215.0d,
+        result,
+        "every parameter must reach the body: the byte is rewritten to 101, the rest pass through"
+            + " (101 + 'a' 97 + 2 + 3.5 + 4.5 + 1 + 6)");
   }
 
   /** Hooks for the catch tests: one replaces the exception, one swallows it. */
@@ -677,6 +776,34 @@ class MethodWeaverTest {
     assertNull(
         wovenType.getMethod("boomString").invoke(instance),
         "a reference return type must default to null when the exception is swallowed");
+
+    // A long return goes through the wide-slot default (LCONST_0 / LRETURN), and a void return
+    // through the empty one; both matter because a default written for the wrong width fails
+    // verification the first time the catch path actually fires.
+    byte[] longWoven =
+        MethodWeaver.weave(
+            bytes,
+            Collections.singletonList(new MethodWeaver.Plan(
+            "boomLong", null, owner, MethodWeaver.Mode.CATCH,
+            new MethodWeaver.HookNames("unusedEnter", "unusedExit", "hookThrowable"))));
+    Class<?> longType =
+        load("appfixture.BoomLong", renamed(longWoven, "appfixture/BoomLong"));
+    Object longInstance = longType.getDeclaredConstructor().newInstance();
+    assertEquals(
+        0L,
+        (long) longType.getMethod("boomLong").invoke(longInstance),
+        "a long return must default to zero when the exception is swallowed");
+
+    byte[] voidWoven =
+        MethodWeaver.weave(
+            bytes,
+            Collections.singletonList(new MethodWeaver.Plan(
+            "boomVoid", null, owner, MethodWeaver.Mode.CATCH,
+            new MethodWeaver.HookNames("unusedEnter", "unusedExit", "hookThrowable"))));
+    Class<?> voidType =
+        load("appfixture.BoomVoid", renamed(voidWoven, "appfixture/BoomVoid"));
+    Object voidInstance = voidType.getDeclaredConstructor().newInstance();
+    voidType.getMethod("boomVoid").invoke(voidInstance);
   }
 
   /** Accessor hooks: the write is replaced on entry, the read on exit. */

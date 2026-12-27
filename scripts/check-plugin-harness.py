@@ -55,6 +55,14 @@ EXPECTED = {
     'ServletPluginEndToEndTest': 2,
     'SpringMvcPluginEndToEndTest': 2,
     'TraceCorrelationPluginEndToEndTest': 1,
+    'ReactorPluginEndToEndTest': 2,
+    'RxJavaPluginEndToEndTest': 2,
+    'OkHttpPluginEndToEndTest': 2,
+    'LettucePluginEndToEndTest': 2,
+    'JedisPluginEndToEndTest': 3,
+    'VertxPluginEndToEndTest': 2,
+    'GrpcPluginEndToEndTest': 3,
+    'KafkaPluginEndToEndTest': 3,
 }
 
 # The modules whose packaged jar the harness assertions actually depend on. A source edit here
@@ -71,6 +79,14 @@ WATCHED_MODULES = {
     'timing': 'weaver-girl-plugins/weaver-girl-plugins-observability/weaver-girl-plugin-timing',
     'trace': 'weaver-girl-plugins/weaver-girl-plugins-observability/weaver-girl-plugin-trace',
     'exception': 'weaver-girl-plugins/weaver-girl-plugins-observability/weaver-girl-plugin-exception',
+    'reactor': 'weaver-girl-plugins/weaver-girl-plugins-observability/weaver-girl-plugin-reactor',
+    'rxjava': 'weaver-girl-plugins/weaver-girl-plugins-observability/weaver-girl-plugin-rxjava',
+    'vertx': 'weaver-girl-plugins/weaver-girl-plugins-observability/weaver-girl-plugin-vertx',
+    'grpc': 'weaver-girl-plugins/weaver-girl-plugins-messaging/weaver-girl-plugin-grpc',
+    'kafka': 'weaver-girl-plugins/weaver-girl-plugins-messaging/weaver-girl-plugin-kafka',
+    'lettuce': 'weaver-girl-plugins/weaver-girl-plugins-redis/weaver-girl-plugin-lettuce',
+    'jedis': 'weaver-girl-plugins/weaver-girl-plugins-redis/weaver-girl-plugin-jedis',
+    'okhttp': 'weaver-girl-plugins/weaver-girl-plugins-http/weaver-girl-plugin-okhttp',
 }
 
 

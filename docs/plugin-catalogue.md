@@ -29,9 +29,9 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 | Level | Plugins |
 |---|---|
 | CI-tested | 2 |
-| Harness-tested | 10 |
+| Harness-tested | 17 |
 | Loaded in CI | 4 |
-| Best-effort | 127 |
+| Best-effort | 120 |
 | Untested | 0 |
 
 ## cloud (5)
@@ -58,7 +58,7 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 | `jetty12http` | 1.1.0 | `weaver-girl-plugin-jetty12http` | `org.eclipse.jetty.client.transport.HttpRequest` | `enabled`, `slowRequestThreshold` | Best-effort |
 | `jettyhttp` | 1.1.0 | `weaver-girl-plugin-jettyhttp` | `org.eclipse.jetty.client.HttpClient` | `enabled`, `slowRequestThreshold` | Best-effort |
 | `ninghttp` | 1.1.0 | `weaver-girl-plugin-ninghttp` | `com.ning.http.client.AsyncHttpClient` | `enabled`, `slowRequestThreshold` | Best-effort |
-| `okhttp` | 1.1.0 | `weaver-girl-plugin-okhttp` | `okhttp3.internal.connection.RealCall` | `enabled`, `propagateTrace`, `slowThreshold`, `trackConnectionPool`, `trackRequestBodySize` | Best-effort |
+| `okhttp` | 1.1.0 | `weaver-girl-plugin-okhttp` | `okhttp3.RealCall`<br>`okhttp3.internal.connection.RealCall` | `enabled`, `propagateTrace`, `slowThreshold`, `trackConnectionPool`, `trackRequestBodySize` | Harness-tested |
 | `playws` | 1.1.0 | `weaver-girl-plugin-playws` | `play.shaded.ahc.org.asynchttpclient.AsyncHttpClient` | `enabled`, `slowRequestThreshold` | Best-effort |
 | `resttemplate` | 1.1.0 | `weaver-girl-plugin-resttemplate` | `org.springframework.http.client.ClientHttpRequest` | `enabled`, `slowRequestThreshold` | Best-effort |
 
@@ -82,9 +82,9 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 |---|---|---|---|---|---|
 | `dubbo` | 1.1.0 | `weaver-girl-plugin-dubbo` | `org.apache.dubbo.rpc.Invoker` | `enabled`, `slowInvocationThreshold` | Best-effort |
 | `feign` | 1.1.0 | `weaver-girl-plugin-feign` | `feign.Client` | `enabled`, `slowCallThreshold` | Best-effort |
-| `grpc` | 1.1.0 | `weaver-girl-plugin-grpc` | `io.grpc.stub.ClientCalls` | `enabled`, `slowThreshold` | Best-effort |
+| `grpc` | 1.1.0 | `weaver-girl-plugin-grpc` | `io.grpc.stub.ClientCalls` | `enabled`, `slowThreshold` | Harness-tested |
 | `jms` | 1.1.0 | `weaver-girl-plugin-jms` | `javax.jms.MessageProducer` | `enabled`, `slowSendThreshold` | Best-effort |
-| `kafka` | 1.1.0 | `weaver-girl-plugin-kafka` | `org.apache.kafka.clients.producer.KafkaProducer` | `enabled`, `logTopic`, `slowThreshold` | Best-effort |
+| `kafka` | 1.1.0 | `weaver-girl-plugin-kafka` | `org.apache.kafka.clients.producer.KafkaProducer` | `enabled`, `logTopic`, `slowThreshold` | Harness-tested |
 | `nats` | 1.1.0 | `weaver-girl-plugin-nats` | `io.nats.client.Connection` | `enabled`, `slowPublishThreshold` | Best-effort |
 | `pulsar` | 1.1.0 | `weaver-girl-plugin-pulsar` | `org.apache.pulsar.client.impl.ProducerImpl` | `enabled`, `slowConsumeThreshold`, `slowSendThreshold` | Best-effort |
 | `rabbitmq` | 1.1.0 | `weaver-girl-plugin-rabbitmq` | `com.rabbitmq.client.impl.ChannelN` | `enabled`, `propagateTrace`, `slowConsumeThreshold`, `slowPublishThreshold`, `trackMessageSize` | Best-effort |
@@ -118,13 +118,13 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 | `logging` | 1.1.0 | `weaver-girl-plugin-logging` | `ch.qos.logback.classic.Logger`<br>`org.apache.logging.log4j.core.Logger` | `baggageKeys`, `enabled`, `mdcKeys` | Loaded in CI |
 | `method-timing` | 1.1.0 | `weaver-girl-plugin-timing` | — | `classPattern`, `enabled`, `logLevel`, `methodPattern`, `slowThreshold` | Harness-tested |
 | `reactor` | 1.1.0 | `weaver-girl-plugin-reactor` | `reactor.core.publisher.Mono` | `enabled`, `propagateContext`, `slowSubscribeThreshold` | Harness-tested |
-| `rxjava` | 1.1.0 | `weaver-girl-plugin-rxjava` | `io.reactivex.Observable` | `enabled`, `slowSubscribeThreshold` | Best-effort |
+| `rxjava` | 1.1.0 | `weaver-girl-plugin-rxjava` | `io.reactivex.Flowable`<br>`io.reactivex.Observable`<br>`io.reactivex.rxjava3.core.Flowable`<br>`io.reactivex.rxjava3.core.Observable` | `enabled`, `slowSubscribeThreshold` | Harness-tested |
 | `scalaforkjoin` | 1.1.0 | `weaver-girl-plugin-scalaforkjoin` | `scala.concurrent.forkjoin.ForkJoinTask` | `enabled`, `slowTaskThreshold` | Best-effort |
 | `scalafuture` | 1.1.0 | `weaver-girl-plugin-scalafuture` | `scala.concurrent.impl.Promise` | `enabled`, `slowCallbackThreshold` | Best-effort |
 | `trace-correlation` | 1.1.0 | `weaver-girl-plugin-trace` | — | `enabled`, `entryPointPattern`, `headerName`, `mdcKey` | Harness-tested |
 | `traceanno` | 1.1.0 | `weaver-girl-plugin-traceanno` | `com.newrelic.api.agent.Trace` | `enabled`, `slowMethodThreshold` | Best-effort |
 | `traced` | 1.1.0 | `weaver-girl-plugin-traced` | `io.opentelemetry.extension.annotations.WithSpan` | `enabled`, `slowMethodThreshold` | Best-effort |
-| `vertx` | 1.1.0 | `weaver-girl-plugin-vertx` | `io.vertx.ext.web.RoutingContext` | `enabled`, `slowRequestThreshold` | Best-effort |
+| `vertx` | 1.1.0 | `weaver-girl-plugin-vertx` | `io.vertx.core.http.HttpClientRequest`<br>`io.vertx.ext.web.RoutingContext` | `enabled`, `slowRequestThreshold` | Harness-tested |
 | `vertxsql` | 1.1.0 | `weaver-girl-plugin-vertxsql` | `io.vertx.sqlclient.impl.QueryExecutor` | `enabled`, `slowQueryThreshold` | Best-effort |
 | `withspan` | 1.1.0 | `weaver-girl-plugin-withspan` | `io.opentelemetry.instrumentation.annotations.WithSpan` | `enabled`, `slowMethodThreshold` | Best-effort |
 
@@ -132,8 +132,8 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 
 | Plugin | Version | Module | Instrumented libraries | Configuration keys | Evidence |
 |---|---|---|---|---|---|
-| `jedis` | 1.1.0 | `weaver-girl-plugin-jedis` | `redis.clients.jedis.Connection` | `enabled`, `slowCommandThreshold` | Best-effort |
-| `lettuce` | 1.1.0 | `weaver-girl-plugin-lettuce` | `io.lettuce.core.protocol.RedisChannelHandler` | `enabled`, `slowCommandThreshold` | Best-effort |
+| `jedis` | 1.1.0 | `weaver-girl-plugin-jedis` | `redis.clients.jedis.Connection` | `enabled`, `slowCommandThreshold` | Harness-tested |
+| `lettuce` | 1.1.0 | `weaver-girl-plugin-lettuce` | `io.lettuce.core.RedisChannelHandler` | `enabled`, `slowCommandThreshold` | Harness-tested |
 | `redis` | 1.1.0 | `weaver-girl-plugin-redis` | `io.lettuce.core.api.StatefulRedisConnection`<br>`redis.clients.jedis.Jedis` | `enabled`, `logKeys`, `maxKeyLength`, `slowCommandThreshold` | Best-effort |
 | `rediscala` | 1.1.0 | `weaver-girl-plugin-rediscala` | `redis.ActorRequest` | `enabled`, `slowCommandThreshold` | Best-effort |
 | `redisson` | 1.1.0 | `weaver-girl-plugin-redisson` | `org.redisson.command.RedisExecutor` | `enabled`, `slowCommandThreshold`, `slowLockThreshold` | Best-effort |
