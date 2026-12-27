@@ -19,6 +19,9 @@ All agent-level settings are optional. Defaults are shown below.
 > parsed into the YAML model but nothing in the engine consumes them; the live keys are the
 > agent-argument names shown in the next section (and they now take effect, including at runtime
 > through the dynamic config). Setting the YAML spellings has no effect.
+>
+> `alertRules` is **not** one of those keys: it is consumed from this file at startup (see
+> [Alert rules](#alert-rules--consumed-from-the-yaml-file)).
 
 ```yaml
 maxTransformations: 10000        # max classes to transform (increase for large apps)
@@ -89,6 +92,74 @@ Opt into hot reload by adding `watch=true` to the same argument list:
 ```bash
 java -javaagent:weaver-girl-agent.jar=config=/path/to/weaver.yml,watch=true -jar your-app.jar
 ```
+
+### Alert rules — consumed from the YAML file
+
+`alertRules` is read from this file at startup and **is consumed**: the rules are registered into
+the process-wide alert engine, which is the same object `/alerts` renders and
+`PluginContext.registerAlertRule` writes to. A rule declared here fires without any extra code.
+
+```yaml
+alertRules:
+  - name: high-error-rate          # unique identifier, required
+    type: high_error_rate          # a label only; the metric decides what is measured
+    metric: error_rate             # error_rate | duration_ms | circuit_state
+    operator: gt                   # gt | gte | lt | lte | eq
+    threshold: 0.1                 # 0..1 for error_rate, milliseconds for duration_ms
+    severity: critical             # info | warning | critical (free-form label)
+    message: "callbacks are failing"   # optional; a generic one is generated otherwise
+    windowMs: 60000
+  - name: slow-hook
+    type: slow_call
+    metric: duration_ms
+    operator: gt
+    threshold: 200
+    severity: warning
+  - name: breaker-open
+    type: circuit_open
+    metric: circuit_state
+    operator: gt
+    threshold: 0
+    severity: critical
+# Neither of the next two is required; a launch without them keeps the old behaviour
+# (alerts land in the history and are visible on /alerts, nothing is pushed anywhere).
+alertLog: true                                       # also log each alert at WARN
+alertWebhook: "https://hooks.example.com/weaver"     # also POST the alert as JSON
+alertEvaluationIntervalSeconds: 30                   # how often the rules are evaluated
+alertRefireSeconds: 300                              # a condition that stays true re-alerts this often
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `name` | Rule identifier; the name `/alerts` prints. Required | — |
+| `metric` | What the rule watches. Required; see the metric table below | — |
+| `type` | Free label (`high_error_rate`, `slow_call`, `circuit_open`, `custom`); kept in the rule for tooling | `custom` |
+| `operator` | `gt` / `gte` / `lt` / `lte` / `eq` — comparison symbols (`>=`, `=>`) are not accepted and the rule then never fires | `gt` |
+| `threshold` | The value the operator compares against | `0` |
+| `windowMs` | The documented evaluation window for the rule | `60000` |
+| `severity` | Free-form label (`info` / `warning` / `critical` by convention) | `warning` |
+| `message` | Alert message; a generic `<metric> <operator> <threshold>` is generated when absent | — |
+| `enabled` | `false` keeps the rule in the file without registering it | `true` |
+
+The metrics the agent measures for you (the evaluator runs only when at least one rule is
+configured, so a launch with no `alertRules` starts no thread and pays nothing):
+
+| Metric | Value | Not evaluated when |
+|---|---|---|
+| `error_rate` | failing callbacks / callbacks in the window, `0.0`–`1.0` | no callback ran in the window |
+| `duration_ms` | the slowest callback in the window, milliseconds (a "slow call" is ≥ 50 ms; `-Dweavergirl.hook.slowThresholdNanos` retunes it) | no slow call in the window |
+| `circuit_state` | how many circuit breakers are OPEN right now | never |
+
+A metric name outside that table is still accepted (a plugin may call `evaluate` itself), but the
+agent's own timer will not produce values for it.
+
+`alertLog` and `alertWebhook` are scalar launch options, so they can be written at the top level of
+this file **or** after the agent jar as `alertLog=true,alertWebhook=https://…`; both land in the
+same option map and open the same channels. With both off (the default) the process keeps its alert
+history and notifies nobody. The channels are opened independently of `alertRules`: a plugin that
+registers its own rule through `PluginContext.registerAlertRule` still reaches a configured webhook.
+The full URL is never logged (webhook URLs commonly carry a token in their path); only the
+`scheme://host` is.
 
 ### disabledPlugins — Built-in Plugin Names
 

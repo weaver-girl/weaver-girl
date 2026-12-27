@@ -67,6 +67,11 @@ public final class ProcessWideState {
     // process-wide report set here so the next test starts from "nothing reported".
     com.github.cc11001100.weavergirl.core.status.ZeroHitWatch.stopAllForTest();
     com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.clear();
+    // The alert evaluator is the same shape: a daemon thread that evaluates rules against shared
+    // AgentStatus counters. A test that wired alertRules and did not stop it keeps firing into the
+    // process-wide alert history.
+    com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator.stopAllForTest();
+    com.github.cc11001100.weavergirl.api.alert.AlertEngine.clear();
     AgentStatus.getInstance().reset();
     // AgentDiagnostics keeps a process-wide memory history, hotspot table and fault log. A test that
     // records a snapshot — directly or by rendering the report — makes the next memory-trend test see

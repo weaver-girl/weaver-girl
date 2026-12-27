@@ -58,6 +58,21 @@ public class WeaverGirl {
   private com.github.cc11001100.weavergirl.core.status.ZeroHitWatch zeroHitWatch;
 
   /**
+   * The timer that evaluates the configured alert rules against the engine's own gauges, or null
+   * when no {@code alertRules} are configured. Before T6 nothing called the rules a YAML file
+   * declared; see {@link com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator}.
+   */
+  private com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator alertEvaluator;
+
+  /** Rules published from configuration, withdrawn at shutdown by instance. */
+  private final java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertRule>
+      configuredAlertRules = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /** Channels opened from configuration, withdrawn at shutdown. */
+  private final java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertChannel>
+      configuredAlertChannels = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /**
    * Periodic state snapshot, or null when {@code stateFile} is not configured. The class existed
    * with no production caller, so the documented "state persistence" capability never ran.
    */
@@ -247,6 +262,12 @@ public class WeaverGirl {
       // Apply configuration to core components
       applyCoreConfig(pluginConfig);
 
+      // Alert rules and notification channels from the YAML file. Before this, an alertRules block
+      // was parsed and never used; the rules now go into the process-wide API AlertEngine (the one
+      // /alerts, PluginContext.registerAlertRule and the alert-file plugin all read), and the evaluator
+      // that calls evaluate() is started ONLY when rules exist, so a default launch pays nothing.
+      weaverGirl.wireAlerts(weaverConfig, pluginConfig);
+
       // Adaptive sampling: the monitor is what actually raises the sampling rate under load
       // (SamplingController.adaptRate had no caller before this). Off only when adaptiveAdapt=false.
       if (!"false".equalsIgnoreCase(pluginConfig.get("adaptiveSampling"))) {
@@ -371,6 +392,58 @@ public class WeaverGirl {
   }
 
   /**
+   * Publish the configured alert rules and channels, and start the evaluator when rules exist.
+   *
+   * <p>Package-private so a test can drive it without a running instrumentation context.
+   *
+   * @param weaverConfig the YAML model, may be null
+   * @param pluginConfig the merged launch options (agent arguments and YAML scalars)
+   */
+  void wireAlerts(WeaverConfig weaverConfig, java.util.Map<String, String> pluginConfig) {
+    java.util.Map<String, String> options =
+        pluginConfig == null ? java.util.Collections.<String, String>emptyMap() : pluginConfig;
+    // Channels and rules are independent: a plugin may register rules itself through
+    // PluginContext.registerAlertRule, and those alerts still have to reach a configured webhook.
+    // The timer is the only piece that needs a rule of our own, so it is gated separately.
+    java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertChannel> channels =
+        com.github.cc11001100.weavergirl.core.alert.AlertChannelRegistrar.register(options);
+    configuredAlertChannels.addAll(channels);
+
+    boolean hasRules = weaverConfig != null && !weaverConfig.getAlertRules().isEmpty();
+    if (!hasRules) {
+      // Alert history still works through /alerts; nothing to evaluate, so no thread.
+      return;
+    }
+
+    java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertRule> rules =
+        com.github.cc11001100.weavergirl.core.alert.AlertRuleRegistrar.register(weaverConfig);
+    configuredAlertRules.addAll(rules);
+    if (rules.isEmpty()) {
+      // Every configured rule was rejected (no name / no metric): nothing to evaluate.
+      return;
+    }
+
+    alertEvaluator = new com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator();
+    String interval = pluginConfig.get("alertEvaluationIntervalSeconds");
+    if (interval != null) {
+      try {
+        alertEvaluator.setIntervalSeconds(Long.parseLong(interval.trim()));
+      } catch (NumberFormatException notANumber) {
+        log.warn("Invalid alertEvaluationIntervalSeconds '{}', using the default", interval);
+      }
+    }
+    String refire = pluginConfig.get("alertRefireSeconds");
+    if (refire != null) {
+      try {
+        alertEvaluator.setRefireSeconds(Long.parseLong(refire.trim()));
+      } catch (NumberFormatException notANumber) {
+        log.warn("Invalid alertRefireSeconds '{}', using the default", refire);
+      }
+    }
+    alertEvaluator.start();
+  }
+
+  /**
    * Combine the two plugin configuration sources into the flat map {@code PluginContext} reads.
    *
    * <p>YAML can scope a setting to one plugin ({@code plugins.<name>.<key>}) and carries launch
@@ -431,6 +504,17 @@ public class WeaverGirl {
     if (zeroHitWatch != null) {
       zeroHitWatch.stop();
     }
+    // Stop the evaluator first, then withdraw what it was evaluating: a tick landing between the
+    // two steps would otherwise fire a rule whose channel had already been removed.
+    if (alertEvaluator != null) {
+      alertEvaluator.stop();
+    }
+    com.github.cc11001100.weavergirl.core.alert.AlertChannelRegistrar.unregister(
+        configuredAlertChannels);
+    configuredAlertChannels.clear();
+    com.github.cc11001100.weavergirl.core.alert.AlertRuleRegistrar.unregister(
+        configuredAlertRules);
+    configuredAlertRules.clear();
     if (statePersister != null) {
       // Take one last snapshot before the counters go away, then stop the scheduler.
       statePersister.takeSnapshot();
@@ -893,6 +977,11 @@ public class WeaverGirl {
   /** Package-visible accessor so a test can prove the adaptive-sampling monitor was started. */
   com.github.cc11001100.weavergirl.core.sampling.SamplingMonitor getSamplingMonitorForTest() {
     return samplingMonitor;
+  }
+
+  /** Package-visible accessor so a test can prove the alert evaluator was (or was not) started. */
+  com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator getAlertEvaluatorForTest() {
+    return alertEvaluator;
   }
 
   public int retransformLoadedClasses() {

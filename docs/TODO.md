@@ -93,7 +93,10 @@
   一并改成 `(loader, name)`。
 - `if()` 未知条件"当 true"是静默放大，应改为"解析不了就拒绝注册 + WARN"（会改变已发布语义，
   需在 2.0 或明确的迁移窗口做）。
-- `alertRules` 仍是死键（`YamlConfigLoader` 认识它，core 不读）。
+- ~~`alertRules` 仍是死键（`YamlConfigLoader` 认识它，core 不读）。~~ **已修（2026-12-27）**：
+  `AlertRuleRegistrar` 把 YAML 规则注册进进程级 `api.alert.AlertEngine`，`AlertRuleEvaluator`
+  周期评估 `error_rate` / `duration_ms` / `circuit_state`，`alertLog` / `alertWebhook` 打开通知渠道；
+  见 `docs/yaml-config-reference.md` 的「Alert rules」与 `scripts/verify-alert-rules.sh`。
 - 配置真值治理：用真实键生成 `yaml-config-reference.md`，清理遗留死键。
 
 ### P2 —— 1.x 生态
