@@ -993,7 +993,7 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-handler-proxy</artifactId>
-            <version>4.1.100.Final</version>
+            <version>4.1.133.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
