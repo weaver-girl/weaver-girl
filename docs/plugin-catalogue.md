@@ -29,9 +29,9 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 | Level | Plugins |
 |---|---|
 | CI-tested | 2 |
-| Harness-tested | 8 |
+| Harness-tested | 10 |
 | Loaded in CI | 4 |
-| Best-effort | 129 |
+| Best-effort | 127 |
 | Untested | 0 |
 
 ## cloud (5)
@@ -114,10 +114,10 @@ Levels are read from [`compatibility-matrix.md`](compatibility-matrix.md), not r
 | `elasticapm` | 1.1.0 | `weaver-girl-plugin-elasticapm` | `co.elastic.apm.api.Traced` | `enabled`, `slowMethodThreshold` | Best-effort |
 | `estransport` | 1.1.0 | `weaver-girl-plugin-estransport` | `org.elasticsearch.client.support.AbstractClient` | `enabled`, `slowRequestThreshold` | Best-effort |
 | `exception-monitor` | 1.1.0 | `weaver-girl-plugin-exception` | — | `alertOnNewException`, `classPattern`, `enabled`, `maxStackTraceDepth` | Harness-tested |
-| `kotlin` | 1.1.0 | `weaver-girl-plugin-kotlin` | `kotlinx.coroutines.CoroutineDispatcher` | `enabled`, `slowDispatchThreshold` | Best-effort |
+| `kotlin` | 1.1.0 | `weaver-girl-plugin-kotlin` | `kotlinx.coroutines.CoroutineDispatcher` | `enabled`, `propagateContext`, `slowDispatchThreshold` | Harness-tested |
 | `logging` | 1.1.0 | `weaver-girl-plugin-logging` | `ch.qos.logback.classic.Logger`<br>`org.apache.logging.log4j.core.Logger` | `baggageKeys`, `enabled`, `mdcKeys` | Loaded in CI |
 | `method-timing` | 1.1.0 | `weaver-girl-plugin-timing` | — | `classPattern`, `enabled`, `logLevel`, `methodPattern`, `slowThreshold` | Harness-tested |
-| `reactor` | 1.1.0 | `weaver-girl-plugin-reactor` | `reactor.core.publisher.Mono` | `enabled`, `slowSubscribeThreshold` | Best-effort |
+| `reactor` | 1.1.0 | `weaver-girl-plugin-reactor` | `reactor.core.publisher.Mono` | `enabled`, `propagateContext`, `slowSubscribeThreshold` | Harness-tested |
 | `rxjava` | 1.1.0 | `weaver-girl-plugin-rxjava` | `io.reactivex.Observable` | `enabled`, `slowSubscribeThreshold` | Best-effort |
 | `scalaforkjoin` | 1.1.0 | `weaver-girl-plugin-scalaforkjoin` | `scala.concurrent.forkjoin.ForkJoinTask` | `enabled`, `slowTaskThreshold` | Best-effort |
 | `scalafuture` | 1.1.0 | `weaver-girl-plugin-scalafuture` | `scala.concurrent.impl.Promise` | `enabled`, `slowCallbackThreshold` | Best-effort |

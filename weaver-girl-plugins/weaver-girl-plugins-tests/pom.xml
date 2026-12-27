@@ -719,6 +719,54 @@
             <artifactId>logback-classic</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Reactive / coroutine context propagation: the reactor and kotlin plugin end-to-end
+             tests weave code in these libraries, so they need the real artifacts on the test
+             classpath. Both plugins themselves stay dependency-free and match by name only. -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>3.4.18</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- reactor-core 3.4.18's FluxMetrics/MonoMetrics classes reference Micrometer; the
+             context hook matches every Flux/Mono subclass, so the planner reads those classes'
+             method tables and needs the type on the classpath. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <version>1.9.12</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.reactivestreams</groupId>
+            <artifactId>reactive-streams</artifactId>
+            <version>1.0.3</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.jetbrains.kotlinx</groupId>
+            <artifactId>kotlinx-coroutines-core-jvm</artifactId>
+            <version>1.5.0</version>
+            <scope>test</scope>
+            <exclusions>
+                <!-- The 1.5.0 POM asks for kotlin-stdlib-jdk8:1.5.0, which is absent offline; the
+                     1.6.21 stdlib below supplies the same classes and coroutines 1.5.0 runs on it. -->
+                <exclusion>
+                    <groupId>org.jetbrains.kotlin</groupId>
+                    <artifactId>kotlin-stdlib-jdk8</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.jetbrains.kotlin</groupId>
+                    <artifactId>kotlin-stdlib-common</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>org.jetbrains.kotlin</groupId>
+            <artifactId>kotlin-stdlib</artifactId>
+            <version>1.6.21</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

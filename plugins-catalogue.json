@@ -19,9 +19,9 @@
     "withConfigKeys": 143,
     "byEvidence": {
       "CI-tested": 2,
-      "Harness-tested": 8,
+      "Harness-tested": 10,
       "Loaded in CI": 4,
-      "Best-effort": 129,
+      "Best-effort": 127,
       "Untested": 0
     },
     "byGroup": {
@@ -1308,9 +1308,10 @@
       ],
       "configKeys": [
         "enabled",
+        "propagateContext",
         "slowDispatchThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {
@@ -1787,9 +1788,10 @@
       ],
       "configKeys": [
         "enabled",
+        "propagateContext",
         "slowSubscribeThreshold"
       ],
-      "evidence": "Best-effort",
+      "evidence": "Harness-tested",
       "unitTest": true
     },
     {

@@ -106,6 +106,23 @@ it is listed here rather than in the first table.
 | `trace-correlation` | `TraceCorrelationPluginEndToEndTest` — real servlet | `trace` event, and its id is visible in the **application's** MDC during the call |
 | `exception-monitor` | `ExceptionMonitorPluginEndToEndTest` — real class that throws | `exception` event with the thrown type, while the exception still reaches the caller |
 
+### Reactor / coroutine context propagation — real weave, run on every `mvn test`
+
+These two rows are not the `PluginTestHarness` shape (no events are published); they install the
+plugin into a `DefaultInterceptorRegistry`, attach via `ByteBuddyAgent`, run `WeaverTransformer`
+over loaded classes, and then drive the **real** library and assert what the application observes.
+Their point is the `ARGUMENT_REWRITE` seam, which unit tests cannot prove: a matcher-only test
+would pass while the woven argument rewrite silently did nothing.
+
+| Plugin | Test (real target library, real weave) | What it asserts | Level |
+|---|---|---|---|
+| `reactor` | `ReactorContextPropagationIntegrationTest` — Reactor **3.4.18**, 4 cases | a `publishOn`/`subscribeOn` pipeline delivers the `ThreadContext` value captured at `subscribe` time to the terminal consumer and to a `CoreSubscriber` registered through `subscribe(Subscriber)`; the worker thread afterwards, and a disposed periodic subscription, leak nothing. `scripts/verify-reactive-context.sh` runs the same assertions with `propagateContext=false` and requires them to fail. | Harness-tested |
+| `kotlin` | `KotlinContextPropagationIntegrationTest` — kotlinx-coroutines **1.5.0**, 3 cases | a coroutine `dispatch` to a real single-thread dispatcher carries the caller's `ThreadContext` into the worker; the worker keeps nothing after the task returns; a non-empty `CoroutineContext` does not change the outcome. Same sabotage contrast. | Harness-tested |
+
+Both plugins stay free of any compile dependency on the instrumented library (`import reactor.` /
+`import kotlinx.` appear only in the test module); the wrappers resolve `CoreSubscriber` and
+`ContextRunnable` reflectively at runtime.
+
 A regression worth naming, found while adding these tests: capability jars are **shaded**, so any
 `org.slf4j` reference in a plugin — including the string literal in `Class.forName("org.slf4j.MDC")`
 — is rewritten to the agent's relocated `com.github.cc11001100.weavergirl.shade.org.slf4j`. The
