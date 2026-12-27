@@ -999,7 +999,7 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-resolver-dns</artifactId>
-            <version>4.1.101.Final</version>
+            <version>4.1.135.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
