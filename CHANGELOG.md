@@ -4,6 +4,28 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## 1.2.0 — long 移位模板的 VerifyError 与"恢复的 scope 属于哪个请求"（2026-12-28）
+
+这一版只为把 IAST 产品从 JitPack `v1.1.0` 迁到源码 HEAD 所需的两个缺口补上，没有接口破坏性变更。
+
+- **`DerivedArithmeticTransformer` 对 `LSHL/LSHR/LUSHR` 套了两个 long 操作数的模板。** 这三个是
+  唯一"第二操作数是 int"的 long 型运算：栈上是 `[long, int]`，把移位量当 long 存会多占一个槽，
+  校验器直接拒掉整个方法——两个派生开关同开时，任何 `(long) n << 32` 都 class loading 失败
+  （`Bad type on operand stack ... long_2nd is not assignable to long`）。移位量现在按 int
+  停放、按 `Integer` 交给 `propagateDerived`。回归：新增 `DerivedArithmeticShiftTest`（编译探针
+  → 织入 → 新 loader 定义（跑校验器）→ 执行），修复前 3/3 VerifyError；顺手补齐了
+  `DerivedArithmeticWeavingTest` 里 long 移位断言，并修掉它那条"反射签名写错所以一直被 assume
+  跳过"的主断言（`derivedRanges(Integer)` 应为 `derivedRanges(Object)`）。
+- **`TaintBridge` 记录 capture 来源 scope 的 id**（`Scope.parentId`、`SnapshotData.sourceIds`），
+  新增 `inheritedScopeId()`（同时暴露为 `Taint.inheritedScopeId()`）：`currentScopeId()` 回答的是
+  恢复后的 worker scope 自己的 id，产品问"这个 worker 在服务哪个请求"时用不上；parent id 才是
+  提交线程 capture 时的请求 id（多跳手递时永远指向上一个帧）。回归：`InheritedScopeIdTest` 四例
+  （正常作用域 / 恢复后 / 链式两跳 / 无作用域）。
+- 版本管理：发布脚本里写死的 `-1.1.0.jar` 全部改为从根 `pom.xml` 读版本，`docker-compose.yml`
+  同步，`api.baseline.version` 指向 `v1.1.0`（上一版），这样本次发布是对 `v1.1.0` 契约的 MINOR 增量。
+
+---
+
 ## Unreleased — 插件证据从 10 铺到 18：三个"注册成功却不生效"的真实缺陷（2026-12-28）
 
 把 `PluginTestHarness` 的真实织入断言从 10 个内置插件扩到 18 个（19 个测试类 / 41 例 / 0 失败），
