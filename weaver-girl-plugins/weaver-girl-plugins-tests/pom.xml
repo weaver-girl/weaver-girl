@@ -905,7 +905,7 @@
         <dependency>
             <groupId>io.vertx</groupId>
             <artifactId>vertx-core</artifactId>
-            <version>4.4.9</version>
+            <version>4.5.27</version>
             <scope>test</scope>
             <exclusions>
                 <exclusion>
