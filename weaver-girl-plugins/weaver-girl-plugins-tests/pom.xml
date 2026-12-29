@@ -1032,7 +1032,7 @@
         <dependency>
             <groupId>io.grpc</groupId>
             <artifactId>grpc-api</artifactId>
-            <version>1.60.0</version>
+            <version>1.86.0</version>
             <scope>test</scope>
             <exclusions>
                 <exclusion>
