@@ -190,4 +190,27 @@ public final class TaintConcat {
     }
     return false;
   }
+
+  /**
+   * Runtime half of the {@code System.arraycopy} call-site rewrite: a {@code char[]}/{@code byte[]}
+   * copied into a fresh array keeps the source window's slices, rebased onto the destination.
+   *
+   * <p>Called from rewritten application bytecode, so it is bootstrap-safe and never throws.
+   * Destinations that are not a {@code char[]}/{@code byte[]} (an {@code Object[]} of arbitrary
+   * beans) are left unmarked: an element's own identity is what a later read resolves, not the
+   * array's slices.
+   *
+   * @param dest the array the copy wrote into
+   * @param source the array the bytes/chars came from
+   * @param from first copied index of the source
+   * @param to one past the last copied source index
+   * @since 1.1.0
+   */
+  public static void propagateArrayCopyCall(Object dest, Object source, int from, int to) {
+    try {
+      TaintPropagation.propagateArrayCopy(dest, source, from, to);
+    } catch (Throwable ignored) {
+      // a rewritten call site must never change what the application observed
+    }
+  }
 }

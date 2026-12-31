@@ -2,6 +2,7 @@ package com.github.cc11001100.weavergirl.api.interceptor;
 
 import com.github.cc11001100.weavergirl.api.event.InterceptorEvent;
 import com.github.cc11001100.weavergirl.api.event.InterceptorEventPublisher;
+import java.util.ArrayDeque;
 import java.util.function.BiConsumer;
 
 /**
@@ -15,8 +16,17 @@ import java.util.function.BiConsumer;
  * truncated key) pass it in as a callback through {@link Builder}: it runs at the same moment, and
  * the event is still published exactly once.
  *
- * <p>The start time is held in a {@link ThreadLocal}, so a call that begins on one thread and ends on
+ * <p>The start times are held in a per-thread stack, so a call that begins on one thread and ends on
  * another records nothing rather than a wrong duration.
+ *
+ * <p><b>One instance serves every hop of a call.</b> A plugin registers one interceptor for all of
+ * its join points, and a real call often traverses several woven hops (Lettuce's connection
+ * {@code dispatch} delegating to the base class's {@code dispatch}; a Kafka send that re-enters a
+ * sized/deduplicated send). A single start slot made the inner hop overwrite the outer hop's start
+ * and then clear it on the way out, so the outer hop's {@code after} read no start and silently
+ * published nothing — the outer call, which is the one that actually spans the work, was invisible
+ * in the event stream while the inner one was reported. The stack keeps one start per open hop, so
+ * each hop reports its own duration.
  *
  * @since 1.0.0
  */
@@ -28,7 +38,9 @@ public class TimingInterceptor implements Interceptor {
   private final long thresholdMs;
   private final BiConsumer<MethodInvocation, Long> slowLog;
   private final BiConsumer<MethodInvocation, Throwable> errorLog;
-  private final ThreadLocal<Long> startTime = new ThreadLocal<>();
+  // Per-thread stack of start nano-times: one entry per open call. Null when no call is open, and
+  // removed on the outermost exit so a thread that stops calling leaks nothing.
+  private final ThreadLocal<ArrayDeque<Long>> startTimes = new ThreadLocal<>();
 
   /**
    * @param plugin the plugin name recorded on every event
@@ -67,13 +79,17 @@ public class TimingInterceptor implements Interceptor {
 
   @Override
   public void before(MethodInvocation invocation) {
-    startTime.set(System.nanoTime());
+    ArrayDeque<Long> stack = startTimes.get();
+    if (stack == null) {
+      stack = new ArrayDeque<>();
+      startTimes.set(stack);
+    }
+    stack.push(System.nanoTime());
   }
 
   @Override
   public void after(MethodInvocation invocation) {
-    Long start = startTime.get();
-    startTime.remove();
+    Long start = popStart();
     if (start == null) return;
     long elapsedMs = (System.nanoTime() - start) / 1_000_000;
     if (elapsedMs < thresholdMs) return;
@@ -91,9 +107,29 @@ public class TimingInterceptor implements Interceptor {
                 .build());
   }
 
+  /**
+   * Pops the innermost open start time on this thread, discarding the slot once no call is left
+   * open so a thread that stops being intercepted does not keep a deque alive.
+   *
+   * @return the start nano-time, or {@code null} when no before callback ran on this thread
+   */
+  private Long popStart() {
+    ArrayDeque<Long> stack = startTimes.get();
+    if (stack == null || stack.isEmpty()) {
+      return null;
+    }
+    Long start = stack.pop();
+    if (stack.isEmpty()) {
+      startTimes.remove();
+    }
+    return start;
+  }
+
   @Override
   public void onException(MethodInvocation invocation) {
-    startTime.remove();
+    // Only the failing hop's own start is discarded; an outer hop that has not exited yet keeps
+    // its timer and still reports its own duration when it returns.
+    popStart();
     Throwable thrown = invocation.getThrowable();
     if (errorLog != null) {
       errorLog.accept(invocation, thrown);

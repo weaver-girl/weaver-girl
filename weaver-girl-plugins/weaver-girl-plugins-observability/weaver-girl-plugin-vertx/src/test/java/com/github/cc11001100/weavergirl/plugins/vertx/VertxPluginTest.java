@@ -31,11 +31,27 @@ class VertxPluginTest {
   }
 
   @Test
-  void init_defaultRegistersTheConnectorAdapter() {
+  void instrumentedLibraries_coverBothTheCoreRequestAndTheOptionalRouteContext() {
+    String[] libraries = plugin.instrumentedLibraries();
+    assertEquals(2, libraries.length);
+    assertEquals("io.vertx.core.http.HttpClientRequest", libraries[0]);
+    assertEquals("io.vertx.ext.web.RoutingContext", libraries[1]);
+  }
+
+  @Test
+  void init_defaultRegistersTheDeclaringClassAndTheInterface() {
     plugin.init(context(new HashMap<>()));
     List<InterceptorDefinition> defs = registerAndCollect();
-    assertEquals(2, defs.size());
-    assertEquals(MatchType.INTERFACE, defs.get(0).getPointcut().getClassMatcher().getMatchType());
+
+    // The recording context reports every class as present, so the optional vertx-web half is
+    // registered too: exact name + interface + route context.
+    assertEquals(3, defs.size());
+    assertEquals(MatchType.EXACT_NAME, defs.get(0).getPointcut().getClassMatcher().getMatchType());
+    assertEquals(
+        "io.vertx.core.http.impl.HttpClientRequestImpl",
+        defs.get(0).getPointcut().getClassMatcher().getPattern());
+    assertEquals(MatchType.INTERFACE, defs.get(1).getPointcut().getClassMatcher().getMatchType());
+    assertEquals(MatchType.INTERFACE, defs.get(2).getPointcut().getClassMatcher().getMatchType());
   }
 
   @Test
@@ -51,7 +67,8 @@ class VertxPluginTest {
     Map<String, String> config = new HashMap<>();
     config.put("slowRequestThreshold", "slow");
     plugin.init(context(config));
-    assertEquals(2, registerAndCollect().size());
+    assertEquals(3, registerAndCollect().size());
+    assertEquals(500L, plugin.getSlowRequestThresholdMs());
   }
 
   @Test
@@ -59,14 +76,14 @@ class VertxPluginTest {
     plugin.init(context(new HashMap<>()));
     InterceptorDefinition def = registerAndCollect().get(0);
 
-    MethodInvocation request = new MethodInvocation(String.class, "send", "target", new Object[] {});
+    MethodInvocation request = new MethodInvocation(String.class, "sendHead", "target", new Object[] {});
     assertDoesNotThrow(
         () -> {
           def.getInterceptor().before(request);
           def.getInterceptor().after(request);
         });
 
-    MethodInvocation failing = new MethodInvocation(String.class, "send", "target", null);
+    MethodInvocation failing = new MethodInvocation(String.class, "sendHead", "target", null);
     failing.setThrowable(new RuntimeException("connector closed"));
     assertDoesNotThrow(() -> def.getInterceptor().onException(failing));
   }

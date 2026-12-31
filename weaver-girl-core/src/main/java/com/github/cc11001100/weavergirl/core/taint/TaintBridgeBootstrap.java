@@ -64,6 +64,13 @@ final class TaintBridgeBootstrap {
     return installFailure;
   }
 
+  /** Re-runs the warm-up; see {@link TaintInstrumentation#warmForTraffic()}. */
+  static void warmForTraffic() {
+    if (installed) {
+      TaintWarmup.warmScopeBranches();
+    }
+  }
+
   /**
    * Append the bridge and install the JDK transformers once. {@code onBridgeReady} runs after the
    * bridge is on the bootstrap loader, where the transformers can be installed.
@@ -95,11 +102,13 @@ final class TaintBridgeBootstrap {
       installFailure = t;
       log.warn("Taint instrumentation failed: {}", t.toString());
     }
-    // Warm last, after every transformer is in place. The instrumentJdk() call above retransforms
-    // dozens of JDK classes and runs ASM and ByteBuddy work; if the warm-up ran first, that
-    // install-time traffic would reheat the advisors' one answer (the scope-free String traffic
-    // an agent's own startup generates) before the first request ever arrives. Running it at the
-    // end of install makes the last observations the compiler takes the request-shaped ones.
+    // Warm here, at the end of the taint install, so an embedder that never reports "startup
+    // finished" still gets a conditioned JVM. The agent additionally calls
+    // {@link TaintInstrumentation#warmForTraffic()} once its plugin load has finished: the
+    // remaining startup traffic (plugin scans, framework wiring) drives the woven JDK methods with
+    // no scope open and folds the inlined {@code ArrayDeque.isEmpty} back to "always true", so the
+    // warm-up has to be the LAST thing on the startup path, not merely the last thing in this
+    // method.
     if (installed) {
       TaintWarmup.warmScopeBranches();
     }

@@ -292,6 +292,11 @@ These services are static and live in `weaver-girl-api`, so a plugin can use the
 | Send alerts to your own system | `PluginContext.registerAlertChannel(AlertChannel)` |
 | Define an alert threshold for a metric you produce | `PluginContext.registerAlertRule(AlertRule)` |
 | Decide which invocations are worth tracing | `PluginContext.registerSamplingStrategy(SamplingStrategy)` |
+| Ask a language model or a judged pipeline | `AiServices` (blocking/async model call, default and named pipelines) |
+| Reach a judgement as one boolean or one audit event | `AiSupport` (`isConfirmed`, `verdictOf`, `judgeAndPublish`) |
+| Extend the process-wide judgement with your own engine | `PluginContext.registerAiDecisionEngine(DecisionEngine)` |
+| Contribute a deterministic rule set in your own domain | `PluginContext.registerAiSignalRules(...)` |
+| Share a pipeline several features select by name | `PluginContext.registerAiDecisionPipeline(name, DecisionPipeline)` |
 
 The rows below `registerSpanProcessor` are the observability extension points (the histogram row is
 a capability of `MetricSource`). Register them through the `PluginContext` you were given, not
@@ -334,6 +339,43 @@ ExporterRegistry.activate(exporter.name());
 ```
 
 `AlertEngine.evaluate(metric, value)` returns the alerts that tripped and delivers them to every registered channel, so call it from the same place you record the metric.
+
+### Reading the current thread's stack
+
+Use `api.util.ThreadStacks` rather than `new Throwable().getStackTrace()`. It is the base's single
+reader, so your findings carry the same "which frame is the user's" answer every other product
+reports, and it costs less as the stack gets deeper.
+
+| You want | Call | Cost |
+|----------|------|------|
+| The application frame that called into a target | `firstExternal(targetClassName)` | bounded walk, stops at the answer |
+| The same with your own budget | `firstExternal(targetClassName, budget)` | bounded walk |
+| Your own skip rule, still bounded | `firstMatching((className, methodName) -> ..., budget)` | bounded walk |
+| Every frame (a trace to show the developer) | `capture()` / `capture(maxDepth)` | grows with depth |
+| Just the depth | `depth()` | no frames built on Java 9+ |
+| Scan frames you already captured | `externalCaller(frames, targetClassName)` | no walk |
+| Apply the base's skip rules in your own walk | `isInfrastructure(className)` | ~0.3–2 ns per frame |
+
+Rules that matter:
+
+- **Ask for the narrow answer.** Measured on Corretto 21, a bounded caller search stays around
+  1–3 µs at stack depths of 40–600, where a full `Throwable` trace reaches 7–94 µs. `capture()` is
+  the expensive call by definition; `firstExternal` is the one a hot path should use.
+- **One capture, many views.** If you need a caller and a trace for the same event, capture once and
+  pass the array to `externalCaller` — two captures pay two walks.
+- **Never re-walk per read.** Put the result on the object that owns the invocation and read it
+  from there; `MethodInvocation` already carries a deferred caller capture for this reason.
+- **The default budget is 256 frames.** A synthetic stack deeper than that (a recursion probe)
+  reports null rather than walking forever; pass a larger budget when you know you need it.
+- **Do not call `isInfrastructure` on a frame whose class is null.** It answers `true`, which is
+  the "not the application's" answer, not an error.
+
+The base's caller resolver (`InterceptorHolder.resolveCaller`) adds one more rule on top: it skips
+the agent's own frames **by class loader**, not by package prefix, so a fixture or a customer class
+that legitimately lives under the agent's package tree is still found. `ThreadStacks.isInfrastructure`
+matches the base's own machinery by exact class name for the same reason. If your product brings its
+own notion of "my package is infrastructure", use `firstMatching` and combine it with
+`isInfrastructure` rather than editing the shared list.
 
 ### Taint tracking for an IAST product
 
@@ -395,6 +437,76 @@ if (Taint.sink("template", template, model)) {
 ```
 
 `Taint.sink` renders non-string values and records the application call site (`callerClass`, `callerMethod`, `callerLine`) on the finding, alongside the existing `source`, `sink`, `argument`, `start`, `end` and trace/span attributes. See the [taint / IAST capability audit](taint-iast-capability-audit.md) for the verified matrix and the remaining gaps.
+
+### Calling the AI bases from your plugin
+
+The agent ships two AI bases in `weaver-girl-api`, installed by the `weaver-girl-runtime-ai`
+capability and reachable from every plugin thread through `AiServices`:
+
+- **The model.** `AiServices.chat(system, user)` blocks (`LlmException` on failure);
+  `AiServices.chatAsync(system, user, ChatCallback)` runs on the facade's bounded daemon pool and
+  never blocks. `AiServices.modelName()` is for an audit line; no method ever returns or logs a
+  credential.
+- **The decision model.** `AiServices.evaluate(subject)` runs a `DecisionPipeline` — engines in
+  order, a deterministic `SignalRuleEngine` floor last — and answers one `Decision` (verdict,
+  confidence, actionable, rationale, remediation, engine). `evaluateAsync` is the non-blocking
+  form. A plugin contributes its own engine with `context.registerAiDecisionEngine`,
+  `context.registerAiSignalRules` (the JEV half: auditable weights over your own signals), or a
+  named pipeline with `context.registerAiDecisionPipeline`.
+
+With neither installed every call degrades to `null`/`false`, so a hook that calls AI is never
+broken by AI being off. A **product's own class** (not just a plugin) can call the same statics:
+depend on `weaver-girl-api` with `provided` scope, and the woven advice and your code resolve the
+same parent-first `AiServices`. Use the `…Async` entry from a request path; the worker carries the
+caller's trace and is skipped by the advice, so a model call cannot recurse into a hook. Attribute
+calls with the requester overloads (`evaluateAsync(requester, subject, cb)`, `chatAs`, `askAs`) so
+`GET /status`'s `modelCalls` ledger says who spends the quota. `AiSupport` is the one-line
+convenience over the same base:
+
+```java
+// A synchronous boolean: true only for CONFIRMED (null, "no pipeline" and model failures are false).
+boolean confirmed = AiSupport.isConfirmed(
+    AiSupport.subject("finding-1", "sql-injection", "query built from a request value", payload));
+
+// Fire-and-forget: judge off-thread and publish one "ai-decision" event for an audit trail.
+AiSupport.judgeAndPublish("my-plugin", subject);
+```
+
+An engine you register runs ahead of the default floor, so a subject outside its domain should
+return `null` from `evaluate` (the pipeline then tries the next engine) rather than answer
+`FALSE_POSITIVE`. A judgement that crosses a feature boundary should go on the event bus as the
+`ai-decision` type (`AiSupport.DECISION_EVENT_TYPE`), not through a listener you keep alive.
+
+**Rules as data.** A rule pack is a JSON document parsed once, so a product can ship its own
+deterministic judgement without a Java class:
+
+```java
+RuleSet pack = RuleSet.parse(json);            // malformed packs are refused at parse time
+Decision decision = AiSupport.judge("my-feature", pack, subject);  // also recorded on the audit ring
+```
+
+**Audit, caps and cost.** `AiServices.recentDecisions()` returns the bounded audit ring (also at
+`GET /ai/decisions`), and `AiServices.audit(...)` records a judgement you produced with your own
+engine. A client you build can take a `LlmRateLimiter` and a `CallListener`: the former refuses
+calls locally once the cap or breaker trips, the latter hands you `LlmCall` records (model,
+duration, attempts, token usage) for a ledger or a budget. `LlmRateLimits` is the process-wide
+cap every client honors, so an operator's `aiRateLimit` protects the whole deployment.
+
+### Capping the taint shadow from a plugin
+
+The base's per-request marks table has no built-in entry limit: it is sized by what the
+application tags. A deployment whose heap is not known ahead of time sets a cap and the bridge
+enforces a graceful degradation:
+
+```java
+// Once at startup, from an IAST-style plugin that computed a budget from Runtime.maxMemory().
+TaintBridge.setMaxMarksPerScope(200_000);
+```
+
+Past the cap a NEW value is not marked (one line on stderr per scope); a value already marked
+keeps updating, so a sink still sees the flows it already knew. Measured: 1,000,000 distinct
+values under a 96 MB heap complete with a 167k cap (45 MB live, base + product store), and OOM
+without one. The cap is read on the hot path only when non-zero.
 
 ### Weaving bytecode the registry cannot reach
 
@@ -532,7 +644,7 @@ public String[] requires() {
 
 ### Declaring the contract you built against
 
-Put this next to the SPI file. `plugin.apiVersion` is the `WeaverPlugin.API_VERSION` you compiled against; the loader compares it with the running agent's and refuses the jar when the agent is older, instead of letting it fail halfway through `init`. Leave it out and the jar is loaded unchecked, which is how the built-in jars ship.
+Put this next to the SPI file. `plugin.apiVersion` is the `WeaverPlugin.API_VERSION` you compiled against; the loader compares it with the running agent's and refuses the jar when the agent is older, instead of letting it fail halfway through `init`. Leave it out and the jar is loaded unchecked — fine for a plugin you control, but never for one you ship to someone else. The built-in jars all carry the file: it is generated from each module's own source by `scripts/gen-plugin-metadata.py`, and `scripts/check-plugin-metadata.py` fails the build when a packaged jar's file disagrees with the plugin it describes.
 
 ```
 META-INF/weaver-girl-plugin.properties
@@ -621,6 +733,8 @@ META-INF/weavergirl-capabilities
 ```
 
 The service file is what `ServiceLoader` discovers. The capabilities file lists one plugin `name()` per line and is how the agent decides whether to load the jar at all: `enabledPlugins` is an allowlist when set, otherwise `disabledPlugins` excludes. A jar that carries neither file is treated as a drop-in and always loaded.
+
+[`examples/third-party-plugin`](../examples/third-party-plugin/) is a working copy of exactly that, built outside the reactor against the released coordinates, with a test that drops its jar into a real agent distribution and asserts the `-javaagent` process discovers it.
 
 Put the jar in the `plugins/` directory next to the agent jar and point the agent at it with `plugins=<dir>`. The directory is scanned while the agent boots, before the transformer is installed, so classes the application loads afterwards are woven on their first load. It is also watched afterwards: a jar copied into the directory while the process is running is loaded once the copy has finished, a jar deleted from it unloads the plugin it contributed, interceptors included, and a jar overwritten in place is reloaded — the previous version's plugins are unloaded and the new version loaded. A jar whose content has not changed is not loaded again. Classes loaded before the change are retransformed by the engine itself, so a plugin added, replaced or removed at runtime applies to them too, not only to classes loaded afterwards. The jar is not shaded into the agent, and it must not bundle `weaver-girl-api` — the agent supplies that, and bundling your own copy defeats the parent-first delegation that keeps the contract to a single copy. Bundling any `weavergirl.core` / `weavergirl.api` / ByteBuddy / ASM class is refused at load time (`PluginVerifier`), so a product that repackaged the agent jar into its plugin fails loudly instead of running on a split second copy.
 

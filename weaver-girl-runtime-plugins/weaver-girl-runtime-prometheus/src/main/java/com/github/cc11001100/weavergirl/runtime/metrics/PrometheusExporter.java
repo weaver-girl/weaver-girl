@@ -28,6 +28,7 @@ import com.github.cc11001100.weavergirl.api.plugin.PluginManager;
 import com.github.cc11001100.weavergirl.api.status.AgentStatusHolder;
 import com.github.cc11001100.weavergirl.api.status.AgentStatusView;
 import com.github.cc11001100.weavergirl.api.status.InterceptorMetricsView;
+import com.github.cc11001100.weavergirl.api.status.NeverHitRegistry;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessorStats;
 import com.github.cc11001100.weavergirl.api.tracing.SpanProcessors;
 import com.github.cc11001100.weavergirl.api.tracing.TracingMetrics;
@@ -392,6 +393,7 @@ public class PrometheusExporter implements InterceptorEventListener {
     appendAgentMetrics(sb);
     appendTracingMetrics(sb);
     appendHealthCheckMetrics(sb);
+    appendNeverHitMetrics(sb);
     appendPluginHealthMetrics(sb);
     appendPluginPerformanceMetrics(sb);
     appendExtensionPerformanceMetrics(sb);
@@ -408,6 +410,47 @@ public class PrometheusExporter implements InterceptorEventListener {
     appendEventTransformerMetrics(sb);
 
     return sb.toString();
+  }
+
+  /**
+   * The zero-hit watchdog's reports: how many definitions were reported and which ones.
+   *
+   * <p>A definition that is registered and never fires is invisible in every other series — its
+   * invocation counter simply stays at zero, which looks the same as a hook the application has not
+   * reached yet. These series make the difference observable: {@code
+   * weavergirl_hook_never_hit_reports_total} is cumulative, and one {@code
+   * weavergirl_hook_never_hit} gauge per reported definition carries the quiet window, so an
+   * operator can alert on "anything never hit" or on a specific definition. The set is bounded by
+   * the number of registered definitions.
+   */
+  private void appendNeverHitMetrics(StringBuilder sb) {
+    List<NeverHitRegistry.Entry> entries;
+    long reports;
+    try {
+      entries = NeverHitRegistry.entries();
+      reports = NeverHitRegistry.reportCount();
+    } catch (RuntimeException e) {
+      return;
+    }
+    sb.append(
+        "# HELP weavergirl_hook_never_hit_reports_total Hook definitions reported as registered"
+            + " but never invoked\n");
+    sb.append("# TYPE weavergirl_hook_never_hit_reports_total counter\n");
+    sb.append("weavergirl_hook_never_hit_reports_total ").append(reports).append("\n");
+    if (entries.isEmpty()) {
+      return;
+    }
+    sb.append(
+        "# HELP weavergirl_hook_never_hit Seconds a registered hook definition has run with zero"
+            + " invocations (reported ones only)\n");
+    sb.append("# TYPE weavergirl_hook_never_hit gauge\n");
+    for (NeverHitRegistry.Entry entry : entries) {
+      sb.append("weavergirl_hook_never_hit{interceptor=\"")
+          .append(escape(entry.definitionName()))
+          .append("\"} ")
+          .append(entry.quietSeconds())
+          .append("\n");
+    }
   }
 
   /**

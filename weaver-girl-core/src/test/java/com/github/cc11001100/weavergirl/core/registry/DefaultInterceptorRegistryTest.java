@@ -1059,4 +1059,64 @@ class DefaultInterceptorRegistryTest {
         "a registry swap must invalidate a view resolved against the previous registry");
   }
 
+  // --- Unsupported if() conditions, the widened-hook silent failure ---
+
+  @Test
+  void unsupportedIfConditionIsDetectedForTheRegistrationWarning() {
+    // A typo in the condition used to answer true at dispatch, so the hook fired on every call of
+    // the selected methods. The registration path must name it, or the operator has no way to
+    // learn that the filter they wrote was ignored.
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression ifExpr =
+        com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.ifCondition("args.lenth > 2");
+    InterceptorDefinition def =
+        new InterceptorDefinition(
+            "typo",
+            new Pointcut(ClassMatcher.byName("a.B"), MethodMatcher.byName("c"), ifExpr),
+            new Interceptor() {},
+            0);
+
+    assertEquals("args.lenth > 2", DefaultInterceptorRegistry.unsupportedIfCondition(def));
+    registry.register(def);
+    assertEquals(1, registry.getAllDefinitions().size(), "a typo must not stop registration");
+    assertFalse(
+        ifExpr.evaluateRuntimeCondition("a.B", "c", new Object[] {"x"}, null, null),
+        "the typo must answer false at dispatch rather than widen the hook to this call");
+  }
+
+  @Test
+  void aSupportedIfConditionProducesNoWarning() {
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression ifExpr =
+        com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.ifCondition("args.length > 1");
+    InterceptorDefinition def =
+        new InterceptorDefinition(
+            "fine",
+            new Pointcut(ClassMatcher.byName("a.B"), MethodMatcher.byName("c"), ifExpr),
+            new Interceptor() {},
+            0);
+
+    assertNull(DefaultInterceptorRegistry.unsupportedIfCondition(def));
+    registry.register(def);
+    assertEquals(1, registry.getAllDefinitions().size());
+  }
+
+  @Test
+  void anUnsupportedConditionNestedInAnAndIsAlsoDetected() {
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression good =
+        com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.ifCondition("args.length > 1");
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression bad =
+        com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.ifCondition("args.lenth > 2");
+    com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression composite =
+        com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression.and(good, bad);
+    InterceptorDefinition def =
+        new InterceptorDefinition(
+            "nested",
+            new Pointcut(ClassMatcher.any(), MethodMatcher.any(), composite),
+            new Interceptor() {},
+            0);
+
+    assertEquals(
+        "args.lenth > 2",
+        DefaultInterceptorRegistry.unsupportedIfCondition(def),
+        "a typo in either operand of && must be named");
+  }
 }

@@ -43,6 +43,7 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
 
   private static final byte[] CONCAT_MARKER = ascii("makeConcat");
   private static final byte[] INTERN_MARKER = ascii("intern");
+  private static final byte[] ARRAYCOPY_MARKER = ascii("arraycopy");
   private static final byte[] HELPER_MARKER = ascii("TaintConcat");
 
   /** {@code String.intern()} is native, so the call site is rewritten instead (see visitMethodInsn). */
@@ -51,6 +52,21 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
   private static final String INTERN_RESULT = "propagateInternResult";
   private static final String INTERN_DESCRIPTOR =
       "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+
+  /**
+   * {@code System.arraycopy(Object src, int srcPos, Object dest, int destPos, int length)} is a
+   * native method, so no advice runs inside it: a {@code char[]}/{@code byte[]} copied into a fresh
+   * array loses every mark on the copy. Rewriting the call site appends one
+   * {@code propagateArrayCopy(dest, src, srcPos, srcPos + length)} after the copy, which is the
+   * only place the source window is still on the operand stack.
+   */
+  private static final String SYSTEM = "java/lang/System";
+  private static final String ARRAYCOPY = "arraycopy";
+  private static final String ARRAYCOPY_DESCRIPTOR =
+      "(Ljava/lang/Object;ILjava/lang/Object;II)V";
+  private static final String ARRAYCOPY_RESULT = "propagateArrayCopyCall";
+  private static final String ARRAYCOPY_RESULT_DESCRIPTOR =
+      "(Ljava/lang/Object;Ljava/lang/Object;II)V";
   /** {@code (String)String}: the shape of {@code String::intern} as a functional method. */
   private static final String INTERN_METHOD_REF = "internWithTaint";
   private static final String INTERN_METHOD_REF_DESCRIPTOR = "(Ljava/lang/String;)Ljava/lang/String;";
@@ -92,7 +108,9 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
     }
     boolean hasConcat = indexOf(classfileBuffer, CONCAT_MARKER) >= 0;
     boolean hasIntern = indexOf(classfileBuffer, INTERN_MARKER) >= 0;
-    if (indexOf(classfileBuffer, HELPER_MARKER) >= 0 || (!hasConcat && !hasIntern)) {
+    boolean hasArrayCopy = indexOf(classfileBuffer, ARRAYCOPY_MARKER) >= 0;
+    if (indexOf(classfileBuffer, HELPER_MARKER) >= 0
+        || (!hasConcat && !hasIntern && !hasArrayCopy)) {
       return null;
     }
     try {
@@ -167,7 +185,10 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
       if (locals == null) {
         return intern;
       }
-      return new ConcatMethodVisitor(this, intern, locals.intValue());
+      // The array-copy rewrite needs the method's own local count; it is the same first pass the
+      // concat rewrite reads, so both sit on one visitor chain.
+      MethodVisitor arrayCopy = new ArrayCopyCallVisitor(intern, this, locals.intValue());
+      return new ConcatMethodVisitor(this, arrayCopy, locals.intValue());
     }
   }
 
@@ -201,6 +222,71 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
         return;
       }
       super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
+    }
+  }
+
+  /**
+   * Rewrites {@code System.arraycopy(src, srcPos, dest, destPos, length)} at the call site.
+   *
+   * <p>Before the call the five operands are on the stack, bottom to top: {@code src, srcPos,
+   * dest, destPos, length}. Spilling them into fresh locals (chosen past the method's own
+   * {@code maxLocals}) lets the original call run unchanged, then reloads the (dest, src, srcPos,
+   * srcPos+length) the helper needs. The inserted code is straight-line and adds no branch target,
+   * so the reader's stack map frames stay valid; {@link ClassWriter#COMPUTE_MAXS} recomputes the
+   * stack.
+   */
+  private static final class ArrayCopyCallVisitor extends MethodVisitor {
+    private final ConcatClassVisitor owner;
+    private final int firstFreeLocal;
+
+    ArrayCopyCallVisitor(MethodVisitor delegate, ConcatClassVisitor owner, int firstFreeLocal) {
+      super(Opcodes.ASM9, delegate);
+      this.owner = owner;
+      this.firstFreeLocal = firstFreeLocal;
+    }
+
+    @Override
+    public void visitMethodInsn(
+        int opcode, String ownerName, String name, String descriptor, boolean isInterface) {
+      if (!(opcode == Opcodes.INVOKESTATIC
+          && SYSTEM.equals(ownerName)
+          && ARRAYCOPY.equals(name)
+          && ARRAYCOPY_DESCRIPTOR.equals(descriptor))) {
+        super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
+        return;
+      }
+      int srcSlot = firstFreeLocal;      // Object
+      int srcPosSlot = srcSlot + 1;      // int
+      int destSlot = srcSlot + 2;        // Object
+      int destPosSlot = srcSlot + 3;     // int
+      int lengthSlot = srcSlot + 4;      // int
+      // Stack is [src, srcPos, dest, destPos, length]; spill from the top down.
+      super.visitVarInsn(Opcodes.ISTORE, lengthSlot);
+      super.visitVarInsn(Opcodes.ISTORE, destPosSlot);
+      super.visitVarInsn(Opcodes.ASTORE, destSlot);
+      super.visitVarInsn(Opcodes.ISTORE, srcPosSlot);
+      super.visitVarInsn(Opcodes.ASTORE, srcSlot);
+      super.visitVarInsn(Opcodes.ALOAD, srcSlot);
+      super.visitVarInsn(Opcodes.ILOAD, srcPosSlot);
+      super.visitVarInsn(Opcodes.ALOAD, destSlot);
+      super.visitVarInsn(Opcodes.ILOAD, destPosSlot);
+      super.visitVarInsn(Opcodes.ILOAD, lengthSlot);
+      super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
+      // propagateArrayCopyCall(dest, src, from, to) with the copied window only.
+      super.visitVarInsn(Opcodes.ALOAD, destSlot);
+      super.visitVarInsn(Opcodes.ALOAD, srcSlot);
+      super.visitVarInsn(Opcodes.ILOAD, srcPosSlot);
+      super.visitVarInsn(Opcodes.ILOAD, srcPosSlot);
+      super.visitVarInsn(Opcodes.ILOAD, lengthSlot);
+      super.visitInsn(Opcodes.IADD);
+      super.visitMethodInsn(
+          Opcodes.INVOKESTATIC, HELPER, ARRAYCOPY_RESULT, ARRAYCOPY_RESULT_DESCRIPTOR, false);
+      this.owner.changed = true;
+    }
+
+    @Override
+    public void visitMaxs(int maxStack, int maxLocals) {
+      super.visitMaxs(maxStack + 6, Math.max(maxLocals, firstFreeLocal + 5));
     }
   }
 

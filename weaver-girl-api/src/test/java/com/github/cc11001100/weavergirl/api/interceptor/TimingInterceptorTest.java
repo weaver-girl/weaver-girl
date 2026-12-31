@@ -82,6 +82,44 @@ class TimingInterceptorTest {
   }
 
   @Test
+  void nestedCallsEachPublishTheirOwnDuration() {
+    // One shared TimingInterceptor serves every woven method of a plugin, and a real call often
+    // traverses several woven hops (a connection's dispatch delegating to the base class's
+    // dispatch). The inner hop must not overwrite and then clear the outer hop's start time: with a
+    // single ThreadLocal slot the outer after() reads null and silently publishes nothing.
+    TimingInterceptor interceptor = interceptor(0);
+    MethodInvocation outer = invocation(null);
+    MethodInvocation inner = invocation(null);
+
+    interceptor.before(outer);
+    interceptor.before(inner);
+    interceptor.after(inner);
+
+    assertEquals(1, events.size(), "the inner hop reports itself");
+    assertEquals("place", events.get(0).getMethodName());
+
+    interceptor.after(outer);
+
+    assertEquals(2, events.size(), "the outer hop must still report after the inner one finished");
+  }
+
+  @Test
+  void anInnerExceptionLeavesTheOuterTimerIntact() {
+    TimingInterceptor interceptor = interceptor(0);
+    MethodInvocation outer = invocation(null);
+    MethodInvocation inner = invocation(null);
+
+    interceptor.before(outer);
+    interceptor.before(inner);
+    interceptor.onException(invocation(new IllegalStateException("inner")));
+    interceptor.after(outer);
+
+    assertEquals(2, events.size());
+    assertEquals("error", events.get(0).getType());
+    assertEquals("slow", events.get(1).getType(), "the outer call still reports its own duration");
+  }
+
+  @Test
   void thresholdIsExposed() {
     assertEquals(250, interceptor(250).getThresholdMs());
   }

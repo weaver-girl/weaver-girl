@@ -115,7 +115,14 @@ public final class AgentClassLoader extends URLClassLoader {
                 // isolated loader's copy; without parent-first there would be two stores and the
                 // woven method would find no delegate.
                 "com.github.cc11001100.weavergirl.core.introduction.",
-                "com.github.cc11001100.weavergirl.core.management.",
+                // core.management is NOT a prefix: the InterceptorHolder cluster needs exactly
+                // AgentMonitor and what it composes from, and the rest of the package (the API
+                // server, the pointcut preview) references the ISOLATED engine
+                // (SelfWeavePlanner / MethodWeaver / DefaultInterceptorRegistry). A parent-first
+                // class may only reference parent-first classes, so those four are listed by name
+                // in PARENT_FIRST_CLASSES below and everything else in the package stays
+                // child-first. (The whole package was a prefix until the pointcut preview put an
+                // isolated-engine reference inside it, which ParentFirstClosureTest caught.)
                 // Automatic MDC bridge referenced by the inlined InterceptAdvice. Its state (the
                 // MDC-availability verdict) lives in api.context.MdcAvailability (parent-first),
                 // so one copy here is correct.
@@ -128,7 +135,34 @@ public final class AgentClassLoader extends URLClassLoader {
                 // isolated one would fail to load on the system loader.)
                 "com.github.cc11001100.weavergirl.core.graceful.",
                 "com.github.cc11001100.weavergirl.core.topology.",
-                "com.github.cc11001100.weavergirl.core.event."));
+                "com.github.cc11001100.weavergirl.core.event.",
+                // The weave engine (SelfTransformer / MethodWeaver / ClassIdentity) is a closed
+                // set: it references only the API, the weave annotations, the JDK and ASM. The
+                // parent-first InterceptorHolder reads the woven-class record through
+                // SelfTransformer.wovenClass to resolve a class from its name. While the weave
+                // package stayed child-first, Holder (on the system loader) resolved a SECOND copy
+                // of SelfTransformer, whose WOVEN_CLASSES map was never written by the isolated
+                // transformer — so the "class for a woven name" lookup answered null on the
+                // diagnostic and name-only paths. Publishing the engine parent-first gives Holder
+                // and the isolated transformer one SelfTransformer. Verified under the packaged
+                // agent jar with a real -javaagent: before the change the registry Class Holder
+                // saw via instanceof was a distinct copy (instanceof == false); after, it is the
+                // same Class (instanceof == true). The introduction delegate is a String constant
+                // here (IntroductionWeaver.DELEGATE_HOLDER), never a Class reference, so no cycle.
+                "com.github.cc11001100.weavergirl.weave.",
+                // The registry the parent-first InterceptorHolder instanceofs against.
+                // DefaultInterceptorRegistry, PluginCallStackTracker and CachedInterceptorRegistry
+                // form a closed set (they reference only one another and the API). Parent-first
+                // keeps ONE registry Class across the boundary, so the isolated engine's
+                // setRegistry instance is the very type the hot-path dispatch() checks and the
+                // per-generation dispatch cache is actually used. Measured under the packaged jar
+                // (real -javaagent): before, reg instanceof DefaultInterceptorRegistry answered
+                // false, so every intercepted call took the fallback path that re-scans the whole
+                // registry (and reflects for a superclass/annotation clause) instead of the
+                // generation cache; after, the instanceof answers true. The bySuperClass advice
+                // fired either way, so this was a hot-path cost and a split-static-state problem,
+                // not a silent functional loss.
+                "com.github.cc11001100.weavergirl.core.registry."));
     PARENT_FIRST_PREFIXES = Collections.unmodifiableSet(set);
   }
 
@@ -163,6 +197,30 @@ public final class AgentClassLoader extends URLClassLoader {
     set.add("com.github.cc11001100.weavergirl.core.transformer.SinkSensorHooks");
     set.add("com.github.cc11001100.weavergirl.core.transformer.ClassDependencyHooks");
     set.add("com.github.cc11001100.weavergirl.core.transformer.FieldAccessHooks");
+    // The AI hook-reviewer slot the runtime-ai applier reads and a governance plugin writes. The
+    // applier runs on the isolated loader; the reviewer is installed by a capability plugin through
+    // the agent's own default context (which loads `core` from this isolated loader). Both ends
+    // must see one instance, so the slot is parent-first like the other landing points.
+    set.add("com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder");
+    // The JMX/spin-up metrics cluster the parent-first InterceptorHolder writes to. The advice's
+    // counter bump (InterceptorHolder.incrementInterceptorInvocationCount) and the exit timing
+    // (recordInterceptTime) reach AgentMonitor, and the operator reads the same instance through
+    // the runtime-jmx plugin. Two copies would count into one and report the other, so the cluster
+    // is parent-first — by exact name, because the rest of core.management must stay isolated:
+    // AgentApiServer and PointcutPreviewService reference the isolated engine (SelfWeavePlanner,
+    // MethodWeaver, DefaultInterceptorRegistry), and a parent-first class may not reference an
+    // isolated one. This cluster is a closed set: it references only the JDK, the API, and the
+    // relocated slf4j.
+    set.add("com.github.cc11001100.weavergirl.core.management.AgentMonitor");
+    set.add("com.github.cc11001100.weavergirl.core.management.AgentMXBean");
+    set.add("com.github.cc11001100.weavergirl.core.management.StartupMetrics");
+    set.add("com.github.cc11001100.weavergirl.core.management.AgentSelfMonitor");
+    // FieldAdvice is the field-access dispatch pair the instruction-level FieldAccessHooks calls,
+    // and it is inlined-adjacent to InterceptorHolder: it references only the API, InterceptorHolder
+    // and the already-parent-first core.interceptor/sampling/status packages. Parent-first so the
+    // woven field path and the isolated engine share one FieldAdvice (a second copy would hold its
+    // own empty per-instance caches).
+    set.add("com.github.cc11001100.weavergirl.core.FieldAdvice");
     PARENT_FIRST_CLASSES = Collections.unmodifiableSet(set);
   }
 

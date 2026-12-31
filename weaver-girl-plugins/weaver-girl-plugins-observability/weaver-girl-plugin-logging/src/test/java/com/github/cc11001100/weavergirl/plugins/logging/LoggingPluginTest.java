@@ -119,6 +119,36 @@ class LoggingPluginTest {
     assertFalse(entries.containsKey("region"), "an empty baggage value should be skipped");
   }
 
+  /**
+   * The injector must resolve SLF4J MDC through the API, never through its own {@code org.slf4j}.
+   *
+   * <p>Regression: a capability jar is shaded, so a plugin's own {@code org.slf4j} references
+   * (including the string in a {@code Class.forName}) are rewritten to the agent's relocated copy
+   * {@code ...shade.org.slf4j}. The plugin then wrote correlation into a map no application log line
+   * reads, and resolved {@code org.slf4j.MDC} by that relocated name, so the whole feature was inert
+   * in a real deployment while passing here (this module compiles the plugin from sources, not from
+   * the shaded jar). The assertion is on the concrete backend the injector resolved: it is
+   * {@link com.github.cc11001100.weavergirl.api.context.MdcAvailability}, which cannot be shaded
+   * away, and the value it writes is visible in the real MDC.
+   */
+  @Test
+  void correlation_resolvesTheApplicationMdcThroughTheApi() {
+    LogCorrelation correlation = new LogCorrelation(getClass().getClassLoader());
+    assertTrue(
+        correlation.slf4jAvailable(),
+        "with logback on the class path the application MDC must resolve through MdcAvailability");
+
+    Map<String, String> entries = new HashMap<String, String>();
+    entries.put("traceId", "corr-2");
+    Map<String, String> previous = correlation.inject(entries);
+    assertEquals(
+        "corr-2",
+        MDC.get("traceId"),
+        "a value written through the injector must be readable from the application's MDC");
+    correlation.restore(previous);
+    assertNull(MDC.get("traceId"));
+  }
+
   /** inject/restore is symmetric: a key that was absent is removed, not left behind. */
   @Test
   void correlation_injectThenRestore_leavesNoTraceIdBehind() {

@@ -53,17 +53,79 @@ class AgentClassLoaderTest {
           "com.github.cc11001100.weavergirl.core.status.",
           "com.github.cc11001100.weavergirl.core.switches.",
           "com.github.cc11001100.weavergirl.core.circuit.",
-          "com.github.cc11001100.weavergirl.core.introduction.",
-          "com.github.cc11001100.weavergirl.core.management."
+          "com.github.cc11001100.weavergirl.core.introduction."
         }) {
       assertTrue(parentFirst(prefix + "Any"), "bridge package not parent-first: " + prefix);
     }
+  }
+
+  /**
+   * The management package is split: the metrics cluster AgentMonitor writes to is parent-first by
+   * exact name, and the rest (the API server, the pointcut preview) is child-first because it
+   * references the isolated engine.
+   */
+  @Test
+  void theManagementMetricsClusterResolvesParentFirstByExactName() throws Exception {
+    for (String name :
+        new String[] {
+          "com.github.cc11001100.weavergirl.core.management.AgentMonitor",
+          "com.github.cc11001100.weavergirl.core.management.AgentMXBean",
+          "com.github.cc11001100.weavergirl.core.management.StartupMetrics",
+          "com.github.cc11001100.weavergirl.core.management.AgentSelfMonitor",
+          "com.github.cc11001100.weavergirl.core.management.AgentMonitor$1"
+        }) {
+      assertTrue(parentFirst(name), "metrics cluster class not parent-first: " + name);
+    }
+    // A parent-first class may not reference an isolated one; the preview service does, so it
+    // must resolve child-first. The whole-package prefix this replaces was caught failing that
+    // rule by ParentFirstClosureTest.
+    assertFalse(parentFirst("com.github.cc11001100.weavergirl.core.management.PointcutPreviewService"));
+    assertFalse(
+        parentFirst("com.github.cc11001100.weavergirl.core.management.AgentApiServer"),
+        "AgentApiServer references the isolated engine and must resolve child-first");
+    assertFalse(parentFirst("com.github.cc11001100.weavergirl.core.management.AgentDiagnostics"));
+    // A fake class in the package proves no prefix is left behind.
+    assertFalse(parentFirst("com.github.cc11001100.weavergirl.core.management.Unknown"));
   }
 
   @Test
   void theInterceptorHolderResolvesParentFirst() throws Exception {
     // The single most important one: the advice reads/writes the registry through it.
     assertTrue(parentFirst("com.github.cc11001100.weavergirl.core.InterceptorHolder"));
+  }
+
+  /**
+   * The classes the parent-first {@code InterceptorHolder} types its hot path on must resolve to ONE
+   * Class across the boundary. If they stay child-first the isolated loader defines a second copy,
+   * {@code reg instanceof DefaultInterceptorRegistry} answers false, and every intercepted call
+   * re-scans the whole registry instead of using the per-generation dispatch cache. The weave engine
+   * is here for the other half of the same split: {@code SelfTransformer.wovenClass} on the system
+   * loader answered null because the WOVEN_CLASSES map was written only by the isolated copy.
+   */
+  @Test
+  void theRegistryAndWeaveEngineResolveParentFirst() throws Exception {
+    for (String name :
+        new String[] {
+          "com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry",
+          "com.github.cc11001100.weavergirl.core.registry.PluginCallStackTracker",
+          "com.github.cc11001100.weavergirl.core.registry.CachedInterceptorRegistry",
+          "com.github.cc11001100.weavergirl.weave.SelfTransformer",
+          "com.github.cc11001100.weavergirl.weave.ClassIdentity",
+          "com.github.cc11001100.weavergirl.weave.MethodWeaver"
+        }) {
+      assertTrue(
+          parentFirst(name),
+          "must be parent-first so the isolated engine and the parent-first InterceptorHolder share "
+              + "one Class: " + name);
+    }
+    // FieldAdvice sits right beside InterceptorHolder on the field-access path and is the exact-name
+    // entry added with it; the rest of the core root package (WeaverGirl, InterceptAdvice) stays
+    // child-first.
+    assertTrue(parentFirst("com.github.cc11001100.weavergirl.core.FieldAdvice"));
+    assertFalse(parentFirst("com.github.cc11001100.weavergirl.core.WeaverGirl"));
+    assertFalse(parentFirst("com.github.cc11001100.weavergirl.core.InterceptAdvice"));
+    // A fake class in the registry package must also be parent-first (prefix, not exact list).
+    assertTrue(parentFirst("com.github.cc11001100.weavergirl.core.registry.Unknown"));
   }
 
   @Test

@@ -31,11 +31,14 @@ class JedisPluginTest {
   }
 
   @Test
-  void init_defaultRegistersTheConnectorAdapter() {
+  void init_defaultRegistersBothTheDeclaringClassAndItsSubclasses() {
     plugin.init(context(new HashMap<>()));
     List<InterceptorDefinition> defs = registerAndCollect();
-    assertEquals(1, defs.size());
-    assertEquals(MatchType.SUPER_CLASS, defs.get(0).getPointcut().getClassMatcher().getMatchType());
+    // Connection declares sendCommand itself; bySuperClass deliberately skips the named class,
+    // so the declared-class definition has to be registered separately.
+    assertEquals(2, defs.size());
+    assertEquals(MatchType.EXACT_NAME, defs.get(0).getPointcut().getClassMatcher().getMatchType());
+    assertEquals(MatchType.SUPER_CLASS, defs.get(1).getPointcut().getClassMatcher().getMatchType());
   }
 
   @Test
@@ -51,7 +54,7 @@ class JedisPluginTest {
     Map<String, String> config = new HashMap<>();
     config.put("slowCommandThreshold", "slow");
     plugin.init(context(config));
-    assertEquals(1, registerAndCollect().size());
+    assertEquals(2, registerAndCollect().size());
   }
 
   @Test

@@ -40,6 +40,9 @@ public class HikariPlugin extends AbstractPlugin {
 
   private static final Logger log = LoggerFactory.getLogger(HikariPlugin.class);
 
+  private static final String HIKARI_POOL = "com.zaxxer.hikari.pool.HikariPool";
+  private static final String PROXY_CONNECTION = "com.zaxxer.hikari.pool.ProxyConnection";
+
   private long leakThresholdMs = 30000;
   private boolean trackAcquisition = true;
 
@@ -50,7 +53,7 @@ public class HikariPlugin extends AbstractPlugin {
 
   @Override
   public String instrumentedLibrary() {
-    return "com.zaxxer.hikari.pool.HikariPool";
+    return HIKARI_POOL;
   }
 
   @Override
@@ -63,29 +66,48 @@ public class HikariPlugin extends AbstractPlugin {
         trackAcquisition);
   }
 
+  /**
+   * {@code HikariPool} and {@code ProxyConnection} are the classes that declare the target methods,
+   * so each is named exactly and separately from the subclass matcher.
+   *
+   * <p>{@code bySuperClass} deliberately excludes the class it names, and a subclass is woven only
+   * for methods it declares itself. {@code getConnection} lives on the final {@code HikariPool}
+   * (no subclass exists), and {@code close} lives on {@code ProxyConnection} while {@code
+   * HikariProxyConnection} merely inherits it. Matching subclasses alone therefore wove neither, and
+   * the pool reported nothing on a real HikariCP datasource. Both spellings are kept: the exact name
+   * covers the declaring class, the superclass matcher covers an implementation that overrides one
+   * of these methods in its own body.
+   */
   @Override
   public void registerInterceptors(InterceptorRegistry registry) {
-    // Connection pool acquisition
+    registerAcquire(registry, "hikari-pool-acquire", ClassMatcher.bySuperClass(HIKARI_POOL));
+    registerAcquire(registry, "hikari-pool-acquire-declared", ClassMatcher.byName(HIKARI_POOL));
+    registerClose(
+        registry, "hikari-connection-close", ClassMatcher.bySuperClass(PROXY_CONNECTION));
+    registerClose(
+        registry, "hikari-connection-close-declared", ClassMatcher.byName(PROXY_CONNECTION));
+
+    log.info("[hikari] Registered {} interceptors", 4);
+  }
+
+  private void registerAcquire(
+      InterceptorRegistry registry, String definitionName, ClassMatcher poolMatcher) {
     registry.register(
         new InterceptorDefinition(
-            "hikari-pool-acquire",
-            new Pointcut(
-                ClassMatcher.bySuperClass("com.zaxxer.hikari.pool.HikariPool"),
-                MethodMatcher.byName("getConnection")),
+            definitionName,
+            new Pointcut(poolMatcher, MethodMatcher.byName("getConnection")),
             new ConnectionAcquireInterceptor(),
             0));
+  }
 
-    // Connection close/eviction
+  private void registerClose(
+      InterceptorRegistry registry, String definitionName, ClassMatcher connectionMatcher) {
     registry.register(
         new InterceptorDefinition(
-            "hikari-connection-close",
-            new Pointcut(
-                ClassMatcher.bySuperClass("com.zaxxer.hikari.pool.ProxyConnection"),
-                MethodMatcher.byName("close")),
+            definitionName,
+            new Pointcut(connectionMatcher, MethodMatcher.byName("close")),
             new ConnectionCloseInterceptor(),
             0));
-
-    log.info("[hikari] Registered {} interceptors", 2);
   }
 
   /** Intercepts connection acquisition to track timing and detect timeouts. */

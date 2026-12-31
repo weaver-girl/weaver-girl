@@ -34,7 +34,10 @@ class DruidPluginTest {
   void init_defaultRegistersStatementFilterConnectionAndDataSource() {
     plugin.init(context(new HashMap<>()));
     List<InterceptorDefinition> defs = registerAndCollect();
-    assertEquals(4, defs.size());
+    // Two generic statement entry points (superclass + interface), the pooled connection, the data
+    // source, and the prepared/callable wrappers the pool actually hands out (named explicitly —
+    // they extend DruidPooledStatement, not StatementProxyImpl).
+    assertEquals(6, defs.size());
 
     long byName = 0;
     long bySuperClass = 0;
@@ -45,9 +48,24 @@ class DruidPluginTest {
       if (type == MatchType.SUPER_CLASS) bySuperClass++;
       if (type == MatchType.INTERFACE) byInterface++;
     }
-    assertEquals(2, byName);
+    assertEquals(4, byName);
     assertEquals(1, bySuperClass);
     assertEquals(1, byInterface);
+  }
+
+  @Test
+  void init_namesThePreparedAndCallableStatementWrappers() {
+    plugin.init(context(new HashMap<>()));
+    List<InterceptorDefinition> defs = registerAndCollect();
+
+    InterceptorDefinition prepared = named(defs, "druid-prepared-statement-execute");
+    InterceptorDefinition callable = named(defs, "druid-callable-statement-execute");
+    assertEquals(
+        "com.alibaba.druid.pool.DruidPooledPreparedStatement",
+        prepared.getPointcut().getClassMatcher().getPattern());
+    assertEquals(
+        "com.alibaba.druid.pool.DruidPooledCallableStatement",
+        callable.getPointcut().getClassMatcher().getPattern());
   }
 
   @Test
@@ -64,7 +82,7 @@ class DruidPluginTest {
     config.put("slowSqlThreshold", "nope");
     config.put("slowConnectionThreshold", "also-nope");
     plugin.init(context(config));
-    assertEquals(4, registerAndCollect().size());
+    assertEquals(6, registerAndCollect().size());
   }
 
   @Test
@@ -76,13 +94,27 @@ class DruidPluginTest {
         new MethodInvocation(String.class, "executeQuery", "target", new Object[] {"select 1"});
     assertDoesNotThrow(
         () -> {
-          defs.get(0).getInterceptor().before(sql);
-          defs.get(0).getInterceptor().after(sql);
+          named(defs, "druid-prepared-statement-execute").getInterceptor().before(sql);
+          named(defs, "druid-prepared-statement-execute").getInterceptor().after(sql);
         });
 
     MethodInvocation connection = new MethodInvocation(String.class, "getConnection", "target", null);
     connection.setThrowable(new RuntimeException("pool exhausted"));
-    assertDoesNotThrow(() -> defs.get(3).getInterceptor().onException(connection));
+    assertDoesNotThrow(
+        () ->
+            named(defs, "druid-com.alibaba.druid.pool.DruidDataSource-getConnection")
+                .getInterceptor()
+                .onException(connection));
+  }
+
+  /** The definition with the given name; lookups are by name so registration order is irrelevant. */
+  private static InterceptorDefinition named(List<InterceptorDefinition> defs, String name) {
+    for (InterceptorDefinition def : defs) {
+      if (name.equals(def.getName())) {
+        return def;
+      }
+    }
+    throw new AssertionError("no definition named " + name + " in " + defs);
   }
 
   /** Registers the plugin's interceptors and returns what it declared, for assertions. */

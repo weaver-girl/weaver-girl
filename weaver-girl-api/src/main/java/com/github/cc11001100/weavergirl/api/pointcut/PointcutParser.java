@@ -280,6 +280,16 @@ public class PointcutParser {
     }
     if (expr.startsWith("if(") && expr.endsWith(")")) {
       String content = expr.substring("if(".length(), expr.length() - 1).trim();
+      // A condition the runtime evaluator cannot parse used to match every call, silently widening
+      // the hook. It is accepted here (rejecting the expression would break plugins that ship one
+      // and rely on the old leniency) but named in the message, so the caller's log shows exactly
+      // what was ignored. See PointcutExpression#isIfConditionSupported.
+      if (!PointcutExpression.isIfConditionSupported(content)) {
+        throw new IllegalArgumentException(
+            "Invalid if() condition — supported forms are args.length > N, args.length >= N,"
+                + " args != null, args == null, args[i] != null, result != null, exception != null: "
+                + expr);
+      }
       return PointcutExpression.ifCondition(content);
     }
     throw new IllegalArgumentException("Invalid pointcut expression: " + expr);

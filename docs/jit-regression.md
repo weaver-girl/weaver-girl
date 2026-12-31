@@ -16,6 +16,17 @@ JVM 的合约。
 | transformer 返回 `null`（字节码不变） | **不 deopt**：只有真正被改动的方法作废 |
 | 字节码真的变了（新增/改动一处 advice 或一个方法） | 整个被改动的方法作废，退回解释器/C1 |
 
+> **2026-12-15 更正（本文开头两条与第 8.1 节的说法自相矛盾，本轮用更干净的原生实验重测）：**
+> 作废的开关是 **`retransformClasses` / `redefineClasses` 这次调用本身**，不是"字节变没变"。
+> 最小复现 `FirstHookCost` / `RetransformSibling`（无 agent，只有 Byte Buddy 的 Instrumentation）：
+> transformer 回调里一个字节都不改（返回 `null`）、`redefineClasses` 传入**逐字节相同**的类，
+> `-XX:+PrintCompilation` 里目标类的 C2 版照样 `made not entrant`，随后 C1 重编、C2 再接手。
+> 两条边界表里的"不 deopt"只在**不调用这两个 API**时成立。
+>
+> 这一点直接决定了"运行期首次插 Hook"的上限：只要必须调一次 `retransformClasses`（类此前未
+> 织过），那个类**所有**已编译方法都会作废——包括本次请求根本没碰的兄弟方法。第 9 节给出
+> 2026-12-15 的实测代价。
+
 所以 **deopt 的开关不是"调不调 retransform"，而是"字节码变不变"**。方案的全部要点就在这里：
 
 > **让字节码一次成型，之后无论切点怎么演进，都不再改动它。**
@@ -56,12 +67,17 @@ JVM 的合约。
 | 场景 | 方案前 | 方案后 |
 |---|---|---|
 | 无变化的定时刷新 | 每 tick 全量 deopt，约 77 ms | **0 次 retransform** |
-| 同一方法新增拦截器 / 换逻辑 | 重织该类 | **0 次 retransform**，新逻辑立即生效 |
+| 同一方法新增拦截器 / 换逻辑 | 重织该类 | **0 次 retransform**，新逻辑立即生效（注：目标方法 0 作废，但分派壳有一次性方法级重编，见第 22 轮） |
 | 新增切点命中新方法 | 重织整个类 | 重织（**必须**） |
 | 新类第一次命中 | 首次加载时织入 | 首次加载时织入（**必须**） |
 | 32 个类同时重织 | 逐个提交 94–131 ms | 批量提交 **4–5 ms** |
 
 ## 剩下那部分必须付的代价，以及有多小
+
+> **2026-12-15 复核**：本节下面"每 10 万次多付约 80 ms"的量级是对的，但现在有了更干净的同进程
+> 实测（第 21 轮第 2 节）：一次 install **67–99 ms**，随后第 1 个 10 万调用窗口 **1065–1320
+> ns/call**（基线 238–283），第 4 个窗口起回到 335–423 ns，稳态 400–505 ns。第 21 轮第 3 节另
+> 指出：被否决的"全方法织入"代价在今天已从 +39 ns/call 降到 +4–8 ns/call。
 
 当真需要一次重织时（新方法/新类第一次命中）：
 
@@ -558,6 +574,16 @@ null，于是 `if (t == null)` 被当作恒真、`t.marks` 的接收者被当成
 | `ScopeLateProbe`，真实 agent，5 次 | **0 / 0 / 0 / 0 / 0** |
 | 无切点钩子（只有 taint） | **0** |
 
+> **2026-12-16 补充：这里的"0"只覆盖预热喂过的形态。** 用真实 `TaintBridge` 加真实的
+> `TaintWarmup`，把第三个请求形态加进来——filter 开一个 scope、servlet 再开一个（两个 scope 嵌套）——
+> 旧预热下**第一个嵌套请求**稳定作废 `hasAnyMark`（bci 30，`size()==1` 快路径）和
+> `ArrayDeque` 一个方法，每一次运行都出现（run 1–3 与修复前复跑全部复现）。原因是每个 helper 的"单 scope 快路径 / 多 scope 遍历"
+> 是两种剖面，预热只喂过前者；"询问一个从未被标记的值"又额外只走遍历末尾的 `hasNext` 分支
+> （bci 131，miss 请求实测 2/2 次）。修复：`TaintWarmup.withNestedScope` 每 8 次 scope 再开一个
+> 嵌套 scope，并同时喂命中与未命中两种答案；修复后 miss/hit/none 三变体 × 3 次、应用形态 3 次
+> **全部 0**。细节与探针见 `docs/hook-framework-classic-problems.md` 11.4。新增一类请求形态时，
+> 必须同步补预热。
+
 ### 第三类：JVM 自身的重编译 —— 消除不了，也与 agent 无关
 
 同一段业务代码，**不挂 agent 也会有** deopt。下面两个探针在"3 秒静默后开始跑请求"的形态下，
@@ -920,3 +946,808 @@ public static Object methodEnter(Class<?> targetClass, String methodName, ...) {
 - `MethodWeaverTest` 新增 3 项：class 形态把**织入类本身**交给 enter/exit、name 形态仍按名传递、
   catch 形态把类常量交给 handler。
 - 全量：`weave` 261、`api`、`core` 1573、`agent` 48，**0 失败**。
+
+## 第二十轮：复核「第二类」在新增派生值 helper 之后是否还成立（2026-12-15）
+
+第十七轮把"JIT 回退"分成三类，其中**第二类（请求路径上我们自己代码的 deopt）**当时实测为 0。
+2026-12-13 的 `494471d6`（follow derived values）之后，本轮用同一份 `ScopeLateProbe` /
+`FirstRequestLatencyProbe` 复测，结论变了：**第二类一度重新打开，不是 0 了。**
+
+### 复测数据（修复前，HEAD 构建）
+
+`ScopeLateProbe`（3 s 静默 → 开 scope → 再跑 3 s），`-Xlog:deoptimization=debug`，按 uptime ≥ 3 s 归因：
+
+| 运行 | 请求窗口内 taint deopt |
+|---|---:|
+| 1 | 7（3.0 s 前后集体作废） |
+| 2 | 7 |
+| 3 | 7 |
+
+`FirstRequestLatencyProbe` 同样：每次运行 10–13 条，全部落在第一个流量秒。逐条看分为三组：
+
+| 组 | 方法 | 说明 |
+|---|---|---|
+| A | `TaintPropagation.derivedRanges` / `derivedRangesDecimal` / `numberRanges` / `collectNumberSources` | 2026-12-13 新增的装箱类型分派链，每条臂启动期没被喂过 |
+| B | `TaintBridge.tryEnter` | `DEPTH.get()` 返回可空的 `int[]`，新线程第一次 advice 调用翻掉 |
+| C | `collectNumberSources` 在 format 路径里（`Math.rint` 判断） | 浮点数非整值的分支从未走过 |
+
+**根因与第十七轮一致**：不是引擎出错，而是新增的 helper 没跟上预热的"覆盖每条分支"。第十七轮的 0
+只对**当时存在的**方法成立，这是一条容易忘的回归点。
+
+### 修复（本轮）
+
+1. **补全 `TaintWarmup` 的形态覆盖**：装箱类型逐种喂（Integer / Character / Boolean / Double /
+   Float / 非装箱 String）、`Math.rint` 判断的真/假两种答案都喂（整值 double 与 `i / 3.0`）、
+   `String.format("%.1f", …)` 渲染一个浮点数、`numberRanges/derivedRanges/collectSources`
+   的数组/Iterable/普通值三条臂、`propagateArrayCopy` 的 char[] 与 byte[] 窗口。
+2. **每线程计数器改成 `initialValue()` 分配**：`DEPTH` / `RENDER_DEPTH` / `DISPATCH_DEPTH` 原先在
+   调用点 `get(); if (x == null) new int[1]; set(x)`，返回值可空，启动期只见过 null，新线程第一次
+   调用踩 `null_check`（实测 4–6 条同毫秒）。改为具名 `PerThreadCounter`，`get()` 永不返回 null。
+   `EXEC_FRAMES` 同样改成 `ExecFrames`（永不 null 的 deque），`beginExecObservation` 不再判空。
+3. **bootstrap 清单漏类（本轮又发生一次，换了形式）**：新增的 `VIA_DEPTH` 是匿名 `ThreadLocal` →
+   `TaintBridge$1`，随匿名类增删漂移，无法稳定列入清单，因此没列。后果比"少一个类"严重得多：
+   `resolveVia` 在任何 via 链上第一次运行就抛 `NoClassDefFoundError: TaintBridge$1`，
+   `TaintBridge.<clinit>` 随即变成 `Could not initialize class`，**整个污点功能失效**
+   （实测日志：`Taint instrumentation failed: java.lang.NoClassDefFoundError:
+   com/github/cc11001100/weavergirl/api/taint/TaintBridge$1`）。修法：四类 ThreadLocal 全部改成
+   具名嵌套类并加入 `TaintBridgeClasses`；`TaintBridgeClassesTest` 的这个用例抓到了遗漏。
+
+### 修复后实测
+
+| 场景 | 修复前请求窗口 | 修复后请求窗口 |
+|---|---:|---:|
+| `ScopeLateProbe`，5 次 | 7 / 7 / 7 | **0 / 0 / 0 / 0 / 0** |
+| `FirstRequestLatencyProbe`，8 次 | 10–13 | 7 次为 **0**，1 次为 1 |
+| 对照：同构建 `-Dweavergirl.taint.noWarmup=true`，3 次 | — | 7–13（证明是预热在起作用，不是别的改动） |
+
+那 1 次是一条 `TaintPropagation.copyShifted` 的 `unstable_if`（bci 112），落在 5.4 s、不在头几秒；它对应
+"带 `via` 链接的切片（`range.end <= range.start`）"这一臂——前缀遍历的每轮标记都带间隔，所以这条臂
+只有"溢出/整段链接"时才出现。它在 `-Xlog` 暴露了一个本轮没补的预热缺口：`exercise` 里的
+`propagateVia` 标记都来自 `marked`（前缀 + 有长度），从不经过"vias 链接、整段切片"形态。补齐的
+形态见 `exercise` 末尾的 `propagateWritten` / `propagateSerialized` 与 `setVia(clean, marked)`
+一组（clean 无间隔、carrier 被链接）；补齐后再跑 8 次（其中 1 次把探针请求数调到 2 万以延长
+流量窗口）：7 次为 0，1 次仍有 6 条，全部落在 2.27–5.65 s 的"预热循环自己的编译"带里（
+`numberRanges`/`derivedRanges`/`collectNumberSources` 同一组、外加 `copyShifted` 另一条臂），属于
+预热流量本身在 CPU 抢占下被 C2 延后编译，不是请求带来的形态翻转。
+
+残留全部在 install 期（1.4 s / 2.2 s 的 `numberRanges` / `derivedRanges` / `collectSources`），即
+预热循环自身的编译过程，不在请求路径上。
+
+### 一个不能消除的残留（记录在案）
+
+`java.util.ArrayDeque.isEmpty()` 本身仍会在第一个 scope 打开时作废一次：启动期它的答案**永远**是
+true，C2 据此折叠 `head == tail`。有界/无界 deque 都一样（最小复现 `docs/examples/DequeFlip.java`）。
+这与第十～十六轮的 `null_assert` 不同：那条在**我们自己**的方法里，可以改结构消掉；这一条在 JDK
+的 `ArrayDeque.isEmpty` 里，结构上唯一能改的是"让栈永不为空"，而栈在无请求时本来就是空的。预热
+交错能把它从请求窗口推到 install 期，但消不掉它本身。它是 JDK 的错误概要方法，每次调用 ~1 ns，
+不在我们要压的成本里。
+
+### 附带的、不属于 JIT 的问题：native hook 层的陈旧 `cd`
+
+复测过程中 `FirstRequestLatencyProbe` 间歇性 `SIGSEGV`（`FileSystemWatchService` 在
+`LinuxWatchService.inotifyRmWatch`）。A/B 结论：
+
+| 版本 | 崩溃次数 |
+|---|---:|
+| 完整构建（`NativeBridge` 载入 `.so`） | 2 / 8 |
+| 同一构建、`NativeHookActivator.install` 直接返回 false（`.so` 不载入） | 0 / 8 |
+| 同一构建、`.so` 载入但 C 侧不开 `NativeMethodBind` 事件 | 0 / 8 |
+| 删掉 `/tmp/weaver-girl-native-*.so`（强制重抽最新产物） | 0 / 10 |
+
+即：**不是本轮 taint 改动引起的**，而是 `NativeBridge.extract()` 用固定路径
+`/tmp/weaver-girl-native-<name>.so` 覆盖写出，构建期间（或与其它会话共用 `/tmp` 时）可能留下了与
+新 JVM 不匹配的库里被 `System.load`。删掉后重新抽取即不再复现。另有两次崩溃是
+`SIGSEGV ... si_addr: 0x10a0`（`inotifyRmWatch` 的 JNI 调用经 libffi 闭包），与上面同一现象。建议
+后续把抽取路径改为带内容哈希的临时文件（本轮只记录，不改代码）。
+
+## 第二十三轮：把 callback 改成绑定 MethodHandle，实测换 hook 的作废数与稳态成本（2026-12-15）
+
+第 22 轮提出两条改进，本轮实现了第一条（callback 走绑定 `MethodHandle`），并给出实测。
+
+### 设计实验：四种分发形态，同一个共享调用点（`/tmp/handleswap/Shapes.java`，dontinline 还原真实形态）
+
+| 形态 | 换实现（swap）时共享调用点是否作废 |
+|---|---|
+| A 直接 `Consumer` 字段（现状，第 22 轮） | `class_check ×4`（+ 第二次 swap 再 ×4） |
+| B 把 lambda 换成**静态方法引用** | **同样 `class_check ×4`**——方法引用与 lambda 是**不同的 lambda 类**，换实现照旧增加一种接收者类型 |
+| C 一个共享类 + 按 id 查表 | 作废从 `Site.before` 转移到共享类自己的 `accept` 里（`class_check ×4`），只是换了个地方 |
+| D 绑定的 `MethodHandle`（`bindTo` 一次，调用点固定） | **共享调用点不作废**，只有 `Invokers.checkCustomized`（JDK 自适应路径的 1–2 行） |
+
+结论：**`static` 方法引用并不能解决**（用户问题里"改成 static 方法引用"这一条被证伪）。有效的是
+D：把"变化的类型"从本类的常量池里移除——调用点 `handle.invoke(…)` 的接收者类型永远是
+`MethodHandle`，换实现是**重绑一个句柄**，不是一个能被调用点观察到的新类型。
+
+### 落地（`BuilderInterceptors`）
+
+`BeforeCallbackInterceptor` / `AfterCallbackInterceptor` / `OnExceptionCallbackInterceptor` /
+`FinallyCallbackInterceptor` 的 `callback` 字段从 `Consumer<MethodInvocation>` 改为
+`CallbackDispatch`（同一个具体类）：构造时把 callback 交给
+`MethodHandles.lookup().findVirtual(Consumer.class,"accept",(Object)Void).bindTo(callback)`，调用时
+`handle.invoke(invocation)`；绑定失败（理论上）回退到直接 `accept`，钩子永不静默失效。
+
+**一个必须记下的坑**：`invokeExact` 在这里是错的。字段是 `MethodInvocation`、句柄签名是
+`Object`，静态类型不匹配时 `invokeExact` 会被路由到通用调用器——实测 `SwapCostProbe` 稳态从
+447–493 ns/call **塌到 1050–1232 ns/call**。改成 `invoke`（自动适配）后回到 439–548。Java 8 目标
+下没有 `privateLookupIn`，`Consumer.accept` 是公开方法，用本类的 `lookup()` 即可。
+
+### 实测（`SwapCostProbe`，同进程 3 次；基线 237–292 ns/call）
+
+| 编辑 | retransform | 目标方法作废 | **我们的方法作废** | 第 1 个 200k | 第 2 个 200k |
+|---|---:|---:|---:|---:|---:|
+| edit1 首次插切点 | 1 | 0 | 0 | 765–916 | 392–494 |
+| edit2 加第二个 hook | 0 | 0 | **4**（全是 `InterceptorHolder` 冷路径，见下） | **387–477** | 383–491 |
+| edit3 换 hook 实现 | 0 | 0 | **0–1**（只剩 `cacheFor` 的 1 次） | **490–602** | 462–573 |
+| 稳态 | — | — | — | — | **439–548** |
+
+（5 次运行汇总；逐次一致性的关键数字：edit2 的"我们"作废恒为 4、edit3 恒为 0–1、目标方法恒为 0。）
+
+和改动前对比：
+
+| 指标 | 改动前（第 22 轮） | 改动后 |
+|---|---|---|
+| 换实现（edit3）时我们的作废 | 5（`BeforeCallbackInterceptor.before` ×5） | **0–1** |
+| edit2 首个 200k | 844–886 ns/call | **376–477** |
+| edit3 首个 200k | 578–772 | **457–602** |
+| 稳态 | 447–493 | **439–548**（不变，2 次运行同量级） |
+
+edit2 剩下的 4 个是 `InterceptorHolder` 的**冷路径**：注册使 `SITE_SERIAL` 自增，站点缓存失效，
+下一次调用走一次 `cacheFor → plan → dispatchFor → publishSiteCache`，这四个方法平日在稳态里**不
+被执行**，它们只是在"第一次重新执行"时被重编。它们不在每请求的热路径上，也不随调用次数放大。
+
+## 第二十二轮：「换 Hook 逻辑不重织」≠「零回退」——回退转移到了我们自己的分派路径（2026-12-15）
+
+第 7 节的判据 A/B（同一方法加 hook、换 hook 实现后目标方法 0 次 `made not entrant`）**只统计目标
+方法**。本轮把统计口径放大到"编辑窗口里所有方法的作废"，结论需要更正一句：
+
+> **同一方法上换 Hook 实现确实不再重织（0 次 retransform），但 JIT 会作废我们自己的分派方法**——
+> 这是方法级的回退，不是类级，但它真实存在。
+
+### 机制
+
+1. 不重织的根据是**内联计划指纹**：`MethodWeaver.Plan` 的 `(methodName, descriptor, hookOwner,
+   mode, hookNames)` 不变就不提交。计划里**不含拦截器身份**，因为织进去的代码是"调用时去 registry
+   查"，所以换 hook 实现、加第二个 hook 都不改字节码。`-XX:+PrintCompilation` 里
+   `Retransformed … newly-matching classes` 只在 edit1 出现 1 次，edit2/edit3 为 0——这一半是
+   正确的。
+2. 换实现带来的**唯一**语义变化是：`InterceptorHolder.ClassPlan.dispatchFor(method)` 返回的
+   `DispatchView` 里，`definitions[i].getInterceptor()` 指向了**另一个 `Interceptor` 实现**。
+3. `InterceptAdvice.enterWithView` 里那一行 `def.getInterceptor().before(invocation)` 是
+   `invokeinterface`。C2 按"这个接收者类型只见过一种实现"做了投机；换实现后同一个调用点变成
+   **两种以上**（`class_check`，`maybe_recompile`），随后被重编。最小复现（无 agent）：
+
+```java
+Holder h = new Holder(x -> x + 1);          // 热了 3 秒，run() 里的 applyAsLong 是单态
+h.op = x -> x + 2;                          // 只换一个 lambda
+// → LambdaSwap$Holder.run (J)J  trap_bci=5  class_check  x4
+```
+
+同一行代码、同一份字节，没有任何 retransform。**所以"换 hook 逻辑的代价"是真实存在的，
+只是它落在 `BeforeCallbackInterceptor.before` / `BeforeCallbackInterceptor.accept` / `cacheFor`
+这些方法上，而不是目标业务方法上。**
+
+### 实测（`SwapCostProbe`，同进程，目标已 C2，基线 236 ns/call）
+
+| 编辑 | retransform | install | 目标方法作废 | **我们分派路径被作废** | 第 1 个 200k 调用 | 第 2 个 200k |
+|---|---:|---:|---:|---:|---:|---:|
+| edit1 首次插切点 | **1** | 83 ms | 0（窗口内）| 0 | 869 ns/call | 447 |
+| edit2 加第二个 hook | **0** | 26 ms | 0 | **5**（`BeforeCallbackInterceptor.before` ×4、`cacheFor` ×1） | **844** | 524 |
+| edit3 换 hook 实现 | **0** | 20 ms | 0 | **5**（`BeforeCallbackInterceptor.before` ×5） | **651** | 536 |
+| 稳态 | — | — | — | — | — | 493 |
+
+（上表 3 次运行：edit2 `install_us` 24–31 ms、`first200k` 609–886、`second200k` 398–524；
+edit3 `install_us` 19–25 ms、`first200k` 578–772、`second200k` 447–552；基线 236–244、
+稳态 447–493。波动主要来自这台机器上并行的其它会话，量级可信，单值仅供参照。）
+
+（`edit1` install 78–83 ms 是把类和 hook 一起装上；`edit2/edit3` 的 20–26 ms 是注册 + 缓存重建，
+不含 retransform。`first200k` 明显高于 `second200k`：第一个窗口吞掉了分派方法的 C1→C2 重编。）
+
+### 为什么这仍然算"设计正确"，而不是 bug
+
+- 业务方法一个字节都没变，它的 C2 机器码**没有被作废**（判据 A/B 统计的就是它，那部分成立）。
+- 被作废的是**通用的分派壳**（每类一份、与具体业务方法无关）。它在被重编的同一时刻仍在服务，
+  并且重编之后（第 2 个窗口）回到稳态。
+- 这是一次性的重编译，不是持续的抖动；即便一周换 100 次 hook 逻辑，也仍然是 100 次
+  `class_check` 重编，不会累积成"每秒都在回退"。
+
+### 三条可以做的改进（本轮未实施，单独评估）
+
+1. **把 callback 索引化**：`BeforeCallbackInterceptor` 的 `before()` 里 `callback.accept(...)`
+   是 `invokeinterface`。给 callback 配一个 `static final` 版本的方法句柄（或把 lambda 折成
+   `static` 方法引用 `Name::before`），C2 看到的就是 `invokestatic`，换实现只改一块常量区而不是
+   换一套类型——这个投机就消失。代价：每个 builder hook 一次方法引用重绑定。
+2. **换实现时不动 dispatch view**：给每个 definition 一个"实现版本号"，实现变了只换版本、不
+   重建 `DispatchView`，这样 `dispatchFor` 不会因新对象而被多于一种类型观察到（`cacheFor` 的
+   `class_check` 同理）。
+3. **接受它**：这是**方法级、一次性**的重编，量级（200k 窗口 +0.4–0.6 ns/call 平均）比首次插
+   hook 的类级作废小一个数量级；如果产品目标是"业务方法不回退"，那么现状已经满足；把判据从
+   "一律 0 作废"改成"目标方法 0 次、分派壳 ≤5 方法且一次性"，才与实际相符。
+
+## 第二十一轮：运行期「首次插入 Hook」到底解决到什么程度（2026-12-15 实测）
+
+先把问题钉死：**JVM 已在跑、目标方法已 C2、此时定义一个新切点落到该方法上**。这是第 8.5 节
+写明的"未解"那条。本轮用三个探针重新量化，结论分三层。
+
+### 1. 必然作废：一次 `retransformClasses` 会作废**整类**，兄弟方法也连坐
+
+原生最小复现（`/tmp/firsthook/RetransformSibling`，无 agent）：`fixture/Pair.business()` 跑热到
+C2，transformer 只改 `Pair.other()` 一个方法，然后 `retransformClasses(Pair.class)`。
+`-XX:+PrintCompilation`：
+
+```
+# business 41 bytes，C2：
+291  360       4       fixture.Pair::business (41 bytes)
+# retransform 之后（business 的字节一个都没改）：
+4282  359 %     4       fixture.Pair::business @ 11 (41 bytes)   made not entrant
+4282  360       4       fixture.Pair::business (41 bytes)       made not entrant
+4301  550       3       fixture.Pair::business (41 bytes)   # C1 重编
+```
+
+即便 transformer 返回 `null`（`-Dnoop=true` 对照组），`business` 同样作废。**所以"只改 other、
+business 不受影响"是不成立的**；这是 JVM 的作废单位（类）决定的，任何工具侧方案都绕不开。
+
+### 2. 真实引擎里的首次插 Hook：部署时间 + 恢复窗口（`FirstHookCost`，同进程 3 次）
+
+把 `business` 跑热到 C2（基线 250–300 ns/call，300 次 substring 一次调用），再 `install()` 一个
+`before` 钩子，随后连续 10 个 10 万次调用窗口：
+
+| 项 | 实测 |
+|---|---:|
+| `install_us`（含一次 retransform） | **67–99 ms** |
+| 第 1 个 10 万调用窗口 | 1065–1320 ns/call（基线 238–283） |
+| 第 2 个窗口 | 431–559 ns/call |
+| 第 3 个窗口 | 409–545 ns/call |
+| 第 4 个窗口 | 335–423 ns/call |
+| 稳态（钩子命中后） | **400–505 ns/call** |
+
+也就是说这一次编辑的代价是 **一次 ~80 ms 的同步部署 + 第一个 10 万次调用多付约 0.8 倍**，
+此后不再有回退，只是永久的钩子成本。**目标若为冷方法**（`-DwarmMs=0`，方法此前没被编译过），
+同样 90–92 ms 部署、同样"第一个窗口 1.1 µs/call"，与是否已 C2 无关——作废单位是类，热不热都一样。
+
+### 3. 跳过这次 retransform 的两个办法，以及为什么都不彻底
+
+**办法 A（延续第 8.5 节）：类被选中时就把所有方法织上（曾被否决，本轮重测）。**
+
+第 8.3 节否决"一把织上所有方法"时的数字是 **未命中方法每调用多付 ~39 ns**、被 hook 方法 194 ns。
+那组数字是在 **2026-12-09** 测的，而第 19 轮（2026-12-10，`dba06818`）用 `ldc Class` 把无命中调用
+从 772 ns 压到 3–5 ns——**否决所依据的那一半成本已经大变**。本轮用同样的织入方式重测：
+
+单次实测（`UnhookedCost2`，直接静态调用，12 轮取最优，12 轮后即稳态；词 "ns/call"）：
+
+| 形态 | 被 hook 的 `hot()` | 未命中的 5 个兄弟方法 |
+|---|---:|---:|
+| 无 agent（基线）  Wide | 18 | 18 |
+| 只织 `hot`（现状） Wide | 23 | 19 |
+| 全方法织入 Wide（61 → 加 7 个 plan） | 26 | **26**（比基线多 8，比现状多 7） |
+| 无 agent 基线  Fat（61 方法类） | 16 | 20 |
+| 只织 `hot` Fat | 22 | 23 |
+| 全方法织入 Fat（61 方法加 plan） | 26 | **27**（比现状多 4） |
+
+**结论：今天的代价是未命中方法每调用多付 ~4–8 ns，不是当年的 39 ns。** 代价仍有，但对一个纯转发
+方法的稳态成本（现状约 20 ns）来说大约是 +25%–40%，不是 3.3 倍。
+
+即使接受这个代价，全方法织入**也只消除了"同一类里新方法"这一种编辑**：命中一个**此前没被选中
+的类**（插件新装、类刚进视野）仍然要 retransform 一整类；这是第 8.5 节那组矛盾里剩下的一条边，
+本轮不触碰。
+
+### 4. 所以"运行期首次插 Hook"现在到底能不能解决
+
+| 想达到的效果 | 现状 | 能否做到 |
+|---|---|---|
+| 首次插 Hook **完全零作废** | ❌ 一次 retransform，整类作废（本第 1 节实测） | ❌ JVM 合约，无法消除 |
+| 在同一类里**后续再加** Hook / 换实现零作废 | ✅ 0 次（第 7 节判据 A/B） | ✅ 已实现 |
+| 首次插 Hook 的代价**可预期、可控** | ✅ 一次 ~80 ms 部署 + 1 个 100k 窗口的恢复；稳态 400–505 ns/call | ✅ 可接受，但不是 0 |
+| 首次插 Hook **不拖累兄弟方法** | ❌ 整类作废，兄弟方法一并变慢 | ⚠️ 唯一路径是全方法织入 |
+
+**所以准确的说法是：运行期首次插 Hook 不可能做到零 JIT 回退，但已经把一个"无法预估的尖峰"
+变成了"确定的一段：~80 ms 部署 + 第一段流量最多 1.3 µs/call，之后回到稳态"，并且可以靠
+`agent.batch()` 把多次编辑合并成一次。要真正消除首次作废，唯一的结构性方向是"全方法织入"，本轮
+重测显示代价已降到 ~4–8 ns/call 未命中方法，**是否值得做是一个产品取舍，不是技术不可能**。
+
+### 5. 记录一个与 JIT 无关、但会误判为"回退"的现象
+
+复测中 `-Xlog:deoptimization=debug` 对 `retransformClasses` 的作废**不出现在该日志**里——只在
+`-XX:+PrintCompilation` 的 `made not entrant` 行里可见（第 1 节的对照实验）。另有三次 JVM
+`SIGSEGV`（`LinuxWatchService.inotifyRmWatch`）来自 `/tmp/weaver-girl-native-*.so` 被并发构建覆盖
+（删掉该文件后连续 8 次无崩溃，`-Djava.io.tmpdir` 隔离后同样 0/8）。两者都不属于"运行期首次插
+Hook"问题本身，但都会让复测者把别的现象误算进来。
+
+## 第二十四轮：更边界的四个 case（2026-12-15 实测）
+
+本轮不再找"新能力"，而是专门去找**现有规则没覆盖的边**。四个都有结论，其中两个是**真缺陷**（未修）。
+
+### 边界 1：同一方法上注销两个 Hook 中的一个 —— 不重织（正确）
+
+`EdgeCasesProbe`：在已热的 `business` 上装两个 hook（第二个 plan 不变、0 次 retransform），再
+`unregister` 一个：**0 次 Retransformed**，剩下那个 hook 照常 100000/100000 命中，窗口
+1278 → 550 ns/call（第一个窗口含分派壳重编，第二个回到稳态）。
+
+结论：**计划缩小但仍有 plan 时不"减少织入"是正确的**——多织进去的那段壳服务于"将来任何定义"，
+卸掉只会换来一次作废。
+
+### 边界 2：注销**全部**定义 —— 类永久保持织入形态（**真缺陷，已修**）
+
+`UnregisterProbe`（5M 次调用取平均）：
+
+| 阶段 | ns/call | 钩子命中 |
+|---|---:|---:|
+| baseline（从未织入） | **230** | 0 |
+| 装 1 个 hook | 393 | 5,000,000 |
+| `unregister` 最后一个定义后 | **279** | **0** |
+
+且全程 `Retransformed` = **1**（只有最初那次）；注销后 registry 定义数为 0，钩子确实不再触发，
+但每次调用仍多付 **~49 ns/call（+21%）**——织入的 `methodEnter → dispatch → NOTHING` 空跑壳
+永久留在字节码里。
+
+**根因（代码可确认，且不止一处）**：
+
+1. `registry.unregister(name)` 只让快照失效（reload hook 里只有
+   `InterceptorHolder.invalidateSnapshot()`），**没有任何调用方会重织**——builder 的 `install()`
+   才会；直接 `registry.unregister` 不会。插件卸载走的就是这条路径。
+2. 即使走到了 `retransformNewlyMatching`，它在 `matching.isEmpty()` 时 `continue` 掉该类，
+   永远不把它提交给 JVM。
+3. 而 `retransformClasses` 交给 `transform` 的是**当前（已织入）字节**，所以"返回输入不变"
+   还原不出来；要还原必须拿到**定义时的原始字节**。
+
+**修复**（三处改动）：
+
+- `SelfTransformer` 在**定义路径**上保存原始字节（`ORIGINAL_BYTES`，上限 4096 类），并提供
+  `restore(Class[])`：对"无 plan 且有快照"的类按原始字节渲染，其余照常。还原成功的类同时从
+  `WOVEN_CLASSES` 移除并计入一次计数（否则下一次扫描会再提交它）。
+- `WeaverTransformer.retransformNewlyMatching` 增加 `toRestore` 批次：上次织过、这次没有任何定义
+  匹配的类走 `restore`，其余仍走普通 `toRetransform`（"计划缩小但还有 plan"的类**不**进这一批，
+  保持边界 1 的语义）。
+- `DefaultInterceptorRegistry` 的 reload hook 在 `WeaverGirl` 里接通重织
+  （`applyPendingRendererChange`），并在 `unweave()` 期间抑制（否则 registry 清空会再触发一次，
+  让第二次 `unweave()` 返回 1）；`WeaverGirlBootstrapTest` 抓到了这一点。
+
+**修复后实测**（`UnregisterProbe` 3 次）：`unhooked` 从 279/302 降到 **239–264**，与 baseline
+232–269 同量级；`-XX:+PrintCompilation` 里还原后编译的是 **41 bytes** 的原始字节码；每次注销恰好
+**1 次** `Un-weaved 1 classes`。回归 `WeaverGirlBootstrapTest`（21 项）与新增的
+`WeaverTransformerUnweaveTest.removingTheLastDefinitionRestoresTheClass`（3 项）全过，三模块
+1103 + 1607 + 267 项 0 失败。
+
+**取舍说明**：原代码注释写着"类丢失所有匹配定义时保持字节，避免一次作废"，这是有意的选择。
+改为还原的代价是**注销时一次整类作废**，收益是不再让每次调用永久多付 ~50 ns。对"插件禁用/卸载"
+这个低频事件，交换成立；对高频反复注册/注销，应包在 `agent.batch()` 里合并。
+
+### 边界 3：同一类里新增一个方法 —— 必须重织一次（预期内）
+
+`EdgeCasesProbe` 的 `edit3-growth`：`Retransformed 1 newly-matching classes`，与第 21 轮一致。
+这是第 8.5 节写明的"JVM 合约"条目，非新发现。
+
+### 边界 4：一次注册命中 20 个已加载类 —— 合并成 **1 次** retransform 调用（正确）
+
+`BulkAttachProbe`（20 个 `probefixture.bulk.Bulk0..19`，先各自跑热，再
+`interceptClassPattern("probefixture.bulk.Bulk.*")`）：
+
+```
+Retransformed 20 newly-matching classes      ← 1 行日志 = 1 次 retransformClasses(20)
+bulk_install_us=95–105 ms
+hook hits after 20 calls = 20
+```
+
+- `-XX:+PrintCompilation` 里这 20 个类各出现 **2 条** `made not entrant`（C1 + C2，共 40 条）——
+  作废是每类独立的，和"1 次 API 调用"不矛盾：JVM 一次调用批量处理 20 个类。
+- **`-Xlog:deoptimization` 里 0 条**——再次确认保留这个判据只能靠 `PrintCompilation`。
+- 95–105 ms 是 20 个类一起重织的固定开销量级（约 5 ms/类），与第 21 轮的 32 类 4–5 ms 同量级。
+
+### 一个探针层面的坑（与引擎无关，但会误导人）
+
+第一版 `BulkAttachProbe` 用 `agent.intercept("probefixture.bulk.Bulk*")` —— 这是**精确名** API，
+`*` 不是通配符（正则里 `*` 只作用于前一个字符 `k`），于是 20 个类一个也没命中、`hook hits=0`。
+**"注册成功 ≠ 织入成功"**：日志里 `Registered interceptor` 照常打印。要按模式匹配必须用
+`interceptClassPattern(regex)`（`Bulk.*`）。这与第十七轮记录的"目标类放在 agent 自身包里导致
+钩子注册成功但从不触发"是同一类误判，值得作为第 4 条诊断信号补进 runbook。
+
+
+## 第二十五轮：ASM Hook 点的形态兼容矩阵（2026-12-15）
+
+底座已有 30+ 个指令级 weaver（call/field/switch/monitor/instanceof/算术/数组/`invokedynamic`…），
+指令覆盖面很宽。真正的兼容缺口不在指令上，而在**形态**上：同样是"一个普通方法"，编译器生成的
+lambda 体、接口静态方法、桥方法对引擎来说是不同的结构。本轮写了一个形态矩阵
+（`ShapeMatrixProbe` + `probefixture/shapes/Shapes`），逐个实测"能否注册、调用后钩子是否真触发"。
+
+### 测量方式
+
+每个形态：注册切点 → **调用 3 次** → 记录 `calls` 与 `hits`。只看 "hits=1" 分不清"每次调用命中"
+还是"注册时命中一次"，所以必须让 `hits == calls`。
+
+### 结果：14 个形态，全部通过
+
+| 形态 | 说明 | 实测 |
+|---|---|---|
+| bridge-method | 泛型子类经编译器生成的桥方法 | 3/3 |
+| default-method | 接口默认方法经实现类调用 | 3/3 |
+| enum-method | 枚举上的普通方法 | 3/3 |
+| enum-valueOf | 枚举的合成静态方法 `valueOf` | 3/3 |
+| record-accessor | record 风格访问器 | 3/3 |
+| record-toString | 生成的 `toString` | 3/3 |
+| synchronized-inst | `synchronized` 实例方法 | 3/3 |
+| synchronized-stat | `synchronized` 静态方法 | 3/3 |
+| inner-class-method | 内部类方法 | 3/3 |
+| constructor | 构造器链（`this(…)` 两个重载都织） | 6/3（正确：2 个重载各命中一次） |
+| **lambda-body** | `lambda$…` 合成方法 | **修复前 0/3，修复后 3/3** |
+| static-generic | 泛型静态方法 | 3/3 |
+| **interface-static** | 接口的 static 方法（Java 8+） | **修复前 0/3，修复后 3/3** |
+| proxy-behind | JDK 动态代理转发到的真实实现 | 3/3 |
+
+（探针里"record"是一个 Java 8 源级别可编译的同形类——本模块测试按 `-source 8` 编译，真正的
+`record` 不能出现；引擎关心的形态（生成访问器 + 生成的 `toString`）是一致的。）
+
+### 找到并修复的两个真缺口
+
+**缺口一：lambda 体被当作编译器脚手架过滤掉。** `SelfWeavePlanner.appendMatchingMethods` 原先
+对 `isSynthetic() || isBridge()` 一律 `continue`。桥方法确实该跳过（同名重载会重复命中），合成
+访问器也确实该跳过，但 **lambda 体是应用自己的代码**——`@Bean` 工厂、`CompletableFuture` 回调
+跑的正是它。`javac` 把 lambda 体命名为 `lambda$<enclosing>$<n>`（JVMS 4.7.8），任何访问器都不用
+这个前缀。修复：只豁免这个名字前缀，其余 synthetic 仍跳过。
+
+**缺口二：接口整体不可选。** `plansForLoaded` 原先 `loaded.isInterface()` 直接返回 null。这条
+规则的本意是"抽象/默认方法没有方法体可织"，但把**有方法体的 static / private 方法一并排除了**
+——Java 8 起接口可以有 `static` 方法，框架的静态工厂、`Comparator` 辅助方法就是这种形态。
+修复：去掉整类排除，按方法逐个决定——planner 的循环本来就只给有方法体的方法生成 plan，抽象与
+默认声明自然不贡献。
+
+### 顺带修掉一个反复干扰复测的稳定性问题
+
+`NativeBridge.extract()` 原先把库写到固定路径 `/tmp/weaver-girl-native-<name>.so`。同一台机器上
+两个 JVM（并行测试、重部署、两个 agent）会写同一个文件，后写入者覆盖前者的映射，VM 在下一次
+native 调用时 `SIGSEGV`——本轮复测中它两次打断全量测试（崩在
+`UnixFileSystem.createDirectory0` 与 `inotifyRmWatch`）。
+
+修复：抽取路径**按内容寻址**（SHA-256 前 16 位十六进制进文件名），先写私有临时文件再 rename 到
+目标；已有同长度同内容的文件直接复用。验证：**4 轮 × 2 个 JVM 并发，8/8 全部正常退出**，`/tmp` 下
+只留一份 `weaver-girl-native-1252227ea3410e1b-…so`。
+
+### 回归
+
+- 新增 `ShapeSelectionWeavingTest`（3 项）：lambda 体可选、接口 static 可选、对抽象接口方法注册
+  切点不破坏引擎（负向）。
+- 形态矩阵探针 `ShapeMatrixProbe` 入库，fixture `probefixture/shapes/Shapes` 入库。
+- 全量：`api` 1103、`core` 1611、`weave` 267，**0 失败**，无 VM 崩溃。
+
+
+## 第二十六轮：非 Java JVM 语言的形态兼容（Kotlin / Scala / Groovy / Clojure，2026-12-15）
+
+靶场（open-iast-taint-bench）新增 `PolyglotCases`：11 个 case，Kotlin 5 + Scala 4 + 2 个控制组，
+**全部 COVERED**。过程中修掉 1 个传播缺口和 1 个必现崩溃。
+
+### 引擎形态矩阵（本仓库 `ShapeMatrixProbe` 之外的独立探针）
+
+| 语言 | 形态 | 结果 |
+|---|---|---|
+| Kotlin | 属性 getter/setter、普通方法、`@JvmStatic` 伴生转发、Companion 实例方法、object 单例、data class 方法/`toString`/`copy`、`copy$default`、suspend 函数、inline 函数体 | 12/12 |
+| Scala | 属性 getter/setter、伴生静态转发、`MODULE$` 实例方法、case class 方法/`toString`/`apply`、trait 默认方法 | 9/9 |
+| Groovy | 普通方法、属性访问器、`@CompileStatic` 静态/实例方法 | 5/5 |
+| Clojure | fn 的 `invoke`（IFn 分派）与 `invokeStatic` | 2/2（见下） |
+
+### 传播缺口：`java.util.regex.Matcher.replaceAll` 未被覆盖（已修）
+
+Scala 的 `Regex.replaceAllIn(CharSequence, String)` 字节码只有一句
+`pattern.matcher(in).replaceAll(repl)`。`String.replaceAll` 早已被 hook，但 **Matcher 形式没有**，
+所以一个经过 Scala Regex 清洗的值到达 sink 时是干净的（`sc-regex` 最初 GAP）。
+
+修复：新增 `PatternTransformer`（记录 `Pattern.matcher(CharSequence)` 的输入到当前 scope）与
+`MatcherTransformer` + `MatcherReplaceAdvice`（在 `replaceAll`/`replaceFirst` 出口用记录的输入
+`propagateTransform` 到结果）。`Matcher.input()` 是 Java 9+，织进 JDK 类的 advice 不能依赖它，
+所以改为在创建时记录——这也让 Kotlin 的 `Regex.replace` 和 Java 的
+`Pattern.matcher(x).replaceAll(...)` 同时受益。修复后 `sc-regex` 3/3 轮 REPORT。
+
+### 双计数：跨方法转发的逻辑调用（新增去重能力）
+
+Clojure 的 fn 编译成 `invoke(Object)` 委托 `invokeStatic`；Scala 伴生对象是
+「静态转发 → `MODULE$` 实例方法」。一个定义若同时匹配两层，**一次逻辑调用会触发两次**。
+
+新增 `SelfWeaveHooks` 路径上的同线程帧去重（`InterceptorHolder.pushCallFrames/popCallFrames`）：
+一个定义已在本线程的调用链上活跃时，内层不再触发。实测
+`intercept(...).anyMethod()` 匹配 fn 的两个方法：默认 **3 次调用 3 次命中**，
+`-Dweavergirl.interceptor.dedup=false` 恢复为 6 次。去重只放在引擎织入路径（enter/exit 必然成对），
+不放在共享 advice，否则「只调 enter 不调 exit」的调用会让帧永久泄漏（`InterceptAdviceTest`
+正是这种形状）。
+
+### 必现崩溃：native 分派器未检查 `GetEnv` 失败（已修，最关键）
+
+`NativeBridge` 的 libffi 分派器：
+```c
+JNIEnv *env = NULL;
+(*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_8);   // 返回值未检查
+jlong version = registryVersion(env);                   // env 可能为 NULL
+```
+当 native 方法从 **VM 内部路径**被调用（构造栈帧 `StackTraceElement.initStackTraceElements`、
+类加载器解析），线程没有 JNIEnv，`env` 为 NULL，下一次 JNI 调用就在
+`si_addr≈0x10a0` 上 SIGSEGV。靶场里表现为**每轮第一个 polyglot case 必崩**——collector 在
+`onFinding` 里取调用栈，正好走到那条 VM 内部路径。
+
+修复：`GetEnv` 失败时直接 `ffi_call` 原始实现并返回（没有 JNIEnv 就无法观测，但方法必须照常执行）。
+修复后**连续 3 轮 × 11 case，0 崩溃、0 HTTP 错误**。
+
+### 回归
+
+- 新增 `ForwardingDedupWeavingTest`（转发去重）、`ShapeSelectionWeavingTest`（lambda 体 / 接口静态方法）。
+- 全量：`api` 1103、`core` 1613、`weave` 267，**0 失败**。
+- 靶场：`PolyglotCases` 11 个 case 连续 3 轮 11/11。
+
+### 踩到的坑（靶场）
+
+1. **`target/dependency` 残留旧版 stdlib**：`kotlin-stdlib-jdk7/jdk8-1.6.20` 与 `1.9.25` 混用，
+   以及陈旧的 `scala-library-2.13.12`。`copy-dependencies` 不清理旧文件，必须 `rm -rf` 后重建。
+2. **验证脚本的 tag 被用例自身改写**：`sc-regex` 用 `[0-9]` 清洗，带数字的 tag 被改写成
+   `zz`，`tag in findings` 判定失效——用纯字母 tag 才测得准。设计 case 时要保证
+   "负载经用例变换后仍可辨认"。
+
+
+## 第二十七轮：字符串/正则切点的单次成本，与调用点捕获的惰性化（2026-12-16）
+
+### 一、IAST 场景下字符串切点的真实成本（`StringHotProbe`，1M 次取最优）
+
+| 操作 | 无 agent | agent 无 scope | agent 有 scope | 放大 |
+|---|---:|---:|---:|---:|
+| `substring` | 0 | 34 | **140 → 102** | ∞ |
+| `indexOf` | 2 | 14 | **34 → 22** | 17× → 11× |
+| `replaceAll` | 230 | 555 | **1231 → 725** | 5.4× → 3.2× |
+| `split` | 39 | 175 | **321 → 291** | 8.2× → 7.5× |
+| `+` 拼接 | 2 | 90 | **226 → 156** | 113× → 78× |
+| `replace` | 11 | 103 | **230 → 176** | 21× → 16× |
+
+（箭头左侧是本轮优化前，右侧是优化后。）
+
+### 二、三处优化
+
+**1. `lookup` 的单 scope 快速路径（最大收益）**
+
+原实现每 scope 查三次 `IdentityHashMap`（`marks` / `interned` / `vias`），而 `interned` 与
+`vias` 只服务于 intern 与流载体这两个罕见形态。单 scope（一个请求线程、无嵌套 filter）是绝对主流，
+现在先只看 `marks`：命中再走完整合并，未命中且 `interned`/`vias` 都为空时**直接返回 null**，
+不再分配 `merged`。
+
+**2. `propagateSubstring` 在 clean 值上零分配**
+
+原本无条件 `new ArrayList` 再交给 `copyShifted`，clean 值（请求里绝大多数 substring）产出一个
+被 `setRanges` 丢弃的空表。改为先 `hasAnyMark(source)`：未命中直接返回。`trim`/`replace` 早已
+这么做，`substring` 是漏掉的那条热路径。
+
+**3. `rememberMatcherInput` 是上一轮引入的性能杀手（JFR 定位）**
+
+`-XX:StartFlightRecording=...settings=profile` 在 scoped 模式下采样，**70 个样本里 69 个**落在
+`rememberMatcherInput → IdentityHashMap.put → resize`：上一轮为 Scala Regex 加的
+`Pattern.matcher` 记录，对**每一个** matcher 入表，而请求里绝大多数 matcher 建在 clean 文本上。
+修：只在输入 `hasAnyMark` 时记录，并给每个 scope 一个 256 条的上限（超出清空，等价于"未记录"）。
+
+修复前后对比（`replaceAll` 1231 → 725，−41%；`+` 226 → 156，−31%；`indexOf` 34 → 22，−35%）。
+profile 里 `rememberMatcherInput` 完全消失，热点摊平到 `lookup` / `copyWhole` / `collectSources`。
+
+### 三、调用点捕获：从"每次捕"改成"惰性捕"（`CallerCostProbe`）
+
+现状：`tracksCallSite` 为真的定义，**每次调用**都 `new Throwable().getStackTrace()`。
+
+本机实测（`/tmp/stackbench`，8 轮取最优）：
+
+| 形态 | ns/call |
+|---|---:|
+| 不捕栈（基线） | **2** |
+| `new Throwable().getStackTrace().length` | **777** |
+| `StackWalker.getCallerClass()` | **455** |
+| `StackWalker` 提前终止（skip+limit 1） | **940**（比不终止更慢） |
+
+提前终止没有意义——成本是**进入 walk 的固定开销**（safepoint + 建立 frame stream），不是逐帧。
+因此唯一的优化是**不调用**。
+
+落地：`MethodInvocation.requestCallerCapture(key)` 只记一个 boolean；`getCallerClass()` /
+`getCallerMethodName()` / `getCallerLineNumber()` / `hasCaller()` 的**首次**读取才触发
+`resolveCaller`（一次 walk，结果缓存到字段）。`InterceptorHolder` 的静态初始化里注册 resolver，
+这样**不经 `WeaverGirl.bootstrap`** 的用法（测试直接 `new WeaverTransformer`、平铺 classpath 的
+嵌入方）也能拿到。
+
+实测（同一方法、同一钩子，每模式独立 JVM）：
+
+| 模式 | ns/call |
+|---|---:|
+| 无 hook | 248 |
+| hook，不声明调用点 | 407 |
+| hook，**声明调用点但不读** | **436 → 与"不声明"同价**（惰性生效，只有一次 boolean 写） |
+| hook，**每次读 caller** | 一次 walk ≈ +455–780 |
+
+### 四、修掉两个由惰性化引入/暴露的缺陷
+
+1. **`hasCaller()` 必须先解析**：它原来只读 `callerClass != null`，惰性化后首次调用读到的永远是
+   `false`。`CallSiteTrackingIntegrationTest` 4/4 变红，修后 4/4 恢复。
+2. **agent 帧判定不能用 loader 单独判**：平铺 classpath（测试、嵌入方）里 agent 的 loader 就是
+   应用的 loader，每一帧都会被判成"agent 帧"，caller 恒为 null。改为
+   **命名空间前缀 AND loader 双重条件**——前缀是身份，loader 只用来排除复用同名的子加载器。
+
+### 五、回归
+
+`api` 1103 + `core` 1613 + `weave` 267，**0 失败**。
+
+
+## 第二十八轮：用 JMH 重测字符串切点，并找到 `String.substring` 的真实成本来源（2026-12-16）
+
+上一轮的探针有几处缺陷（JIT 折叠循环、volatile 写被提到循环外、计数器被优化掉）。本轮改用
+**JMH 1.37**（fork、warmup、统计、Compiler Blackhole），基准 `StringCutpointBenchmark`，
+参数 `scope ∈ {none, clean, marked}`。三个 scope 形态各跑 3 warmup + 5 measurement × 1 s。
+
+### 基线（JMH，ns/op，± 为 99.9% 误差）
+
+| 操作 | 无 agent | agent 无 scope | agent 有 scope（clean） | agent 有 scope（marked） |
+|---|---:|---:|---:|---:|
+| `substring` | 1.06 | **40.45 ± 8.9** | 117.90 ± 16.2 | 322.74 ± 54.0 |
+| `indexOf` | 2.08 | **16.16 ± 1.9** | 26.91 ± 1.9 | 111.00 ± 15.9 |
+| `replaceAll` | 240.23 | **597.31 ± 41.6** | 814.24 ± 94.9 | 1417.04 ± 427.1 |
+| `split` | 45.59 | **181.20 ± 30.5** | 324.44 ± 14.2 | 558.17 ± 83.5 |
+| `+` 拼接 | 16.52 | **108.50 ± 12.4** | 308.53 ± 26.0 | 718.00 ± 196.2 |
+| `replace` | 16.76 | **89.42 ± 10.8** | 193.54 ± 21.0 | 476.27 ± 80.5 |
+| `trim` | 33.83 | **191.90 ± 41.9** | 551.69 ± 92.1 | 1043.62 ± 140.3 |
+| `toCharArray` | 6.25 | **25.62 ± 3.6** | 66.63 ± 8.1 | 643.79 ± 36.1 |
+
+（`marked` 列的误差一度到 ±3081 ns，原因是基准在每个操作上产生新 String、scope 里的
+IdentityHashMap 无界增长。改成每 4096 次重开 scope（真实部署是一个请求一个 scope）后误差落回
+±36–140，上表是修后的数据。）
+
+### 关键发现：`substring` 在没有 scope 时也要 40 ns
+
+拆解（`ShellCost`，2M 次取最优）：
+
+| 片段 | ns |
+|---|---:|
+| `TaintBridge.hasScope()` | 1 |
+| `TaintBridge.tryEnter()` | 1 |
+| `TaintPropagation.propagateSubstring(...)` | 4 |
+| **`S.substring(0,4)`（已被织入）** | **40** |
+
+也就是说 helper 合计约 6 ns，**剩下 ~34 ns 是 `String.substring` 自身的织入形态**。
+
+对照实验把范围缩死：
+
+| 形态 | substring ns |
+|---|---:|
+| agent，**`taint=false`**（不织 String） | **0**（完全内联） |
+| agent，`taint=true` | **39** |
+| 手写薄壳再调 `S.substring` | 46（说明外层壳不是成本） |
+
+### 根因：`String.substring` 织入后是 163 字节，且被**反复作废 9 次**
+
+`-XX:+UnlockDiagnosticVMOptions -XX:+PrintInlining` 的判定：
+
+```
+java.lang.String::substring (163 bytes)   callee is too large
+```
+
+`-XX:+PrintCompilation` 里同一个方法反复：
+
+```
+46  C1 substring (58 bytes)  →  265  C1 made not entrant  →  546 C1(58) → 568 made not entrant
+```
+
+全程 `String::substring` 共 **9 次 `made not entrant`**，时间点全部落在**插件加载期**
+（`PluginJarScanner` 正在扫 jar 的那几秒）。`-Xlog:deoptimization` 里一条都没有——再次印证
+retransform 引发的作废只出现在 `PrintCompilation`。
+
+即：**taint 的 `String` 织入被插件加载期间的 `retransformNewlyMatching` 反复重织**，
+`substring` 永远停在 C1，永远无法内联进调用者，于是每次调用付 40 ns 的解释/C1 边界成本。
+
+### 这条为什么值得单独记
+
+它把前三轮的三条线索连成一条链：
+
+1. 第一轮：retransform 调用**本身**作废整类（与字节变没变无关）。
+2. 第十七轮：切点编辑不重织，靠计划指纹。
+3. 本轮：**taint 的 JDK 织入（`String`/`StringBuilder`/`Matcher`…）不在那个指纹体系里**——
+   它走的是另一条 AgentBuilder，插件加载的每次 reload 都会让它重新变换。
+
+要修的是：**JDK 织入只做一次，插件加载的重织不得波及 `java/lang/String` 这类 taint 目标**。
+方向（未实施）：taint 的 AgentBuilder 织入完成后，把 `java/*` 的 JDK 目标记入一个
+"taint 已织入、不再 retransform"的集合；或让 `retransformNewlyMatching` 跳过
+`TransformIgnorePolicy.isNeverRewritten` 已含的 `java/` 前缀（后者需单独评估，因为业务插件
+偶尔确实要 hook JDK 方法）。
+
+### 回归
+
+`api` 1103 + `core` 1613 + `weave` 267，0 失败。JMH 基准 `StringCutpointBenchmark`
+与 runner 入库，可用 `-Pbench -Djmh.include=StringCutpointBenchmark` 复跑。
+
+
+### 附：本轮踩到的构建坑（两次打断测量）
+
+**`~/.m2` 里的 `weaver-girl-weave-native` 是旧版**。只跑
+`-pl api,core,weave` 时，core 的测试从仓库取到的 `.so` 仍是**固定路径**
+`/tmp/weaver-girl-native-<name>.so` 的旧实现，而不是内容寻址的新实现；并行 JVM 互相覆盖，
+表现为 `UnixFileSystem.createDirectory0` / `InetAddress` 一类的 native SIGSEGV
+（`si_addr≈0x10a0`）。本轮的 JMH fork 与 surefire fork 都撞上了。
+
+修法不是改代码，而是**把 `weaver-girl-weave-native` 纳入 reactor**：
+
+```bash
+mvn -pl api,core,weave,weave-native test      # 不是 ...-pl api,core,weave
+```
+
+之后 `-pl api,core,weave,weave-native` 全量 3983 项 0 失败、0 VM crash。
+**记住：任何用 agent 的测试/基准，reactor 必须带 weave-native，否则测的是仓库里的旧 .so。**
+
+
+## 第二十九轮：更正第二十八轮的 `substring` 归因 —— 是第①类，不是第②类（2026-12-17）
+
+第二十八轮把 `String.substring` 稳态 40 ns 归因为"taint 的 JDK 织入不在计划指纹里，插件加载
+的每次 reload 都会把它重新变换，所以它永远停在 C1"。本轮用 `-XX:+LogCompilation` 直接读作废
+记录的**内联栈**，该归因不成立。
+
+### 一、作废的真实原因：第①类（profile 投机），不是重织
+
+`LogCompilation` 里那次 C2 版（`compile_id=4220`，163 字节）的作废记录：
+
+```
+<uncommon_trap reason='unstable_if' action='reinterpret' compile_id='4220' compiler='c2' level='4'
+               recompiles2='7'>
+  <jvms bci='8' method='java.util.ArrayDeque isEmpty ()Z' unstable_if_traps='8' overflow_recompiles='7'/>
+  <jvms bci='17' method='TaintBridge hasAnyMark (Ljava/lang/Object;)Z'/>
+  <jvms bci='19' method='TaintPropagation propagateSubstring (Ljava/lang/String;Ljava/lang/CharSequence;II)V'/>
+  <jvms bci='132' method='java.lang.String substring (II)Ljava/lang/String;'/>
+</uncommon_trap>
+```
+
+也就是说：**`ArrayDeque.isEmpty` 被内联进 `substring` 的 C2 机器码后，编译器把它编译成
+"恒为 false"（栈永远为空），第一个开了 scope 的调用翻掉它。** 这与第十七轮 `setRanges` 的
+`null_assert`、`hasAnyMark` 内的 `size()==1` 是完全同一种成因；和"retransform 让整类作废"
+（第②类，第二十四轮）不是一回事。
+
+### 二、重织确实存在，但它是另一条独立事实
+
+同一进程里 `-Xlog:redefine` 只看到 `java.lang.String` 一次 `redefined count=1`（0.66 s，taint
+自己的安装期），**插件加载期的 reload 没有重新提交 String**——自研引擎的重织筛选
+`mustNotRewrite` 把 `java/` 前缀整条挡住了（探针实测 `jdkWouldSubmit=0`）。所以
+第二十八轮那条"reload 反复重织 String"在自研引擎路径上**不成立**；它在 AgentBuilder 路径上
+才有理论风险，而那条路径在生产里不跑 JDK 织入。
+
+### 三、为什么开关对照看起来像"插件在重织"
+
+| 启动形态 | substring 作废次数 | 稳态 |
+|---|---:|---:|
+| 无 agent | 0 | 0.04 ns/call（逃逸分析完全消掉） |
+| taint=true，插件目录只有 taint jar | **5**（0.7–6 s） | **26–29 ns/call** |
+| taint=true，空插件目录 | 1 | 0（taint 晚到、未启动） |
+| taint=true，`-Dweavergirl.taint.noWarmup=true` | **3** | 28 ns/call |
+| 只装 taint（`TaintInstrumentation.install`，无引擎） | **5** | — |
+
+"插件目录"与"空目录"的差别**不是插件重织**，而是它改变了 taint 的安装时机与启动流量：
+空目录下 taint 插件注册得晚，探针在它织入前就跑完了。`noWarmup` 仍剩 3 次，说明作废不止
+预热一条来源。
+
+### 四、修复：预热必须放在启动路径的**最后**（已落地，2026-12-17）
+
+第①类的翻转发生在**首请求**，但根因不只是"预热没覆盖内联形态"，还有一个时序问题：
+`TaintBridgeBootstrap.install` 在 taint 自己的安装末尾做预热，而**插件加载还在继续**。
+插件扫描、框架适配产生的大量 `String`/`StringBuilder` 调用全是"无 scope"，足以让 HotSpot
+把内联进 JDK 方法的那份 `ArrayDeque.isEmpty` 重新折叠成恒真。预热精心铺好的 profile 被这些
+启动流量冲掉了。
+
+修法：`TaintInstrumentation.warmForTraffic()`（新公开入口）在 agent 把插件加载、attach 扫描、
+延迟扫描全部做完之后**再跑一次预热**（`WeaverGirlAgent.premain` 末尾调用）。预热从 install
+内部搬到最后一次观察点，才保证编译器看到的最后一个形态是"有 scope"。
+
+实测（`FirstRequest` 探针：静默启动 → 第一个请求开 scope，按请求到达时刻切分作废）：
+
+| 配置 | 首请求窗口内 `String::substring` 作废 |
+|---|---:|
+| 无末尾预热 | **2 / 2 / 2 / 2**（4 次运行，每次 2 次） |
+| 有末尾预热 | **0 / 0 / 0 / 0**（4 次运行全 0） |
+
+作废总数不变（安装期 5–8 次，发生在任何请求之前、不在用户感知路径上）；消掉的是**首请求
+那一段**。`TaintWarmupTest` 4/4、`TaintInstrumentationInstallTest` 2/2 通过。
+
+### 五、真正该修的另一件事
+
+1. **稳态 26–29 ns 不是 C1 的错。** 长跑 10 s 里 substring 只在 0.2–6 s 作废 3–6 次，之后
+   C2 版稳定，`PrintInlining` 显示调用方最终 `inline (hot)`。26 ns 是"被织入的 substring
+   无法再被逃逸分析消掉"的代价：未织入时可完全标量化（0.04 ns），织入后 advice 让结果必然
+   逃逸到一个可观测的数组/哈希路径上。要压它得换 advice 形态，不是修 JIT。
+2. **安装期的 5–8 次作废仍是第①类，但已在首请求之前消化完。** 见第四节：把预热搬到启动
+   路径最后，首请求窗口实测 4/4 次为 0。安装期残余发生在任何请求到达之前，不在用户感知路径上，
+   与第十七轮"install 期 deopt"的定位一致。
+
+### 五、结论
+
+- 第二十八轮"JDK 织入被 reload 反复重织"**撤下**，替换为本条：`substring` 的作废是第①类
+  `unstable_if`，在 `ArrayDeque.isEmpty` 被内联进它的 C2 机器码之后。
+- "JDK 织入只做一次"这个方向仍然对，但它的收益是**启动期更少重织**，不是"消掉稳态 26 ns"。
+- 稳态 26 ns 的真因是 advice 破坏了逃逸分析，归入第 28 轮的成本表，与 JIT 回退无关。
+- 本轮修复本身（`TaintInstrumentation.warmForTraffic` + agent premain 末尾调用）是第①类的
+  时序修正，不是重织方案；它对第②类（attach 后首次插 Hook）的上限没有任何改变。

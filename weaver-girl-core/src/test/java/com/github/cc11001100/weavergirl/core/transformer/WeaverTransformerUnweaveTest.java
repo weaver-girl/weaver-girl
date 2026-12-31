@@ -97,6 +97,64 @@ class WeaverTransformerUnweaveTest {
     assertEquals(0, transformer.unweave());
   }
 
+  /**
+   * Removing the last definition that selected a class must hand the class its original bytecode
+   * back. The woven entry/exit shell still runs on every call otherwise, and the advice fires
+   * nothing — a permanent per-call cost for a hook that no longer exists (measured ~49 ns/call on
+   * every call for the rest of the process; docs/jit-regression.md round 24).
+   */
+  @Test
+  void removingTheLastDefinitionRestoresTheClass() throws Exception {
+    Class<?> target =
+        new ByteBuddy()
+            .subclass(Object.class)
+            .name("wgreload.Target" + System.nanoTime())
+            .defineMethod("ping", String.class, net.bytebuddy.description.modifier.Visibility.PUBLIC)
+            .intercept(FixedValue.value("ok"))
+            .make()
+            .load(WeaverTransformerUnweaveTest.class.getClassLoader())
+            .getLoaded();
+    String self = target.getName();
+    Object instance = target.getDeclaredConstructor().newInstance();
+    java.lang.reflect.Method ping = target.getMethod("ping");
+
+    DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();
+    InterceptorHolder.setRegistry(registry);
+    AtomicInteger seen = new AtomicInteger();
+    String name = "reload-hook";
+    registry.register(
+        new InterceptorDefinition(
+            name,
+            new Pointcut(ClassMatcher.byName(self), MethodMatcher.byName("ping")),
+            new Interceptor() {
+              @Override
+              public void before(MethodInvocation invocation) {
+                seen.incrementAndGet();
+              }
+            }));
+
+    WeaverTransformer transformer = new WeaverTransformer(registry);
+    transformer.install(instrumentation, true);
+    assertEquals("ok", ping.invoke(instance));
+    assertTrue(seen.get() > 0, "the woven class must fire the interceptor");
+
+    // The removal has to reach the transformer the way the registry's reload hook does in a real
+    // agent; this test owns no WeaverGirl, so it drives the same entry point.
+    assertTrue(registry.unregister(name), "the definition must be removed");
+    int restored = transformer.reinstallAndRetransform();
+    assertTrue(restored > 0, "removing the last definition must retransform the class it wove");
+
+    int before = seen.get();
+    assertEquals("ok", ping.invoke(instance));
+    assertEquals(
+        before,
+        seen.get(),
+        "with no definition left the hook must not fire (the class is back on its original bytes)");
+
+    // A second pass finds nothing left to restore: the woven record and the snapshot are gone.
+    assertEquals(0, transformer.reinstallAndRetransform());
+  }
+
   @Test
   void unweaveWithoutInstallationDoesNothing() {
     DefaultInterceptorRegistry registry = new DefaultInterceptorRegistry();

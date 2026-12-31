@@ -8,9 +8,17 @@ import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 /**
  * Jedis instrumentation plugin. Times Redis commands sent over a connection.
  *
- * <p>{@code Connection} is the class every Jedis client sends through and {@code sendCommand} is
- * the method that writes a command to the socket, so it is matched by superclass. This sits below
- * the command methods, so one point covers get, set, and every other command.
+ * <p>{@code redis.clients.jedis.Connection} is the class that writes a command to the socket
+ * ({@code sendCommand}), and {@code BinaryClient.extend Connection} is the subtype every command
+ * actually calls through ({@code Client extends BinaryClient}). This sits below the command methods,
+ * so one point covers get, set, and every other command.
+ *
+ * <p><b>Both spellings are registered.</b> {@code bySuperClass} excludes the class it names and a
+ * subclass is only woven for methods it declares itself, while {@code sendCommand} is declared on
+ * {@code Connection} itself — the one class {@code bySuperClass} skips. The exact-name definition
+ * selects {@code Connection}'s own {@code sendCommand}, the subclass definition selects any
+ * implementation that overrides it, and together they cover a call made either way. This is the same
+ * declaring-class blind spot that stopped the Caffeine plugin publishing from a real cache.
  *
  * <p>Configuration:
  *
@@ -50,7 +58,17 @@ public class JedisPlugin extends AbstractPlugin {
         new TimingInterceptor(name(), "slow-jedis", "jedis-error", slowCommandThresholdMs);
 
     registry.register(
+        intercept(CONNECTION)
+            .name(name() + "-declared-" + CONNECTION + "-sendCommand")
+            .method("sendCommand")
+            .around(timing::before, timing::after)
+            .onException(timing::onException)
+            .priority(10)
+            .build());
+
+    registry.register(
         interceptSubclassOf(CONNECTION)
+            .name(name() + "-subclass-" + CONNECTION + "-sendCommand")
             .method("sendCommand")
             .around(timing::before, timing::after)
             .onException(timing::onException)

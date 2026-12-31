@@ -4,6 +4,7 @@ import com.github.cc11001100.weavergirl.api.ValidationUtils;
 import com.github.cc11001100.weavergirl.core.InterceptorHolder;
 import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
 import com.github.cc11001100.weavergirl.api.matcher.ClassMatcher;
+import com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.security.SecurityPolicy;
 import com.github.cc11001100.weavergirl.api.security.SecurityAuditLog;
@@ -476,6 +477,59 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       log.debug("Lifecycle event publish failed: {}", t.getMessage());
     }
     log.info("Registered interceptor: {}", definition.getName());
+    warnIfUnsupportedRuntimeCondition(definition);
+  }
+
+  /**
+   * Name an {@code if()} condition the runtime evaluator cannot parse.
+   *
+   * <p>Before this, an unparseable condition answered {@code true} at dispatch, so a typo silently
+   * widened the hook to every call of the selected methods — the opposite of what its author
+   * wrote. The evaluator now answers {@code false}, and this line is what turns "the hook never
+   * fires" into a named cause at registration instead of a mystery later. A pointcut reaches here
+   * either from the builder (which already rejected the condition, so this is quiet) or from a
+   * composite whose operand carries it (which is where the rejected form could still arrive).
+   */
+  private static void warnIfUnsupportedRuntimeCondition(InterceptorDefinition definition) {
+    String condition = unsupportedIfCondition(definition);
+    if (condition == null) {
+      return;
+    }
+    log.warn(
+        "Interceptor '{}' has an if() condition the runtime evaluator cannot parse ('{}'), so the"
+            + " hook will never fire. Supported forms: args.length > N, args.length >= N,"
+            + " args != null, args == null, args[i] != null, result != null, return != null,"
+            + " exception != null.",
+        definition.getName(), condition);
+  }
+
+  /**
+   * The first {@code if()} condition in the definition's pointcut that the runtime evaluator cannot
+   * parse, or null when every one is supported.
+   *
+   * <p>Package-visible so a test can assert on the detection without parsing logs.
+   */
+  static String unsupportedIfCondition(InterceptorDefinition definition) {
+    if (definition == null || definition.getPointcut() == null) {
+      return null;
+    }
+    return unsupportedConditionIn(definition.getPointcut().getExpression());
+  }
+
+  /** The first unparseable {@code if()} operand in the tree, or null when every one is supported. */
+  private static String unsupportedConditionIn(PointcutExpression expression) {
+    if (expression == null) {
+      return null;
+    }
+    if (expression.getType() == PointcutExpression.Type.IF) {
+      String condition = expression.getIfCondition();
+      return PointcutExpression.isIfConditionSupported(condition) ? null : condition;
+    }
+    String fromLeft = unsupportedConditionIn(expression.getLeft());
+    if (fromLeft != null) {
+      return fromLeft;
+    }
+    return unsupportedConditionIn(expression.getRight());
   }
 
   /**
@@ -911,29 +965,22 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       switch (classMatcher.getMatchType()) {
         case INTERFACE:
           {
-            Class<?> iface =
-                Class.forName(
-                    classMatcher.getPattern(),
-                    false,
-                    Thread.currentThread().getContextClassLoader());
-            return iface.isInterface() && iface.isAssignableFrom(candidate);
+            Class<?> iface = resolvePatternType(classMatcher.getPattern(), candidate);
+            return iface != null && iface.isInterface() && iface.isAssignableFrom(candidate);
           }
         case SUPER_CLASS:
           {
-            Class<?> sup =
-                Class.forName(
-                    classMatcher.getPattern(),
-                    false,
-                    Thread.currentThread().getContextClassLoader());
-            return sup.isAssignableFrom(candidate) && !sup.equals(candidate);
+            Class<?> sup = resolvePatternType(classMatcher.getPattern(), candidate);
+            return sup != null && sup.isAssignableFrom(candidate) && !sup.equals(candidate);
           }
         case ANNOTATION:
           // Annotation presence requires resolving the annotation type and reflecting
           // over the candidate; keep this path cheap by checking only direct/inheritable
           // annotations via the JVM-cached annotation array.
-          Class<?> annoType =
-              Class.forName(
-                  classMatcher.getPattern(), false, Thread.currentThread().getContextClassLoader());
+          Class<?> annoType = resolvePatternType(classMatcher.getPattern(), candidate);
+          if (annoType == null) {
+            return false;
+          }
           if (!annoType.isAnnotation()) {
             return false;
           }
@@ -946,6 +993,50 @@ public class DefaultInterceptorRegistry implements InterceptorRegistry {
       }
     } catch (Throwable t) {
       return false;
+    }
+  }
+
+  /**
+   * Resolves a matcher's pattern type (a superclass, an interface or an annotation) from the
+   * candidate's own class loader.
+   *
+   * <p>The loader is the candidate's, not the thread context loader. A class an isolated plugin
+   * loader defines — the normal case for a product's own jar, and the only case for a class a
+   * library generated at run time and defined from an array — sees its superclass and annotations
+   * <em>only</em> through that loader. Resolving from the thread context loader answers null for a
+   * type the candidate can see perfectly well, and a woven method whose class matcher was decided
+   * from the class file header (a {@code subclassOf}/{@code implementing}/{@code @within} pointcut)
+   * then carries the weave and never dispatches: the class loads, the hook is present, and no
+   * interceptor runs.
+   *
+   * <p>The context and system loaders stay as fallbacks: a matcher pattern may legitimately name a
+   * shared type (a container's servlet interface) that the candidate's loader delegates upward for.
+   *
+   * @param typeName the pattern type's binary name
+   * @param candidate the loaded class the matcher is deciding on
+   * @return the resolved type, or null when no loader can see it
+   */
+  static Class<?> resolvePatternType(String typeName, Class<?> candidate) {
+    ClassLoader own = candidate == null ? null : candidate.getClassLoader();
+    if (own != null) {
+      try {
+        return Class.forName(typeName, false, own);
+      } catch (Throwable notInCandidatesLoader) {
+        // fall through to the context loader, then the default one
+      }
+    }
+    ClassLoader context = Thread.currentThread().getContextClassLoader();
+    if (context != null && context != own) {
+      try {
+        return Class.forName(typeName, false, context);
+      } catch (Throwable notInContextLoader) {
+        // fall through to the default loader
+      }
+    }
+    try {
+      return Class.forName(typeName, false, ClassLoader.getSystemClassLoader());
+    } catch (Throwable nowhere) {
+      return null;
     }
   }
 

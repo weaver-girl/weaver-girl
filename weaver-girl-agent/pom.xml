@@ -7,7 +7,7 @@
     <parent>
         <groupId>io.github.cc11001100</groupId>
         <artifactId>weaver-girl</artifactId>
-        <version>1.1.0</version>
+        <version>1.2.0</version>
     </parent>
 
     <artifactId>weaver-girl-agent</artifactId>
@@ -127,6 +127,11 @@
         <dependency>
             <groupId>io.github.cc11001100</groupId>
             <artifactId>weaver-girl-runtime-ai</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-runtime-ai-governance</artifactId>
             <scope>provided</scope>
         </dependency>
         <!-- Built-in plugins, one jar per capability. They are NOT shaded into the agent: the
@@ -934,6 +939,28 @@
                                 <argument>org/yaml/snakeyaml=shaded/org/yaml/snakeyaml</argument>
                                 <argument>org/slf4j=com/github/cc11001100/weavergirl/shade/org/slf4j</argument>
                                 <argument>net/bytebuddy=shaded/net/bytebuddy</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                    <!-- Packaged-plugin gate: every capability jar in target/plugins must carry
+                         its META-INF/weaver-girl-plugin.properties, and it must agree with the
+                         plugin it describes (name, apiVersion, filtered project version). The
+                         jars are built by sibling modules and copied by copy-plugins above, so a
+                         plugin module that loses its metadata file or its resource filtering
+                         passes its own tests and is caught only here. verify runs one phase
+                         after copy-plugins (package), so the jars exist by then. -->
+                    <execution>
+                        <id>check-plugin-metadata</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>python3</executable>
+                            <workingDirectory>${maven.multiModuleProjectDirectory}</workingDirectory>
+                            <arguments>
+                                <argument>scripts/check-plugin-metadata.py</argument>
+                                <argument>${project.build.directory}/plugins</argument>
                             </arguments>
                         </configuration>
                     </execution>

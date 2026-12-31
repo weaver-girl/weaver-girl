@@ -1,13 +1,60 @@
 #!/usr/bin/env bash
 # Reproducible release gate. Every command is a hard failure.
+#
+# Usage:
+#   scripts/release-check.sh                    # the full gate (requires JDK 17)
+#   scripts/release-check.sh --supply-chain-only # SBOM, reproducibility, wrapper pin, NOTICE
+#
+# `--supply-chain-only` deliberately skips the JDK 17 prerequisite: the supply-chain checks read
+# a BOM and hash two jars, so they run on any JDK, and a contributor on JDK 21 keeps the ability
+# to check the chain without a second toolchain. The full gate still demands 17 because the
+# publication artifacts it verifies are built by the pinned release toolchain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-java_major="$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
-if [[ "$java_major" != "17" ]]; then
-  echo "FAIL: release builds require JDK 17 (found ${java_major:-unknown})" >&2
+supply_chain_only=false
+case "${1:-}" in
+  --supply-chain-only) supply_chain_only=true ;;
+  "") ;;
+  *) echo "FAIL: unknown argument $1 (expected --supply-chain-only)" >&2; exit 2 ;;
+esac
+
+if $supply_chain_only; then
+  # The check regenerates the BOM itself (the goal is bound to `validate`), so this works from a
+  # cold checkout too. `--build` additionally packages the whole reactor first.
+  if [[ -n "${2:-}" ]]; then
+    exec python3 scripts/supply-chain-check.py "$2"
+  fi
+  exec python3 scripts/supply-chain-check.py
+fi
+
+# The gate must be checkable from any shell, including one whose default `java` (and, as happens
+# here, whose JAVA_HOME) is 21. Find JDK 17 ourselves and hand it to `mvnw` through JAVA_HOME, so
+# the prerequisite check and the build use the same toolchain.
+java_major_of() {
+  "$1" -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1
+}
+jdk17_home=""
+candidates=()
+if [[ -n "${JAVA_HOME:-}" ]]; then candidates+=("$JAVA_HOME"); fi
+shopt -s nullglob
+for candidate in "${HOME}/.sdkman/candidates/java/17"* /usr/lib/jvm/java-17-* /usr/lib/jvm/java-1.17-*; do
+  candidates+=("$candidate")
+done
+shopt -u nullglob
+for candidate in "${candidates[@]}"; do
+  if [[ -x "$candidate/bin/java" && "$(java_major_of "$candidate/bin/java")" == "17" ]]; then
+    jdk17_home="$candidate"
+    break
+  fi
+done
+if [[ -z "$jdk17_home" ]]; then
+  echo "FAIL: release builds require JDK 17; none found in JAVA_HOME, ~/.sdkman/candidates/java or /usr/lib/jvm" >&2
   exit 1
 fi
+export JAVA_HOME="$jdk17_home"
+export PATH="$JAVA_HOME/bin:$PATH"
+echo "== JDK: $("$JAVA_HOME/bin/java" -version 2>&1 | head -1) ($JAVA_HOME) =="
 
 echo "== clean quality-gated build =="
 ./mvnw -B -Pquality-gate clean verify
@@ -76,5 +123,20 @@ sha256sum "$dist_zip" > "$dist_zip.sha256"
 # module the shade step relocated into the jar (the earlier 'requires org.slf4j' bug) is a
 # descriptor a consumer cannot use. This resolves each descriptor the way the JVM would.
 bash scripts/check-module-descriptors.sh || { echo "FAIL: a plugin module descriptor does not resolve" >&2; exit 1; }
+
+echo "== documentation =="
+python3 scripts/check-docs-links.py
+
+echo "== plugin catalogue =="
+# Generated from the sources and cross-checked against the jars the build just produced, so this
+# belongs after `clean verify` and after the dist archive: a plugin the catalogue lists but the
+# package does not carry is a failure, not a silently smaller catalogue.
+python3 scripts/gen-plugin-catalogue.py --check
+
+echo "== supply chain =="
+# The aggregate BOM was written by the `clean verify` above; this only hashes and cross-checks.
+# It runs last because the reproducibility proof needs a clean rebuild of two modules, and that
+# rebuild would otherwise invalidate the artifacts the checks above just verified.
+python3 scripts/supply-chain-check.py
 
 echo "RELEASE CHECK PASSED"

@@ -38,6 +38,7 @@ class PrometheusExporterTest {
     com.github.cc11001100.weavergirl.api.event.EventTransformers.clear();
     com.github.cc11001100.weavergirl.api.tracing.TracingMetrics.reset();
     com.github.cc11001100.weavergirl.api.circuit.CircuitBreakerRegistry.setProvider(null);
+    com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.clear();
   }
 
   @Test
@@ -1278,6 +1279,28 @@ class PrometheusExporterTest {
     String metrics = exporter.renderMetrics();
 
     assertFalse(metrics.contains("weavergirl_circuit_breaker_"), metrics);
+  }
+
+  @Test
+  void renderMetrics_reportsDefinitionsTheWatchdogSaysNeverFired() {
+    com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.clear();
+    String fresh = exporter.renderMetrics();
+    assertTrue(
+        fresh.contains("weavergirl_hook_never_hit_reports_total 0"),
+        "the counter must render at 0 so a dashboard has a series before the first report: "
+            + fresh);
+
+    com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.record(
+        "jdbc.execute", "execution(* java.sql.Statement.execute(..))", 45_000L);
+
+    String metrics = exporter.renderMetrics();
+    assertTrue(
+        metrics.contains("weavergirl_hook_never_hit_reports_total 1"),
+        "one recorded report must be visible as a counter: " + metrics);
+    assertTrue(
+        metrics.contains("weavergirl_hook_never_hit{interceptor=\"jdbc.execute\"} 45"),
+        "the quiet window of the reported definition must be a gauge: " + metrics);
+    com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.clear();
   }
 
   /** A port the OS reports as free, so a parallel run on this machine cannot collide. */
