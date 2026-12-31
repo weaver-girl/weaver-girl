@@ -33,3 +33,6 @@ node_modules/
 
 # Scratch checkouts made inside the repo (never siblings): not part of the tree.
 .worktrees/
+
+# Internal planning (superpowers) is local-only work material; do not publish it
+docs/superpowers/
