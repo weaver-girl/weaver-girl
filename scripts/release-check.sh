@@ -28,18 +28,33 @@ if $supply_chain_only; then
   exec python3 scripts/supply-chain-check.py
 fi
 
-# The gate must be checkable from a shell whose default `java` is not 17 (21 is the common
-# default on this machine). `mvnw` already builds with JAVA_HOME, so trusting JAVA_HOME here
-# keeps the check and the build on the same toolchain; PATH is the fallback when it is unset.
-java_bin="java"
-if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]]; then
-  java_bin="$JAVA_HOME/bin/java"
-fi
-java_major="$("$java_bin" -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1)"
-if [[ "$java_major" != "17" ]]; then
-  echo "FAIL: release builds require JDK 17 (found ${java_major:-unknown} at $java_bin; set JAVA_HOME to a JDK 17)" >&2
+# The gate must be checkable from any shell, including one whose default `java` (and, as happens
+# here, whose JAVA_HOME) is 21. Find JDK 17 ourselves and hand it to `mvnw` through JAVA_HOME, so
+# the prerequisite check and the build use the same toolchain.
+java_major_of() {
+  "$1" -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1
+}
+jdk17_home=""
+candidates=()
+if [[ -n "${JAVA_HOME:-}" ]]; then candidates+=("$JAVA_HOME"); fi
+shopt -s nullglob
+for candidate in "${HOME}/.sdkman/candidates/java/17"* /usr/lib/jvm/java-17-* /usr/lib/jvm/java-1.17-*; do
+  candidates+=("$candidate")
+done
+shopt -u nullglob
+for candidate in "${candidates[@]}"; do
+  if [[ -x "$candidate/bin/java" && "$(java_major_of "$candidate/bin/java")" == "17" ]]; then
+    jdk17_home="$candidate"
+    break
+  fi
+done
+if [[ -z "$jdk17_home" ]]; then
+  echo "FAIL: release builds require JDK 17; none found in JAVA_HOME, ~/.sdkman/candidates/java or /usr/lib/jvm" >&2
   exit 1
 fi
+export JAVA_HOME="$jdk17_home"
+export PATH="$JAVA_HOME/bin:$PATH"
+echo "== JDK: $("$JAVA_HOME/bin/java" -version 2>&1 | head -1) ($JAVA_HOME) =="
 
 echo "== clean quality-gated build =="
 ./mvnw -B -Pquality-gate clean verify

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "agentVersion": "1.1.0",
+  "agentVersion": "1.2.0",
   "pluginApiVersion": "1.0.0",
   "generated": "scripts/gen-plugin-catalogue.py — edit the plugin source, not this file",
   "evidenceLegend": {
@@ -44,7 +44,7 @@
       "module": "weaver-girl-plugin-activej",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "activej instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ActivejPlugin",
       "instrumentedLibraries": [
@@ -62,7 +62,7 @@
       "module": "weaver-girl-runtime-ai",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "AI-native control: an OpenAI-compatible LLM turns a natural-language instruction into a Hook rule (or a management operation) that the base then applies through its own registry.",
       "pluginClass": "AiControlPlugin",
       "instrumentedLibraries": [],
@@ -93,7 +93,7 @@
       "module": "weaver-girl-runtime-ai-governance",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Applies the shared AI bases where they have a authority: a model-proposed hook is reviewed before it is registered, and incident events are triaged into a judgement that is published on the event bus.",
       "pluginClass": "AiGovernancePlugin",
       "instrumentedLibraries": [],
@@ -111,7 +111,7 @@
       "module": "weaver-girl-runtime-alert-file",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Appends alerts to a file when alertFile is set.",
       "pluginClass": "AlertFilePlugin",
       "instrumentedLibraries": [],
@@ -126,7 +126,7 @@
       "module": "weaver-girl-runtime-annotation-scan",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Loads @WeaveClass interceptors from annotationPackages.",
       "pluginClass": "AnnotationScanPlugin",
       "instrumentedLibraries": [],
@@ -141,7 +141,7 @@
       "module": "weaver-girl-plugin-async",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Async context propagation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AsyncContextPropagationPlugin",
       "instrumentedLibraries": [],
@@ -156,7 +156,7 @@
       "module": "weaver-girl-plugin-asynchttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "asynchttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AsyncHttpPlugin",
       "instrumentedLibraries": [
@@ -174,7 +174,7 @@
       "module": "weaver-girl-plugin-avaje",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "avaje instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AvajePlugin",
       "instrumentedLibraries": [
@@ -192,7 +192,7 @@
       "module": "weaver-girl-plugin-awslambda",
       "groupId": "weaver-girl-plugins-cloud",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "awslambda instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AwsLambdaPlugin",
       "instrumentedLibraries": [
@@ -210,7 +210,7 @@
       "module": "weaver-girl-plugin-awssdk",
       "groupId": "weaver-girl-plugins-cloud",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "awssdk instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AwsSdkPlugin",
       "instrumentedLibraries": [
@@ -228,7 +228,7 @@
       "module": "weaver-girl-plugin-awssdk2",
       "groupId": "weaver-girl-plugins-cloud",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "awssdk2 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AwsSdk2Plugin",
       "instrumentedLibraries": [
@@ -246,7 +246,7 @@
       "module": "weaver-girl-plugin-azurecore",
       "groupId": "weaver-girl-plugins-cloud",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "azurecore instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "AzureCorePlugin",
       "instrumentedLibraries": [
@@ -264,7 +264,7 @@
       "module": "weaver-girl-plugin-c3p0",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "c3p0 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "C3p0Plugin",
       "instrumentedLibraries": [
@@ -282,7 +282,7 @@
       "module": "weaver-girl-plugin-caffeine",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Caffeine cache instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CaffeinePlugin",
       "instrumentedLibraries": [
@@ -300,7 +300,7 @@
       "module": "weaver-girl-plugin-camel",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "camel instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CamelPlugin",
       "instrumentedLibraries": [
@@ -318,7 +318,7 @@
       "module": "weaver-girl-plugin-cassandra",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache Cassandra instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CassandraPlugin",
       "instrumentedLibraries": [
@@ -336,7 +336,7 @@
       "module": "weaver-girl-plugin-clickhouse",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "ClickHouse instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ClickHousePlugin",
       "instrumentedLibraries": [
@@ -354,7 +354,7 @@
       "module": "weaver-girl-plugin-commonshttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "commonshttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CommonsHttpPlugin",
       "instrumentedLibraries": [
@@ -372,7 +372,7 @@
       "module": "weaver-girl-plugin-async",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Async context propagation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CompletableFuturePropagationPlugin",
       "instrumentedLibraries": [],
@@ -387,7 +387,7 @@
       "module": "weaver-girl-runtime-config-watch",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Reloads YAML config on change when watch=true.",
       "pluginClass": "ConfigWatchPlugin",
       "instrumentedLibraries": [],
@@ -403,7 +403,7 @@
       "module": "weaver-girl-plugin-couchbase",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "couchbase instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CouchbasePlugin",
       "instrumentedLibraries": [
@@ -421,7 +421,7 @@
       "module": "weaver-girl-plugin-cxf",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "cxf instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "CxfPlugin",
       "instrumentedLibraries": [
@@ -439,7 +439,7 @@
       "module": "weaver-girl-plugin-dbcp",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "dbcp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "DbcpPlugin",
       "instrumentedLibraries": [
@@ -457,7 +457,7 @@
       "module": "weaver-girl-runtime-diagnostics",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Serves /stats, /metrics and the interception toggle on diagnosticsPort.",
       "pluginClass": "DiagnosticsPlugin",
       "instrumentedLibraries": [],
@@ -475,7 +475,7 @@
       "module": "weaver-girl-plugin-dropwizard",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "dropwizard instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "DropwizardPlugin",
       "instrumentedLibraries": [
@@ -493,7 +493,7 @@
       "module": "weaver-girl-plugin-druid",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Alibaba Druid instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "DruidPlugin",
       "instrumentedLibraries": [
@@ -512,7 +512,7 @@
       "module": "weaver-girl-plugin-dubbo",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache Dubbo instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "DubboPlugin",
       "instrumentedLibraries": [
@@ -530,7 +530,7 @@
       "module": "weaver-girl-runtime-dynamic-refresh",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Periodically refreshes the interceptor registry when refreshIntervalSeconds is set.",
       "pluginClass": "DynamicRefreshPlugin",
       "instrumentedLibraries": [],
@@ -545,7 +545,7 @@
       "module": "weaver-girl-plugin-elasticapm",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "elasticapm instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ElasticApmPlugin",
       "instrumentedLibraries": [
@@ -563,7 +563,7 @@
       "module": "weaver-girl-plugin-elasticjob",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "elasticjob instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ElasticJobPlugin",
       "instrumentedLibraries": [
@@ -581,7 +581,7 @@
       "module": "weaver-girl-plugin-elasticsearch",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Elasticsearch client instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ElasticsearchPlugin",
       "instrumentedLibraries": [
@@ -601,7 +601,7 @@
       "module": "weaver-girl-plugin-estransport",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "estransport instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "EsTransportPlugin",
       "instrumentedLibraries": [
@@ -619,7 +619,7 @@
       "module": "weaver-girl-plugin-exception",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Exception monitoring. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ExceptionMonitorPlugin",
       "instrumentedLibraries": [],
@@ -637,7 +637,7 @@
       "module": "weaver-girl-plugin-feign",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "OpenFeign instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "FeignPlugin",
       "instrumentedLibraries": [
@@ -655,7 +655,7 @@
       "module": "weaver-girl-plugin-finatra",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "finatra instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "FinatraPlugin",
       "instrumentedLibraries": [
@@ -673,7 +673,7 @@
       "module": "weaver-girl-plugin-geode",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "geode instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GeodePlugin",
       "instrumentedLibraries": [
@@ -691,7 +691,7 @@
       "module": "weaver-girl-plugin-ghttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "ghttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GHttpPlugin",
       "instrumentedLibraries": [
@@ -709,7 +709,7 @@
       "module": "weaver-girl-plugin-googlehttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "googlehttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GoogleHttpPlugin",
       "instrumentedLibraries": [
@@ -727,7 +727,7 @@
       "module": "weaver-girl-plugin-grails",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "grails instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GrailsPlugin",
       "instrumentedLibraries": [
@@ -745,7 +745,7 @@
       "module": "weaver-girl-plugin-graphql",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "GraphQL Java instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GraphQLPlugin",
       "instrumentedLibraries": [
@@ -763,7 +763,7 @@
       "module": "weaver-girl-plugin-grizzly",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "grizzly instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GrizzlyPlugin",
       "instrumentedLibraries": [
@@ -781,7 +781,7 @@
       "module": "weaver-girl-plugin-grpc",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "gRPC client/server instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GrpcPlugin",
       "instrumentedLibraries": [
@@ -799,7 +799,7 @@
       "module": "weaver-girl-plugin-gwt",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "gwt instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "GwtPlugin",
       "instrumentedLibraries": [
@@ -817,7 +817,7 @@
       "module": "weaver-girl-plugin-hbase",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache HBase instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HBasePlugin",
       "instrumentedLibraries": [
@@ -835,7 +835,7 @@
       "module": "weaver-girl-runtime-health",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Serves /health and /ready on healthPort.",
       "pluginClass": "HealthPlugin",
       "instrumentedLibraries": [],
@@ -853,7 +853,7 @@
       "module": "weaver-girl-plugin-hibernate",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "hibernate instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HibernatePlugin",
       "instrumentedLibraries": [
@@ -871,7 +871,7 @@
       "module": "weaver-girl-plugin-hibernatesearch",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "hibernatesearch instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HibernateSearchPlugin",
       "instrumentedLibraries": [
@@ -889,7 +889,7 @@
       "module": "weaver-girl-plugin-hikari",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "HikariCP pool instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HikariPlugin",
       "instrumentedLibraries": [
@@ -907,7 +907,7 @@
       "module": "weaver-girl-plugin-httpasync",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "httpasync instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HttpAsyncPlugin",
       "instrumentedLibraries": [
@@ -925,7 +925,7 @@
       "module": "weaver-girl-plugin-httpclient",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache HttpClient instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HttpClientPlugin",
       "instrumentedLibraries": [
@@ -945,7 +945,7 @@
       "module": "weaver-girl-plugin-httpclient5",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "httpclient5 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HttpClient5Plugin",
       "instrumentedLibraries": [
@@ -963,7 +963,7 @@
       "module": "weaver-girl-plugin-hystrix",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "hystrix instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "HystrixPlugin",
       "instrumentedLibraries": [
@@ -981,7 +981,7 @@
       "module": "weaver-girl-plugin-influxdb",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "influxdb instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "InfluxDbPlugin",
       "instrumentedLibraries": [
@@ -999,7 +999,7 @@
       "module": "weaver-girl-plugin-javalin",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "javalin instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JavalinPlugin",
       "instrumentedLibraries": [
@@ -1017,7 +1017,7 @@
       "module": "weaver-girl-plugin-jaxrs",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jaxrs instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JaxrsPlugin",
       "instrumentedLibraries": [
@@ -1035,7 +1035,7 @@
       "module": "weaver-girl-plugin-jaxws",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jaxws instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JaxwsPlugin",
       "instrumentedLibraries": [
@@ -1053,7 +1053,7 @@
       "module": "weaver-girl-plugin-jdbc",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "JDBC statement instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JdbcPlugin",
       "instrumentedLibraries": [],
@@ -1071,7 +1071,7 @@
       "module": "weaver-girl-plugin-jedis",
       "groupId": "weaver-girl-plugins-redis",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jedis instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JedisPlugin",
       "instrumentedLibraries": [
@@ -1089,7 +1089,7 @@
       "module": "weaver-girl-plugin-jersey",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jersey instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JerseyPlugin",
       "instrumentedLibraries": [
@@ -1107,7 +1107,7 @@
       "module": "weaver-girl-plugin-jetty",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Eclipse Jetty instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JettyPlugin",
       "instrumentedLibraries": [
@@ -1125,7 +1125,7 @@
       "module": "weaver-girl-plugin-jetty12http",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jetty12http instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "Jetty12HttpPlugin",
       "instrumentedLibraries": [
@@ -1143,7 +1143,7 @@
       "module": "weaver-girl-plugin-jettyhttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jettyhttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JettyHttpPlugin",
       "instrumentedLibraries": [
@@ -1161,7 +1161,7 @@
       "module": "weaver-girl-plugin-jfinal",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jfinal instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JFinalPlugin",
       "instrumentedLibraries": [
@@ -1179,7 +1179,7 @@
       "module": "weaver-girl-plugin-jms",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "JMS instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JmsPlugin",
       "instrumentedLibraries": [
@@ -1197,7 +1197,7 @@
       "module": "weaver-girl-runtime-jmx",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Registers the agent MBean. On unless jmx=false.",
       "pluginClass": "JmxPlugin",
       "instrumentedLibraries": [],
@@ -1212,7 +1212,7 @@
       "module": "weaver-girl-plugin-jodd",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jodd instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JoddPlugin",
       "instrumentedLibraries": [
@@ -1230,7 +1230,7 @@
       "module": "weaver-girl-plugin-jsf",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jsf instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JsfPlugin",
       "instrumentedLibraries": [
@@ -1248,7 +1248,7 @@
       "module": "weaver-girl-runtime-json-events",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Prints interceptor events as JSON lines when jsonEvents=true.",
       "pluginClass": "JsonEventsPlugin",
       "instrumentedLibraries": [],
@@ -1263,7 +1263,7 @@
       "module": "weaver-girl-plugin-jsp",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "jsp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "JspPlugin",
       "instrumentedLibraries": [
@@ -1281,7 +1281,7 @@
       "module": "weaver-girl-plugin-kafka",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Kafka producer/consumer instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "KafkaPlugin",
       "instrumentedLibraries": [
@@ -1300,7 +1300,7 @@
       "module": "weaver-girl-plugin-kotlin",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Kotlin coroutines instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "KotlinPlugin",
       "instrumentedLibraries": [
@@ -1319,7 +1319,7 @@
       "module": "weaver-girl-plugin-kubernetes",
       "groupId": "weaver-girl-plugins-cloud",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "kubernetes instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "KubernetesPlugin",
       "instrumentedLibraries": [
@@ -1337,7 +1337,7 @@
       "module": "weaver-girl-plugin-lettuce",
       "groupId": "weaver-girl-plugins-redis",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "lettuce instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "LettucePlugin",
       "instrumentedLibraries": [
@@ -1355,7 +1355,7 @@
       "module": "weaver-girl-plugin-liberty",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "liberty instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "LibertyPlugin",
       "instrumentedLibraries": [
@@ -1373,7 +1373,7 @@
       "module": "weaver-girl-plugin-logging",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Logging framework instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "LoggingPlugin",
       "instrumentedLibraries": [
@@ -1393,7 +1393,7 @@
       "module": "weaver-girl-runtime-management-api",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Serves the management REST API on apiPort.",
       "pluginClass": "ManagementApiPlugin",
       "instrumentedLibraries": [],
@@ -1410,7 +1410,7 @@
       "module": "weaver-girl-plugin-memcached",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "memcached instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "MemcachedPlugin",
       "instrumentedLibraries": [
@@ -1428,7 +1428,7 @@
       "module": "weaver-girl-plugin-timing",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Method timing instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "MethodTimingPlugin",
       "instrumentedLibraries": [],
@@ -1447,7 +1447,7 @@
       "module": "weaver-girl-plugin-mongo",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "MongoDB driver instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "MongoPlugin",
       "instrumentedLibraries": [
@@ -1467,7 +1467,7 @@
       "module": "weaver-girl-plugin-mybatis",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "MyBatis instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "MyBatisPlugin",
       "instrumentedLibraries": [
@@ -1486,7 +1486,7 @@
       "module": "weaver-girl-plugin-nats",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "nats instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "NatsPlugin",
       "instrumentedLibraries": [
@@ -1504,7 +1504,7 @@
       "module": "weaver-girl-plugin-netty",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Netty instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "NettyPlugin",
       "instrumentedLibraries": [
@@ -1522,7 +1522,7 @@
       "module": "weaver-girl-plugin-ninghttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "ninghttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "NingHttpPlugin",
       "instrumentedLibraries": [
@@ -1540,7 +1540,7 @@
       "module": "weaver-girl-plugin-okhttp",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "OkHttp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "OkHttpPlugin",
       "instrumentedLibraries": [
@@ -1562,7 +1562,7 @@
       "module": "weaver-girl-plugin-opensearch",
       "groupId": "weaver-girl-plugins-nosql",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "opensearch instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "OpenSearchPlugin",
       "instrumentedLibraries": [
@@ -1580,7 +1580,7 @@
       "module": "weaver-girl-runtime-otlp",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Exports interceptor events to an OTLP/HTTP endpoint when otlpEndpoint is set.",
       "pluginClass": "OtlpPlugin",
       "instrumentedLibraries": [],
@@ -1597,7 +1597,7 @@
       "module": "weaver-girl-plugin-play",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "play instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "PlayPlugin",
       "instrumentedLibraries": [
@@ -1615,7 +1615,7 @@
       "module": "weaver-girl-plugin-playws",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "playws instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "PlayWsPlugin",
       "instrumentedLibraries": [
@@ -1633,7 +1633,7 @@
       "module": "weaver-girl-plugin-pool",
       "groupId": "weaver-girl-plugins-jdbc",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "pool instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "PoolPlugin",
       "instrumentedLibraries": [
@@ -1651,7 +1651,7 @@
       "module": "weaver-girl-plugin-powerjob",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "powerjob instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "PowerJobPlugin",
       "instrumentedLibraries": [
@@ -1669,7 +1669,7 @@
       "module": "weaver-girl-runtime-prometheus",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Serves Prometheus metrics on metricsPort.",
       "pluginClass": "PrometheusPlugin",
       "instrumentedLibraries": [],
@@ -1687,7 +1687,7 @@
       "module": "weaver-girl-plugin-pulsar",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache Pulsar instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "PulsarPlugin",
       "instrumentedLibraries": [
@@ -1706,7 +1706,7 @@
       "module": "weaver-girl-plugin-quarkus",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "quarkus instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "QuarkusPlugin",
       "instrumentedLibraries": [
@@ -1724,7 +1724,7 @@
       "module": "weaver-girl-plugin-quartz",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Quartz scheduler instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "QuartzPlugin",
       "instrumentedLibraries": [
@@ -1742,7 +1742,7 @@
       "module": "weaver-girl-plugin-rabbitmq",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "RabbitMQ client instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RabbitMQPlugin",
       "instrumentedLibraries": [
@@ -1763,7 +1763,7 @@
       "module": "weaver-girl-plugin-ratpack",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "ratpack instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RatpackPlugin",
       "instrumentedLibraries": [
@@ -1781,7 +1781,7 @@
       "module": "weaver-girl-plugin-reactor",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Project Reactor instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ReactorPlugin",
       "instrumentedLibraries": [
@@ -1800,7 +1800,7 @@
       "module": "weaver-girl-plugin-redis",
       "groupId": "weaver-girl-plugins-redis",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Jedis / Lettuce instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RedisPlugin",
       "instrumentedLibraries": [
@@ -1821,7 +1821,7 @@
       "module": "weaver-girl-plugin-rediscala",
       "groupId": "weaver-girl-plugins-redis",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "rediscala instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RediscalaPlugin",
       "instrumentedLibraries": [
@@ -1839,7 +1839,7 @@
       "module": "weaver-girl-plugin-redisson",
       "groupId": "weaver-girl-plugins-redis",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Redisson instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RedissonPlugin",
       "instrumentedLibraries": [
@@ -1858,7 +1858,7 @@
       "module": "weaver-girl-plugin-resteasy",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "resteasy instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ResteasyPlugin",
       "instrumentedLibraries": [
@@ -1876,7 +1876,7 @@
       "module": "weaver-girl-plugin-restlet",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "restlet instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RestletPlugin",
       "instrumentedLibraries": [
@@ -1894,7 +1894,7 @@
       "module": "weaver-girl-plugin-resttemplate",
       "groupId": "weaver-girl-plugins-http",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "resttemplate instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RestTemplatePlugin",
       "instrumentedLibraries": [
@@ -1912,7 +1912,7 @@
       "module": "weaver-girl-plugin-rocketmq",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache RocketMQ instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RocketMQPlugin",
       "instrumentedLibraries": [
@@ -1931,7 +1931,7 @@
       "module": "weaver-girl-plugin-rxjava",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "RxJava instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "RxJavaPlugin",
       "instrumentedLibraries": [
@@ -1952,7 +1952,7 @@
       "module": "weaver-girl-plugin-scalaforkjoin",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "scalaforkjoin instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ScalaForkJoinPlugin",
       "instrumentedLibraries": [
@@ -1970,7 +1970,7 @@
       "module": "weaver-girl-plugin-scalafuture",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "scalafuture instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ScalaFuturePlugin",
       "instrumentedLibraries": [
@@ -1988,7 +1988,7 @@
       "module": "weaver-girl-plugin-scheduled",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "scheduled instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ScheduledPlugin",
       "instrumentedLibraries": [
@@ -2006,7 +2006,7 @@
       "module": "weaver-girl-plugin-scheduling",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "scheduling instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SchedulingPlugin",
       "instrumentedLibraries": [
@@ -2024,7 +2024,7 @@
       "module": "weaver-girl-plugin-servlet",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Servlet / Filter instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ServletPlugin",
       "instrumentedLibraries": [
@@ -2044,7 +2044,7 @@
       "module": "weaver-girl-runtime-span-export",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Exports completed trace spans when otlpEndpoint or spanExport=true is set.",
       "pluginClass": "SpanExportPlugin",
       "instrumentedLibraries": [],
@@ -2061,7 +2061,7 @@
       "module": "weaver-girl-plugin-sparkjava",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "sparkjava instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SparkJavaPlugin",
       "instrumentedLibraries": [
@@ -2079,7 +2079,7 @@
       "module": "weaver-girl-plugin-spring",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Spring MVC instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringPlugin",
       "instrumentedLibraries": [
@@ -2098,7 +2098,7 @@
       "module": "weaver-girl-plugin-springamqp",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springamqp instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringAmqpPlugin",
       "instrumentedLibraries": [
@@ -2116,7 +2116,7 @@
       "module": "weaver-girl-plugin-springbatch",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springbatch instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringBatchPlugin",
       "instrumentedLibraries": [
@@ -2134,7 +2134,7 @@
       "module": "weaver-girl-plugin-springjms",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springjms instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringJmsPlugin",
       "instrumentedLibraries": [
@@ -2152,7 +2152,7 @@
       "module": "weaver-girl-plugin-springkafka",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springkafka instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringKafkaPlugin",
       "instrumentedLibraries": [
@@ -2170,7 +2170,7 @@
       "module": "weaver-girl-plugin-springmvc",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springmvc instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringMvcPlugin",
       "instrumentedLibraries": [
@@ -2188,7 +2188,7 @@
       "module": "weaver-girl-plugin-springpulsar",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springpulsar instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringPulsarPlugin",
       "instrumentedLibraries": [
@@ -2206,7 +2206,7 @@
       "module": "weaver-girl-plugin-springrmi",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springrmi instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringRmiPlugin",
       "instrumentedLibraries": [
@@ -2224,7 +2224,7 @@
       "module": "weaver-girl-plugin-springws",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "springws instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "SpringWsPlugin",
       "instrumentedLibraries": [
@@ -2242,7 +2242,7 @@
       "module": "weaver-girl-plugin-struts",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "struts instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "StrutsPlugin",
       "instrumentedLibraries": [
@@ -2260,7 +2260,7 @@
       "module": "weaver-girl-plugin-struts2",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "struts2 instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "Struts2Plugin",
       "instrumentedLibraries": [
@@ -2278,7 +2278,7 @@
       "module": "weaver-girl-runtime-taint",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Instruments String and process execution for taint tracking when taint=true.",
       "pluginClass": "TaintPlugin",
       "instrumentedLibraries": [],
@@ -2293,7 +2293,7 @@
       "module": "weaver-girl-plugin-tapestry",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "tapestry instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "TapestryPlugin",
       "instrumentedLibraries": [
@@ -2311,7 +2311,7 @@
       "module": "weaver-girl-plugin-thrift",
       "groupId": "weaver-girl-plugins-messaging",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache Thrift instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ThriftPlugin",
       "instrumentedLibraries": [
@@ -2329,7 +2329,7 @@
       "module": "weaver-girl-plugin-tomcat",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Apache Tomcat instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "TomcatPlugin",
       "instrumentedLibraries": [
@@ -2347,7 +2347,7 @@
       "module": "weaver-girl-plugin-trace",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "HTTP trace-context correlation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "TraceCorrelationPlugin",
       "instrumentedLibraries": [],
@@ -2365,7 +2365,7 @@
       "module": "weaver-girl-plugin-traceanno",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "traceanno instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "TraceAnnoPlugin",
       "instrumentedLibraries": [
@@ -2383,7 +2383,7 @@
       "module": "weaver-girl-plugin-traced",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "traced instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "TracedPlugin",
       "instrumentedLibraries": [
@@ -2401,7 +2401,7 @@
       "module": "weaver-girl-plugin-twilio",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "twilio instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "TwilioPlugin",
       "instrumentedLibraries": [
@@ -2419,7 +2419,7 @@
       "module": "weaver-girl-plugin-undertow",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Undertow instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "UndertowPlugin",
       "instrumentedLibraries": [
@@ -2437,7 +2437,7 @@
       "module": "weaver-girl-runtime-update-check",
       "groupId": "runtime",
       "kind": "runtime",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Polls a version endpoint and stages a newer agent when updateCheckEndpoint is set.",
       "pluginClass": "UpdateCheckPlugin",
       "instrumentedLibraries": [],
@@ -2452,7 +2452,7 @@
       "module": "weaver-girl-plugin-vaadin",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "vaadin instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "VaadinPlugin",
       "instrumentedLibraries": [
@@ -2470,7 +2470,7 @@
       "module": "weaver-girl-plugin-vertx",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "vertx instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "VertxPlugin",
       "instrumentedLibraries": [
@@ -2489,7 +2489,7 @@
       "module": "weaver-girl-plugin-vertxredis",
       "groupId": "weaver-girl-plugins-redis",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "vertxredis instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "VertxRedisPlugin",
       "instrumentedLibraries": [
@@ -2507,7 +2507,7 @@
       "module": "weaver-girl-plugin-vertxsql",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "vertxsql instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "VertxSqlPlugin",
       "instrumentedLibraries": [
@@ -2525,7 +2525,7 @@
       "module": "weaver-girl-plugin-vibur",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "vibur instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "ViburPlugin",
       "instrumentedLibraries": [
@@ -2543,7 +2543,7 @@
       "module": "weaver-girl-plugin-webflux",
       "groupId": "weaver-girl-plugins-spring",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "webflux instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "WebFluxPlugin",
       "instrumentedLibraries": [
@@ -2561,7 +2561,7 @@
       "module": "weaver-girl-plugin-websocket",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "websocket instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "WebSocketPlugin",
       "instrumentedLibraries": [
@@ -2579,7 +2579,7 @@
       "module": "weaver-girl-plugin-wicket",
       "groupId": "weaver-girl-plugins-web",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "wicket instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "WicketPlugin",
       "instrumentedLibraries": [
@@ -2597,7 +2597,7 @@
       "module": "weaver-girl-plugin-withspan",
       "groupId": "weaver-girl-plugins-observability",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "withspan instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "WithSpanPlugin",
       "instrumentedLibraries": [
@@ -2615,7 +2615,7 @@
       "module": "weaver-girl-plugin-xxljob",
       "groupId": "weaver-girl-plugins-scheduling",
       "kind": "instrumentation",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "xxl-job instrumentation. Matches target classes by name only, so it compiles without the instrumented library on the classpath.",
       "pluginClass": "XxlJobPlugin",
       "instrumentedLibraries": [
