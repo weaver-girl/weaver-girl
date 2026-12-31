@@ -84,7 +84,7 @@
              See docs/api-compatibility-enforcement.md. -->
         <api.baseline.version>v1.1.0</api.baseline.version>
         <api.baseline.groupId>com.github.weaver-girl.weaver-girl</api.baseline.groupId>
-        <japicmp.version>0.28.0</japicmp.version>
+        <japicmp.version>1.0.0</japicmp.version>
         <!-- Overridden to false by every module that ships src/main/java9/module-info.java. -->
         <moduleinfo.skip>true</moduleinfo.skip>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
