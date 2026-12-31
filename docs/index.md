@@ -106,15 +106,6 @@ documentation: [`TODO.md`](TODO.md) is the live roadmap, and the rest are histor
 |---|---|
 | [`TODO.md`](TODO.md) | The live roadmap and current repository statistics |
 | [`LOOP-TODO.md`](LOOP-TODO.md) | The 2026-06 capability backlog, archived |
-| [`superpowers/TODO.md`](superpowers/TODO.md) | An earlier backlog, archived |
-| [`superpowers/plans/2026-05-31-java-agent-framework.md`](superpowers/plans/2026-05-31-java-agent-framework.md) | The original framework implementation plan |
-| [`superpowers/plans/2026-06-01-core-capability-fix.md`](superpowers/plans/2026-06-01-core-capability-fix.md) | P0 defect remediation |
-| [`superpowers/plans/2026-06-04-framework-generality-extensibility.md`](superpowers/plans/2026-06-04-framework-generality-extensibility.md) | Generality and aspect extensibility |
-| [`superpowers/plans/2026-06-06-generality-deep-improvement.md`](superpowers/plans/2026-06-06-generality-deep-improvement.md) | Deepening generality of the aspect weaver |
-| [`superpowers/plans/2026-06-08-deep-extensibility-compatibility.md`](superpowers/plans/2026-06-08-deep-extensibility-compatibility.md) | Dependency extensibility and compatibility |
-| [`superpowers/plans/2026-06-11-critical-bugfixes-architecture-hardening.md`](superpowers/plans/2026-06-11-critical-bugfixes-architecture-hardening.md) | Critical fixes and architecture hardening |
-| [`superpowers/plans/2026-06-11-phase3-observability-completion.md`](superpowers/plans/2026-06-11-phase3-observability-completion.md) | Phase 3 observability completion |
-| [`superpowers/plans/2026-06-12-annotation-enhancement.md`](superpowers/plans/2026-06-12-annotation-enhancement.md) | Annotation system enhancement |
-| [`superpowers/plans/2026-06-15-apm-iast-hook-base-release-readiness.md`](superpowers/plans/2026-06-15-apm-iast-hook-base-release-readiness.md) | APM/IAST hook-base release readiness |
-| [`superpowers/plans/2026-07-14-context-propagator-spi.md`](superpowers/plans/2026-07-14-context-propagator-spi.md) | The ContextPropagator SPI and span bridging |
-| [`superpowers/plans/2026-07-19-hook-propagation-enhancement.md`](superpowers/plans/2026-07-19-hook-propagation-enhancement.md) | Hook propagation system completion |
+
+The 2026-05…07 `superpowers/` planning archive is internal working material and is not
+committed (`.gitignore`); it is not part of the published documentation set.

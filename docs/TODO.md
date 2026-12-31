@@ -3,8 +3,9 @@
 > 目标：向业内成熟产品（SkyWalking / OpenTelemetry Java Agent）看齐
 > 更新时间：2026-12-26（统计口径见下，全部可在本机复跑）
 
-本文是**现行路线图**。`LOOP-TODO.md` 与 `superpowers/TODO.md` 是 2026-06 的历史归档，只
-作记录保留，不再维护；历史里程碑（P0-P33）见文末。
+本文是**现行路线图**。`LOOP-TODO.md` 是 2026-06 的历史归档，只作记录保留，不再维护；
+2026-05…07 的 `docs/superpowers/` 计划归档是本地工作材料（已被 `.gitignore` 排除，
+新克隆看不到，`check-docs-links.py` 也只统计 git 跟踪的文件）。历史里程碑（P0-P33）见文末。
 
 ## 📊 当前统计（2026-12-26 实测）
 
@@ -23,11 +24,11 @@
 | 插件元数据覆盖 | **142** 个 jar 全部带 `META-INF/weaver-girl-plugin.properties` | `python3 scripts/check-plugin-metadata.py` → `PLUGIN METADATA OK on 142 jar(s)` |
 | 插件目录覆盖 | **143** 个插件名 / 142 个模块，字段齐全 | `python3 scripts/gen-plugin-catalogue.py --check` → `PLUGIN CATALOGUE OK: 143 plugins in 142 modules, 142 packaged jars agree` |
 | 真实织入 harness 用例 | **41** 例 / 18 个内置插件（19 个测试类）/ 0 失败 | `python3 scripts/check-plugin-harness.py` → `HARNESS GATE OK: 41 cases in 19 classes, 0 failures` |
-| 文档 | git 跟踪 **51** 篇 / **14,900** 行（含 `docs/index.md`；另有 11 篇 `docs/superpowers/plans/` 归档被 `.gitignore` 忽略，新克隆看不到） | `git ls-files docs \| grep -c '\.md$'`；行数 `git ls-files docs \| grep '\.md$' \| xargs cat \| wc -l`（上值剔除归档） |
+| 文档 | git 跟踪 **51** 篇 / **14,983** 行（含 `docs/index.md`）；`check-docs-links.py` 实测 `50/50 documents、124 条相对链接`（另 12 篇 `docs/superpowers/` 本地草稿已被两处 `.gitignore` 排除，不入发布集） | `git ls-files docs \| grep -c '\.md$'`；`python3 scripts/check-docs-links.py` |
 | CI workflow | **10** 个 | `ls .github/workflows/*.yml \| wc -l` |
 | 构建/校验脚本 | **38** 个 | `ls scripts/*.sh scripts/*.py \| wc -l` |
 | 第三方接入示例 | **11** 个文件，3 个测试全绿 | `./mvnw -B -f examples/third-party-plugin/pom.xml clean verify` → `Tests run: 3, Failures: 0` |
-| 分发包 | `weaver-girl-agent-1.1.0-dist.zip`，150 条目 = 126 capability + 16 runtime + agent/CLI/示例配置/README/LICENSE/NOTICE | `unzip -l weaver-girl-agent/target/weaver-girl-agent-1.1.0-dist.zip` |
+| 分发包 | `weaver-girl-agent-1.2.0-dist.zip`，150 条目 = 126 capability + 16 runtime + agent/CLI/示例配置/README/LICENSE/NOTICE | `unzip -l weaver-girl-agent/target/weaver-girl-agent-1.2.0-dist.zip` |
 
 > 口径提醒：`clean` 会删掉部分模块的 `target/surefire-reports/`，所以"按 surefire XML 统计"
 > 得到的是该次构建实际留下报告的模块（本轮 562 个文件 / 4,615 例），**低于**日志里的真实总数
