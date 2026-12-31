@@ -103,6 +103,10 @@ final class HookRuleApplier {
     PointcutExpression expression = PointcutParser.getInstance().parse(pointcutText);
     Pointcut pointcut = expression.toPointcut();
     String name = hookName(parsed);
+    String refusal = review(name, pointcutText, null, null, "STANDARD");
+    if (refusal != null) {
+      return AiControlService.Result.failed("ADD_HOOK", refusal);
+    }
     InterceptorRegistry registry = registryOrFail();
     Interceptor interceptor = new LoggingInterceptor(name);
     InterceptorDefinition definition =
@@ -122,6 +126,10 @@ final class HookRuleApplier {
           "ADD_FIELD_HOOK", "ADD_FIELD_HOOK needs 'className' and 'fieldName'");
     }
     String name = hookName(parsed);
+    String refusal = review(name, null, className, fieldName, "FIELD");
+    if (refusal != null) {
+      return AiControlService.Result.failed("ADD_FIELD_HOOK", refusal);
+    }
     InterceptorRegistry registry = registryOrFail();
     FieldPointcut fieldPointcut =
         FieldPointcut.inClass(ClassMatcher.byName(className), FieldMatcher.byName(fieldName));
@@ -159,6 +167,10 @@ final class HookRuleApplier {
             ? new Pointcut(ClassMatcher.any(), com.github.cc11001100.weavergirl.api.matcher
                 .MethodMatcher.any())
             : PointcutParser.getInstance().parse(pointcutText).toPointcut();
+    String refusal = review(name, pointcutText, null, exceptionType, "CATCH");
+    if (refusal != null) {
+      return AiControlService.Result.failed("ADD_CATCH_HOOK", refusal);
+    }
     InterceptorRegistry registry = registryOrFail();
     Interceptor catchInterceptor = new CatchLoggingInterceptor(name, pointcut, exceptionType);
     InterceptorDefinition definition =
@@ -249,6 +261,37 @@ final class HookRuleApplier {
       throw new IllegalStateException("the agent is not installed; no registry to register into");
     }
     return registry;
+  }
+
+  /**
+   * Asks the installed governance reviewer about a proposal, if a governance plugin installed one.
+   *
+   * <p>The reviewer slot lives in core (parent-first), so a governance plugin's judgement is
+   * reachable here without this plugin depending on its classes. No reviewer means no
+   * extra check: the pointcut parser and the matchers, which already ran, are the validation. A
+   * reviewer that throws is treated as "no opinion" rather than "refuse", so an audit layer can
+   * never block an otherwise valid hook by failing.
+   *
+   * @param hookName the name the proposal would register under
+   * @param pointcut the pointcut text, or null for a field proposal
+   * @param className the field proposal's class, or null
+   * @param detail the field or exception type, or null
+   * @param adviceMode the mode name recorded in the reviewer's subject
+   * @return a refusal reason, or null when the proposal may go ahead
+   */
+  private static String review(
+      String hookName, String pointcut, String className, String detail, String adviceMode) {
+    try {
+      com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.AiHookReviewer reviewer =
+          com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder.get();
+      if (reviewer == null) {
+        return null;
+      }
+      return reviewer.review(hookName, pointcut, className, detail, adviceMode);
+    } catch (Throwable reviewerBug) {
+      // An audit layer must never be the reason a valid hook is lost.
+      return null;
+    }
   }
 
   /** Drops the dispatch snapshot and retransforms loaded classes so the change takes effect now. */

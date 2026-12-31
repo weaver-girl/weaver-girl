@@ -170,6 +170,30 @@ class PluginClassLoaderTest {
   }
 
   /**
+   * The AI hook-reviewer slot must be one Class across the runtime-ai and governance plugin
+   * loaders: the applier reads it, the governance plugin writes it, and a second copy would mean
+   * the reviewer lands in a slot nobody checks. Asserted through the package-private decision,
+   * including a nested class.
+   */
+  @Test
+  void theAiHookReviewerSlotIsParentFirstIncludingItsNestedInterface() throws Exception {
+    PluginClassLoader plugin = new PluginClassLoader(new URL[0], getClass().getClassLoader());
+    java.lang.reflect.Method isParentFirst =
+        PluginClassLoader.class.getDeclaredMethod("isParentFirst", String.class);
+    isParentFirst.setAccessible(true);
+    assertTrue(
+        (Boolean)
+            isParentFirst.invoke(plugin, "com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder"),
+        "the AI hook reviewer slot must be one Class across plugin loaders");
+    assertTrue(
+        (Boolean)
+            isParentFirst.invoke(
+                plugin,
+                "com.github.cc11001100.weavergirl.core.ai.AiHookReviewerHolder$AiHookReviewer"),
+        "its nested interface resolves with the enclosing class");
+  }
+
+  /**
    * A consumer's export map points at the exporter's loader. When the exporter unloads, the
    * consumer must drop that pointer, or the exporter's loader (and its jar handle and class graph)
    * stays reachable for the life of the JVM. `close()` on the exporter only clears the exporter's

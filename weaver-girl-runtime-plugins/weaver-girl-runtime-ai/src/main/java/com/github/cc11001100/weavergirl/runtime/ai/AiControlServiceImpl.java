@@ -1,7 +1,10 @@
 package com.github.cc11001100.weavergirl.runtime.ai;
 
 import com.github.cc11001100.weavergirl.api.ai.AiControlService;
-import java.io.IOException;
+import com.github.cc11001100.weavergirl.api.ai.llm.LlmClient;
+import com.github.cc11001100.weavergirl.api.ai.llm.LlmException;
+import com.github.cc11001100.weavergirl.api.ai.llm.LlmConfig;
+import com.github.cc11001100.weavergirl.api.ai.llm.OpenAiCompatibleLlmClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,7 +23,7 @@ public final class AiControlServiceImpl implements AiControlService {
 
   private static final Logger log = LoggerFactory.getLogger(AiControlServiceImpl.class);
 
-  private final OpenAiCompatibleClient client;
+  private final LlmClient client;
   private final boolean enabled;
 
   /**
@@ -34,8 +37,42 @@ public final class AiControlServiceImpl implements AiControlService {
   public AiControlServiceImpl(String endpoint, String apiKey, String model, int timeoutMs) {
     boolean configured = endpoint != null && !endpoint.trim().isEmpty();
     this.client =
-        configured ? new OpenAiCompatibleClient(endpoint.trim(), apiKey, model, timeoutMs) : null;
+        configured
+            ? new OpenAiCompatibleLlmClient(
+                new LlmConfig(endpoint.trim(), apiKey, model, timeoutMs))
+            : null;
     this.enabled = configured;
+  }
+
+  /**
+   * Creates the service over the client the AI capability already installed.
+   *
+   * <p>This is the preferred construction: the shared client carries the process-wide limiters, the
+   * retry policy and the call meter, so the hook command's calls are counted and capped with every
+   * other feature's instead of behind a second client. The endpoint constructor stays for a caller
+   * that drives this service without the capability installed (tests, a standalone tool).
+   *
+   * @param client the installed model client; must not be null
+   */
+  public AiControlServiceImpl(LlmClient client) {
+    this.client = client;
+    this.enabled = client != null && client.isAvailable();
+  }
+
+  /**
+   * Meters this service's calls into the process-wide metric registry.
+   *
+   * <p>The command service builds its own client over the same configuration, so the shared
+   * client's meter does not see its calls; this mirrors it.
+   *
+   * @param listener the call listener
+   */
+  public void addCallListener(
+      com.github.cc11001100.weavergirl.api.ai.llm.OpenAiCompatibleLlmClient.CallListener listener) {
+    if (client instanceof com.github.cc11001100.weavergirl.api.ai.llm.OpenAiCompatibleLlmClient) {
+      ((com.github.cc11001100.weavergirl.api.ai.llm.OpenAiCompatibleLlmClient) client)
+          .addCallListener(listener);
+    }
   }
 
   @Override
@@ -54,9 +91,9 @@ public final class AiControlServiceImpl implements AiControlService {
     String generated;
     try {
       generated =
-          client.complete(
+          client.chat(
               HookPrompt.systemPrompt(HookRuleApplier.registeredNames()), instruction);
-    } catch (IOException unreachable) {
+    } catch (LlmException unreachable) {
       return Result.failed(null, "model call failed: " + unreachable.getMessage());
     } catch (Throwable failure) {
       return Result.failed(null, "model call failed: " + failure.getMessage());

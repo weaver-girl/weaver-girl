@@ -7,6 +7,7 @@ import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
@@ -52,6 +53,17 @@ public class ThreadStacksBenchmark {
   /** Keeps the answers alive: the JIT cannot prove the work is dead. */
   private static final AtomicLong BLACKHOLE = new AtomicLong();
 
+  /** Accepts the first non-JDK frame; answers with the element it found (as any caller would). */
+  private static final com.github.cc11001100.weavergirl.api.util.ThreadStacks.FrameFilter NAME_ONLY =
+      new com.github.cc11001100.weavergirl.api.util.ThreadStacks.FrameFilter() {
+        @Override
+        public boolean accept(String className, String methodName) {
+          return !ThreadStacks.isInfrastructure(className);
+        }
+      };
+
+
+
   /** The depth of the chain each reading runs at. */
   @Param({"8", "40", "200", "600"})
   public int depth;
@@ -63,6 +75,19 @@ public class ThreadStacksBenchmark {
   private Link readNothing;
   private Link readSkippingSearch;
   private Link readAtDepthWithDefaultBudget;
+  private Link readRealBottomAnswer;
+  private Link readNonCapturingSearch;
+  private Link readBoundedCapture;
+  private Link readFirstExternalName;
+
+  /** Accepts every frame: a non-capturing filter, so the walk allocates no predicate at all. */
+  private static final ThreadStacks.FrameFilter ACCEPT_FIRST =
+      new ThreadStacks.FrameFilter() {
+        @Override
+        public boolean accept(String className, String methodName) {
+          return true;
+        }
+      };
 
   /** A class in the chain: every level is a different class, so none is inlined. */
   private interface Link {
@@ -150,6 +175,60 @@ public class ThreadStacksBenchmark {
         return sum;
       }
     });
+    readRealBottomAnswer = chain(depth, new Reads() {
+      @Override
+      public long run() {
+        long sum = 0;
+        for (int i = 0; i < READS; i++) {
+          // The real shape of a caller search: the skip rules walk past a few frames (the
+          // interceptor, its helpers) before the answer. The chain's own anonymous classes stand
+          // in for those first frames, so the walk stops a few frames down instead of at the
+          // bottom — the shape a finding's caller search reaches.
+          sum += ThreadStacks.firstMatching(
+              new ThreadStacks.FrameFilter() {
+                @Override
+                public boolean accept(String className, String methodName) {
+                  return true;
+                }
+              }) != null ? 1 : 0;
+        }
+        return sum;
+      }
+    });
+    readNonCapturingSearch = chain(depth, new Reads() {
+      @Override
+      public long run() {
+        long sum = 0;
+        for (int i = 0; i < READS; i++) {
+          sum += ThreadStacks.firstMatching(ACCEPT_FIRST) != null ? 1 : 0;
+        }
+        return sum;
+      }
+    });
+    readFirstExternalName = chain(depth, new Reads() {
+      @Override
+      public long run() {
+        long sum = 0;
+        for (int i = 0; i < READS; i++) {
+          com.github.cc11001100.weavergirl.api.util.ThreadStacks.FrameFilter skip =
+              NAME_ONLY;
+          sum += com.github.cc11001100.weavergirl.api.util.ThreadStacks
+                  .firstMatching(skip) != null ? 1 : 0;
+        }
+        return sum;
+      }
+    });
+    readBoundedCapture = chain(depth, new Reads() {
+      @Override
+      public long run() {
+        long sum = 0;
+        for (int i = 0; i < READS; i++) {
+          // A small prefix, the shape a finding needs (class/method/line of the caller).
+          sum += ThreadStacks.capture(5).length;
+        }
+        return sum;
+      }
+    });
   }
 
   /** Builds a {@code depth}-class chain whose bottom runs {@code reads}. */
@@ -202,10 +281,39 @@ public class ThreadStacksBenchmark {
     return blackholed(readAtDepthWithDefaultBudget);
   }
 
+  /**
+   * The same search as {@link #firstExternal}, but the answer is the frame's class NAME — the
+   * walker never builds a {@code StackTraceElement}.
+   *
+   * <p>The pair isolates where the allocation goes: {@code firstExternal} allocates ~1.1 KB per
+   * read, and this form allocates whatever is left when no element is built. The difference is
+   * the element and its three strings, which is why it is not "an element per read" but a
+   * per-frame materialisation inside the walker.
+   */
+  @Benchmark
+  public long firstExternalNameOnly() {
+    return blackholed(readFirstExternalName);
+  }
+
   /** Every frame, through the shared reader. */
   @Benchmark
   public long threadStacksCapture() {
     return blackholed(readCapture);
+  }
+
+  /** A bounded prefix of the stack (five frames): the shape a finding actually reads. */
+  @Benchmark
+  public long threadStacksBoundedCapture() {
+    return blackholed(readBoundedCapture);
+  }
+
+  /**
+   * A caller search whose answer is a few frames down (the shape a finding reaches): the walk
+   * stops early, which is what the bounded walker exists for.
+   */
+  @Benchmark
+  public long firstMatchingShallowAnswer() {
+    return blackholed(readRealBottomAnswer);
   }
 
   /** Depth only: no frames built on Java 9+, a full capture on Java 8. */
@@ -220,24 +328,60 @@ public class ThreadStacksBenchmark {
     return blackholed(readThrowable);
   }
 
+  /** A caller search with a non-capturing filter: no predicate allocation per read. */
+  @Benchmark
+  public long firstMatchingNonCapturingFilter() {
+    return blackholed(readNonCapturingSearch);
+  }
+
   /** The chain with no reading at all: the dispatch cost every other row also pays. */
   @Benchmark
   public long emptyChain() {
     return blackholed(readNothing);
   }
 
-  /** The per-frame skip rule on a JDK frame: the common case, two prefix checks. */
-  @Benchmark
-  public boolean isInfrastructureJdkFrame() {
-    return ThreadStacks.isInfrastructure("java.lang.String");
-  }
-
   /**
-   * The same rule on an application frame: it falls through every prefix check, which is the
-   * expensive half of a scan.
+   * The per-frame skip rule on a JDK frame: the common case, two prefix checks.
+   *
+   * <p>The name comes from a rotating array rather than a literal. A literal argument is a
+   * compile-time constant, the JIT folds the whole call to a {@code true} constant, and an earlier
+   * version of this row measured 0.26 ns — the answer, not the rule.
    */
   @Benchmark
-  public boolean isInfrastructureApplicationFrame() {
-    return ThreadStacks.isInfrastructure("com.example.app.OrderService");
+  public boolean isInfrastructureJdkFrame(IsInfState st) {
+    // The cursor is advanced FROM the result, so this call depends on the previous one and the
+    // JIT cannot hoist the volatile read or fold the rule. An @Setup(Level.Invocation) counter
+    // was the first attempt and cost ~21 ns on its own, which is what an earlier run of this row
+    // was measuring.
+    String[] names = FRAME_NAMES;
+    int cursor = st.cursor;
+    boolean infra = ThreadStacks.isInfrastructure(names[cursor & 3]);
+    st.cursor = cursor + (infra ? 1 : 2);
+    return infra;
   }
+
+  /** The same rule on an application frame: it falls through every prefix check. */
+  @Benchmark
+  public boolean isInfrastructureApplicationFrame(IsInfState st) {
+    String[] names = APP_NAMES;
+    int cursor = st.cursor;
+    boolean infra = ThreadStacks.isInfrastructure(names[cursor & 3]);
+    st.cursor = cursor + (infra ? 1 : 2);
+    return infra;
+  }
+
+  /** A per-benchmark cursor the JIT cannot hoist; see {@link #isInfrastructureJdkFrame}. */
+  @State(Scope.Thread)
+  public static class IsInfState {
+    public volatile int cursor;
+  }
+
+  /** Non-constant names, so the JIT cannot fold the call. */
+  private static final String[] FRAME_NAMES = {
+    "java.lang.String", "javax.servlet.http.HttpServlet", "jdk.internal.reflect.Method", "sun.misc.Unsafe"
+  };
+
+  private static final String[] APP_NAMES = {
+    "com.example.app.OrderService", "org.example.Billing", "net.acme.Gateway", "com.example.web.Controller"
+  };
 }

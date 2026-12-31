@@ -980,18 +980,65 @@ public class PointcutExpression {
       // null has no runtime type; a non-"*" pattern needs a type, so it does not match.
       return matchArgSequence(wanted, wi + 1, actual, ai + 1) && false;
     }
+    Class<?> wantedType = null;
     try {
-      Class<?> wantedType = Class.forName(w, false, value.getClass().getClassLoader());
-      if (!wantedType.isAssignableFrom(value.getClass())) {
-        return false;
-      }
+      wantedType = resolveArgumentType(w, value);
     } catch (Throwable cannotResolve) {
       // Unknown type: fall back to a name comparison on the argument's class.
-      if (!value.getClass().getName().equals(w)) {
-        return false;
-      }
+      return value.getClass().getName().equals(w)
+          && matchArgSequence(wanted, wi + 1, actual, ai + 1);
+    }
+    if (wantedType == null) {
+      return value.getClass().getName().equals(w)
+          && matchArgSequence(wanted, wi + 1, actual, ai + 1);
+    }
+    if (!wantedType.isAssignableFrom(value.getClass())) {
+      return false;
     }
     return matchArgSequence(wanted, wi + 1, actual, ai + 1);
+  }
+
+  /**
+   * Resolves one {@code args()} type name against a runtime argument.
+   *
+   * <p>Two spellings reach here that {@code Class.forName} cannot resolve: a primitive type name
+   * ({@code int}, {@code boolean}, …) — {@code Class.forName} throws for it, yet AspectJ's
+   * vocabulary allows it and the runtime value is necessarily boxed, so it maps onto its wrapper —
+   * and {@code Class} (binary {@code L…;} form) already being a valid name. The mapped type is
+   * also applied to any type whose name is the wrapper's, so {@code args(int)} and
+   * {@code args(java.lang.Integer)} decide identically against a boxed argument.
+   *
+   * @param name the type name from the pattern
+   * @param value the runtime argument (non-null)
+   * @return the type to test assignability against, or null when no type could be resolved
+   */
+  private static Class<?> resolveArgumentType(String name, Object value) throws ClassNotFoundException {
+    Class<?> primitive = ARGUMENT_PRIMITIVES.get(name);
+    if (primitive == null) {
+      return Class.forName(name, false, value.getClass().getClassLoader());
+    }
+    // The boxed argument's own type is the wrapper; when it is the mapped wrapper the match is
+    // exact, so no reflection is needed at all on the hot path.
+    if (primitive.isInstance(value)) {
+      return primitive;
+    }
+    throw new ClassNotFoundException(name);
+  }
+
+  /** Primitive type names to the wrapper class a boxed runtime argument carries. */
+  private static final java.util.Map<String, Class<?>> ARGUMENT_PRIMITIVES;
+
+  static {
+    java.util.Map<String, Class<?>> map = new java.util.HashMap<>();
+    map.put("boolean", Boolean.class);
+    map.put("byte", Byte.class);
+    map.put("char", Character.class);
+    map.put("short", Short.class);
+    map.put("int", Integer.class);
+    map.put("long", Long.class);
+    map.put("float", Float.class);
+    map.put("double", Double.class);
+    ARGUMENT_PRIMITIVES = java.util.Collections.unmodifiableMap(map);
   }
 
   /**
@@ -1049,57 +1096,155 @@ public class PointcutExpression {
     return ctx.matches(inner, className, methodName);
   }
 
-  private boolean evaluateIf(Object[] arguments, Object returnValue, Throwable throwable) {
-    String condition = ifCondition;
-    if (condition == null || condition.isEmpty()) {
-      return true;
+  /**
+   * Whether a runtime condition is evaluated by {@link #evaluateIf} at every call.
+   *
+   * <p>An unknown condition is reported by the registration path and answered {@code false} at
+   * dispatch. This method is the one the registration path asks, so both agree by construction:
+   * a condition this returns {@code true} for is never rejected, and one it returns {@code false}
+   * for is never silently widened.
+   *
+   * @param condition the condition, possibly null or blank
+   * @return true when the condition is null/blank (no filter) or one of the supported forms
+   */
+  public static boolean isIfConditionSupported(String condition) {
+    return parseIfCondition(condition) != null;
+  }
+
+  private static boolean isInteger(String text) {
+    if (text.isEmpty()) {
+      return false;
     }
-    // Simple if() evaluation: support basic expressions on args/return/exception.
-    // This is intentionally lightweight; for complex conditions users should use @Around.
+    try {
+      Integer.parseInt(text.trim());
+      return true;
+    } catch (NumberFormatException notANumber) {
+      return false;
+    }
+  }
+
+  /**
+   * Parses one {@code if()} condition into the small form the dispatch path evaluates.
+   *
+   * <p>One parse, two callers: {@link #isIfConditionSupported} answers "was it parsed", and {@link
+   * #evaluateIf} switches on the parsed form. Keeping them on the same parser is what stops the
+   * registration-time check from accepting a spelling dispatch does not understand — the failure
+   * mode this whole change exists to close.
+   *
+   * @param condition the condition, possibly null or blank
+   * @return the parsed form, or null when the spelling is not one the evaluator answers
+   */
+  private static IfCondition parseIfCondition(String condition) {
+    if (condition == null || condition.trim().isEmpty()) {
+      return IfCondition.NONE;
+    }
     String trimmed = condition.trim();
+    // "args.length >3" (no space) is not one of the forms evaluateIf answers, so accepting it here
+    // would make the two disagree: the registration path would stay quiet and dispatch would
+    // answer false. The space is part of the syntax, exactly as the help text documents it.
     if (trimmed.startsWith("args.length > ")) {
-      try {
-        int threshold = Integer.parseInt(trimmed.substring("args.length > ".length()).trim());
-        return arguments != null && arguments.length > threshold;
-      } catch (NumberFormatException e) {
-        return false;
-      }
+      return integerOrNull(trimmed.substring("args.length > ".length()), IfConditionKind.ARGS_MORE_THAN);
     }
     if (trimmed.startsWith("args.length >= ")) {
-      try {
-        int threshold = Integer.parseInt(trimmed.substring("args.length >= ".length()).trim());
-        return arguments != null && arguments.length >= threshold;
-      } catch (NumberFormatException e) {
-        return false;
-      }
+      return integerOrNull(
+          trimmed.substring("args.length >= ".length()), IfConditionKind.ARGS_AT_LEAST);
     }
     if ("args != null".equals(trimmed)) {
-      return arguments != null;
+      return IfCondition.Kind(IfConditionKind.ARGS_NOT_NULL);
     }
     if ("args == null".equals(trimmed)) {
-      return arguments == null;
+      return IfCondition.Kind(IfConditionKind.ARGS_NULL);
     }
-    if (trimmed.startsWith("args[") && trimmed.contains("!= null")) {
-      // Simple arg index != null check
+    if (trimmed.startsWith("args[") && trimmed.endsWith("!= null")) {
       int start = trimmed.indexOf('[') + 1;
       int end = trimmed.indexOf(']');
       if (start > 0 && end > start) {
-        try {
-          int idx = Integer.parseInt(trimmed.substring(start, end));
-          return arguments != null && idx >= 0 && idx < arguments.length && arguments[idx] != null;
-        } catch (NumberFormatException e) {
-          return false;
-        }
+        return integerOrNull(trimmed.substring(start, end), IfConditionKind.ARG_INDEX_NOT_NULL);
       }
+      return null;
     }
-    if (trimmed.startsWith("result != null") || trimmed.startsWith("return != null")) {
-      return returnValue != null;
+    // These three are equality tests, not prefixes: "result != null && x" is not a form evaluateIf
+    // answers, and accepting the prefix would reject nothing while dispatch answered false.
+    if ("result != null".equals(trimmed) || "return != null".equals(trimmed)) {
+      return IfCondition.Kind(IfConditionKind.RETURN_NOT_NULL);
     }
-    if (trimmed.startsWith("exception != null")) {
-      return throwable != null;
+    if ("exception != null".equals(trimmed)) {
+      return IfCondition.Kind(IfConditionKind.EXCEPTION_NOT_NULL);
     }
-    // Unknown condition: default to true to avoid silently disabling advice
-    return true;
+    return null;
+  }
+
+  private static IfCondition integerOrNull(String text, IfConditionKind kind) {
+    if (!isInteger(text)) {
+      return null;
+    }
+    return IfCondition.Operand(kind, Integer.parseInt(text.trim()));
+  }
+
+  /** The shapes an {@code if()} condition can take; see {@link #parseIfCondition}. */
+  private enum IfConditionKind {
+    NONE,
+    ARGS_MORE_THAN,
+    ARGS_AT_LEAST,
+    ARGS_NOT_NULL,
+    ARGS_NULL,
+    ARG_INDEX_NOT_NULL,
+    RETURN_NOT_NULL,
+    EXCEPTION_NOT_NULL
+  }
+
+  /** A parsed condition: its shape and, for the two counting forms, the threshold/index. */
+  private static final class IfCondition {
+    static final IfCondition NONE = new IfCondition(IfConditionKind.NONE, 0);
+
+    final IfConditionKind kind;
+    final int operand;
+
+    private IfCondition(IfConditionKind kind, int operand) {
+      this.kind = kind;
+      this.operand = operand;
+    }
+
+    static IfCondition Kind(IfConditionKind kind) {
+      return new IfCondition(kind, 0);
+    }
+
+    static IfCondition Operand(IfConditionKind kind, int operand) {
+      return new IfCondition(kind, operand);
+    }
+  }
+
+  private boolean evaluateIf(Object[] arguments, Object returnValue, Throwable throwable) {
+    IfCondition parsed = parseIfCondition(ifCondition);
+    if (parsed == null) {
+      // A condition the language cannot parse is a typo, not "no filter": answering true would
+      // widen the hook to every call of the selected methods, which is the opposite of what the
+      // author wrote. It answers false here, and the registration path warns about it.
+      return false;
+    }
+    switch (parsed.kind) {
+      case NONE:
+        return true;
+      case ARGS_MORE_THAN:
+        return arguments != null && arguments.length > parsed.operand;
+      case ARGS_AT_LEAST:
+        return arguments != null && arguments.length >= parsed.operand;
+      case ARGS_NOT_NULL:
+        return arguments != null;
+      case ARGS_NULL:
+        return arguments == null;
+      case ARG_INDEX_NOT_NULL:
+        return arguments != null
+            && parsed.operand >= 0
+            && parsed.operand < arguments.length
+            && arguments[parsed.operand] != null;
+      case RETURN_NOT_NULL:
+        return returnValue != null;
+      case EXCEPTION_NOT_NULL:
+        return throwable != null;
+      default:
+        return false;
+    }
   }
 
   /**
@@ -1286,7 +1431,17 @@ public class PointcutExpression {
       case TARGET:
       case THIS:
         // args()/target()/this() are runtime conditions on argument and target types, not static
-        // class/method matchers: an always-matching pointcut, decided by the runtime evaluator.
+        // class/method matchers: the method set is decided by the other side of an AND, and this
+        // operand contributes only its runtime check.
+        //
+        // This operand must match ANY class and ANY method. It used to match any class but no
+        // method, so `args(java.lang.String)` on its own selected no method at all, and
+        // `execution(* X.m(..)) && args(java.lang.String)` — the ordinary "only calls with this
+        // argument shape" spelling — selected nothing, because Pointcut#matches ANDs both
+        // operands and the second one's method matcher always answered false. Since
+        // matchRuntime is what evaluates the condition (it checks the method matcher first), an
+        // always-matching pair here is also what lets a standalone `args(...)` be decided at
+        // dispatch, which is how a runtime-only rule is supposed to work.
         return new Pointcut(ClassMatcher.any(), MethodMatcher.any(), this);
       case AND:
         return left.toPointcut().and(right.toPointcut());

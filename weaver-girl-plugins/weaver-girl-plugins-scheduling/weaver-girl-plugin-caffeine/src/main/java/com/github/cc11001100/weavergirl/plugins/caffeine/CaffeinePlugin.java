@@ -3,6 +3,7 @@ package com.github.cc11001100.weavergirl.plugins.caffeine;
 import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.TimingInterceptor;
 import com.github.cc11001100.weavergirl.api.plugin.AbstractPlugin;
+import com.github.cc11001100.weavergirl.api.plugin.AbstractPlugin.InterceptorDefinitionBuilder;
 import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import org.slf4j.Logger;
@@ -58,21 +59,29 @@ public class CaffeinePlugin extends AbstractPlugin {
 
     Interceptor loadInterceptor = timingInterceptor();
 
-    registry.register(
-        interceptSubclassOf(BOUNDED)
-            .methodPattern(LOAD_METHODS)
-            .around(loadInterceptor::before, loadInterceptor::after)
-            .onException(loadInterceptor::onException)
-            .priority(10)
-            .build());
+    // The load methods are declared on BoundedLocalCache / UnboundedLocalCache themselves, and the
+    // generated cache classes (SSMSA, SMS, ...) merely inherit them. bySuperClass excludes the class
+    // it names and a subclass is woven only for methods it declares itself, so the subclass spelling
+    // alone never reached a call. Name the declaring classes exactly, and keep the subclass
+    // spelling for an implementation that overrides a load method in its own body.
+    register(registry, BOUNDED, loadInterceptor, true);
+    register(registry, BOUNDED, loadInterceptor, false);
+    register(registry, UNBOUNDED, loadInterceptor, true);
+    register(registry, UNBOUNDED, loadInterceptor, false);
+  }
 
-    registry.register(
-        interceptSubclassOf(UNBOUNDED)
-            .methodPattern(LOAD_METHODS)
-            .around(loadInterceptor::before, loadInterceptor::after)
-            .onException(loadInterceptor::onException)
-            .priority(10)
-            .build());
+  private void register(
+      InterceptorRegistry registry, String className, Interceptor loadInterceptor, boolean subclass) {
+    InterceptorDefinitionBuilder builder =
+        subclass ? interceptSubclassOf(className) : intercept(className);
+    builder
+        .name(subclass ? name() + "-subclass-" + className + "-" + LOAD_METHODS
+                        : name() + "-declared-" + className + "-" + LOAD_METHODS)
+        .methodPattern(LOAD_METHODS)
+        .around(loadInterceptor::before, loadInterceptor::after)
+        .onException(loadInterceptor::onException)
+        .priority(10);
+    registry.register(builder.build());
   }
 
   private Interceptor timingInterceptor() {

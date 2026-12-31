@@ -1,0 +1,23 @@
+name: Warm the Maven wrapper distribution
+description: >
+  ./mvnw downloads the Maven distribution (~10 MB) the first time it runs. On the hosted
+  runners that fetch fails intermittently ("wget: Failed to fetch .../apache-maven-3.10.3-bin.zip"),
+  killing the job before a single build step runs -- which is how an entire smoke run goes red
+  with every job failing in the same second. Bootstrap it once with retries so a transient
+  fetch failure is a retry instead of a red run.
+
+runs:
+  using: composite
+  steps:
+    - name: Bootstrap ./mvnw with retries
+      shell: bash
+      # The ~/.m2/wrapper cache step that precedes this makes every run after the first a
+      # no-op; the retries only matter on a cold cache or a genuinely flaky network.
+      run: |
+        for attempt in 1 2 3 4 5; do
+          if ./mvnw -v; then exit 0; fi
+          echo "Maven wrapper bootstrap failed (attempt $attempt); retrying in 15s" >&2
+          sleep 15
+        done
+        echo "Maven wrapper could not bootstrap after 5 attempts" >&2
+        exit 1

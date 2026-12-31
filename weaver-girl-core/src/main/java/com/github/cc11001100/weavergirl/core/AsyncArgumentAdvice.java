@@ -61,7 +61,7 @@ public class AsyncArgumentAdvice {
       if (!InterceptorHolder.isInterceptionEnabled()) {
         return;
       }
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return;
       }
       com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry registry =
@@ -75,7 +75,7 @@ public class AsyncArgumentAdvice {
           new MethodInvocation(targetClass, methodName, null, null, arguments);
 
       InterceptorDefinition[] defs =
-          InterceptorHolder.dispatch(targetClass.getName(), methodName).definitions;
+          InterceptorHolder.dispatch(targetClass, methodName).definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
         if (def.getAdviceMode()
@@ -180,7 +180,7 @@ public class AsyncArgumentAdvice {
       // Re-entrancy guard, matching the method/field/catch advices: a rewrite callback that itself
       // triggers a woven call must not re-enter the rewrite path. The enterCallback() below sets the
       // flag for the callback window, so this check is what makes it actually stop the nesting.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return;
       }
       InterceptorHolder.incrementInterceptorInvocationCount();
@@ -203,7 +203,7 @@ public class AsyncArgumentAdvice {
       MethodInvocation invocation =
           new MethodInvocation(targetClass, methodName, method, null, snapshot);
 
-      InterceptorDefinition[] defs = InterceptorHolder.dispatch(className, methodName).definitions;
+      InterceptorDefinition[] defs = InterceptorHolder.dispatch(targetClass, methodName).definitions;
       for (int d = 0; d < defs.length; d++) {
         InterceptorDefinition def = defs[d];
         if (def.getAdviceMode()

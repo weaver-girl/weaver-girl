@@ -42,6 +42,10 @@ public class InterceptorBenchmarkRunner {
           .include(DispatchBenchmark.class.getSimpleName())
           .include(InstrumentationOverheadBenchmark.class.getSimpleName())
           .include(HookPathBenchmark.class.getSimpleName());
+      // ThreadStacksBenchmark is deliberately NOT in this set: its cost depends on the stack it
+      // stands on, and this runner is in-process, so every row would measure the Maven JVM's own
+      // stack instead. Run it through ThreadStacksBenchmarkRunner instead
+      // (docs/benchmarks/baseline-v1.md has the invocation).
     }
     Options opt =
         builder.warmupIterations(wi).measurementIterations(i).forks(f).build();

@@ -35,21 +35,21 @@ class ParentFirstClosureTest {
         continue;
       }
       for (String clazz : classesInPackage(prefix)) {
+        violations.addAll(checkReferences(clazz));
         scanned++;
-        for (String ref : classReferences(clazz)) {
-          if (!ref.startsWith("com.github.cc11001100.weavergirl.")) {
-            continue;
-          }
-          if (ref.equals(clazz) || ref.startsWith(clazz + "$")) {
-            continue; // the class itself and its nested types
-          }
-          if (AgentClassLoader.isParentFirst(ref) || parentFirstClasses.contains(ref)
-              || nestedOf(ref, parentFirstClasses)) {
-            continue;
-          }
-          violations.add(clazz + " -> " + ref);
-        }
       }
+    }
+    // The exact-name entries are just as parent-first as the prefixes, and a violation there breaks
+    // exactly the same invariant — but the prefix walk above never reaches them. InterceptorHolder
+    // (the single most important bridge class) is in this set, so leaving it unscanned meant a
+    // parent-first class referencing the isolated engine could ship unnoticed. Scan each entry too.
+    for (String clazz : parentFirstClasses) {
+      String outer = clazz;
+      if (!hasClassFile(outer)) {
+        continue;
+      }
+      violations.addAll(checkReferences(outer));
+      scanned++;
     }
     // The scan must actually see the framework classes; an empty scan would pass vacuously.
     assertTrue(scanned > 20, "the closure scan found only " + scanned + " classes; "
@@ -57,6 +57,32 @@ class ParentFirstClosureTest {
     assertTrue(violations.isEmpty(),
         "a parent-first class references an isolated class (move the isolated class "
             + "parent-first or break the reference): " + violations);
+  }
+
+  /** The isolated-class references {@code clazz} makes, or an empty list. */
+  private static List<String> checkReferences(String clazz) throws IOException {
+    List<String> violations = new ArrayList<>();
+    for (String ref : classReferences(clazz)) {
+      if (!ref.startsWith("com.github.cc11001100.weavergirl.")) {
+        continue;
+      }
+      if (ref.equals(clazz) || ref.startsWith(clazz + "$")) {
+        continue; // the class itself and its nested types
+      }
+      if (AgentClassLoader.isParentFirst(ref)
+          || AgentClassLoader.parentFirstClasses().contains(ref)
+          || nestedOf(ref, AgentClassLoader.parentFirstClasses())) {
+        continue;
+      }
+      violations.add(clazz + " -> " + ref);
+    }
+    return violations;
+  }
+
+  /** Whether a class file for the dotted name is on the test class path. */
+  private static boolean hasClassFile(String dotted) {
+    return ParentFirstClosureTest.class.getClassLoader()
+        .getResource(dotted.replace('.', '/') + ".class") != null;
   }
 
   private static boolean nestedOf(String name, Set<String> parentFirstClasses) {

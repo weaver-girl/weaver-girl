@@ -39,8 +39,10 @@ public class RxJavaPlugin extends AbstractPlugin {
   }
 
   @Override
-  public String instrumentedLibrary() {
-    return "io.reactivex.Observable";
+  public String[] instrumentedLibraries() {
+    // An application uses RxJava 2 or 3, never both; probing a single major version left the plugin
+    // inactive on every application of the other one.
+    return SOURCES;
   }
 
   @Override

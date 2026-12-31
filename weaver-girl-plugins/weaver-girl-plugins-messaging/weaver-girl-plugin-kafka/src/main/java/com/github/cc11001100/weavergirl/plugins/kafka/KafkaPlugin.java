@@ -212,6 +212,9 @@ public class KafkaPlugin extends AbstractPlugin {
         interceptClassPattern(KAFKA_PRODUCER.replace(".", "\\."))
             .method("send")
             .around(inv -> producerInterceptor.before(inv), inv -> producerInterceptor.after(inv))
+            // Two-arg around makes after the exceptional path; bind onException explicitly so the
+            // kafka-error event and ThreadLocal cleanup actually run.
+            .onException(inv -> producerInterceptor.onException(inv))
             .priority(10)
             .build());
 
@@ -220,6 +223,7 @@ public class KafkaPlugin extends AbstractPlugin {
         interceptClassPattern(KAFKA_CONSUMER.replace(".", "\\."))
             .method("poll")
             .around(inv -> consumerInterceptor.before(inv), inv -> consumerInterceptor.after(inv))
+            .onException(inv -> consumerInterceptor.onException(inv))
             .priority(10)
             .build());
   }

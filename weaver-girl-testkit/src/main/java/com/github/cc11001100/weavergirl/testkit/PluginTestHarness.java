@@ -228,9 +228,13 @@ public final class PluginTestHarness implements AutoCloseable {
   public PluginTestHarness weave(Class<?>... classes) {
     retransform(classes);
     List<String> missed = new ArrayList<String>();
-    Set<String> woven = transformer.getWovenClasses();
     for (Class<?> type : classes) {
-      if (!woven.contains(type.getName())) {
+      // The registry is the contract: a class no *registered* definition selects is the miss the
+      // reject is for. The engine's woven-class record is JVM-global static state (one JVM, many
+      // harnesses/tests), so it can already carry a class an earlier harness in the same JVM wove
+      // — asking it would report this harness's weave as a success on that leaked evidence. That
+      // leak is why this used to flake when a prior test in the same fork had woven TargetService.
+      if (!matchesAnyDefinition(type)) {
         missed.add(type.getName());
       }
     }
@@ -400,6 +404,15 @@ public final class PluginTestHarness implements AutoCloseable {
       names.add(definition.getName());
     }
     return names;
+  }
+
+  /**
+   * Whether the registry still resolves at least one definition for the class, i.e. the class is a
+   * genuine match the engine could have declined to re-emit (its plans were unchanged from an
+   * earlier weave) rather than a class no definition selects.
+   */
+  private boolean matchesAnyDefinition(Class<?> type) {
+    return !registry.getInterceptorsForClass(type.getName()).isEmpty();
   }
 
   private void ensureOpen() {

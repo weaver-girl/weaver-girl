@@ -74,6 +74,48 @@ class AgentApiServerTest {
     assertTrue(response.contains("\"count\""));
   }
 
+  /**
+   * The whole point of T6: an {@code alertRules} block in a weaver.yml has to be visible on
+   * {@code /alerts} once a rule fires. This drives the parse → register → evaluate path the
+   * bootstrap wires, then reads the endpoint's JSON.
+   */
+  @Test
+  void alertsEndpoint_rendersARuleThatCameFromYaml() throws Exception {
+    String yaml =
+        "alertRules:\n"
+            + "  - name: yaml-error-rate\n"
+            + "    type: high_error_rate\n"
+            + "    metric: error_rate\n"
+            + "    operator: gt\n"
+            + "    threshold: 0.5\n"
+            + "    severity: critical\n"
+            + "    message: too many failing callbacks\n";
+    com.github.cc11001100.weavergirl.core.config.WeaverConfig config =
+        new com.github.cc11001100.weavergirl.core.config.YamlConfigLoader()
+            .loadFromString(
+                yaml, new com.github.cc11001100.weavergirl.core.registry.DefaultInterceptorRegistry());
+    java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertRule> registered =
+        com.github.cc11001100.weavergirl.core.alert.AlertRuleRegistrar.register(config);
+    assertEquals(1, registered.size(), "the YAML rule must reach the engine");
+
+    com.github.cc11001100.weavergirl.core.status.AgentStatus.getInstance().reset();
+    com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator evaluator =
+        new com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator();
+    evaluator.setRefireSeconds(0);
+    evaluator.check(); // baseline
+    for (int i = 0; i < 4; i++) {
+      com.github.cc11001100.weavergirl.core.status.AgentStatus.getInstance()
+          .recordInterceptorInvocation("hook-x", i < 1, 1_000_000L);
+    }
+    evaluator.check();
+    com.github.cc11001100.weavergirl.core.status.AgentStatus.getInstance().reset();
+
+    String response = get("/alerts");
+    assertTrue(response.contains("yaml-error-rate"), "the fired YAML rule must be in /alerts");
+    assertTrue(response.contains("\"severity\":\"critical\""));
+    assertTrue(response.contains("0.75"));
+  }
+
   @Test
   void metricsEndpoint_returnsJson() throws Exception {
     String response = get("/metrics");

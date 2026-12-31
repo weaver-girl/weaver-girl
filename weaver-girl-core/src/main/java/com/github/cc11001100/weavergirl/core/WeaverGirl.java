@@ -51,6 +51,28 @@ public class WeaverGirl {
   private com.github.cc11001100.weavergirl.core.sampling.SamplingMonitor samplingMonitor;
 
   /**
+   * The definition-never-hit watchdog. Like the sampling monitor it was a class with no production
+   * caller: the review's last unfixed silent-failure surface. Started at bootstrap, stopped at
+   * shutdown; see {@link com.github.cc11001100.weavergirl.core.status.ZeroHitWatch}.
+   */
+  private com.github.cc11001100.weavergirl.core.status.ZeroHitWatch zeroHitWatch;
+
+  /**
+   * The timer that evaluates the configured alert rules against the engine's own gauges, or null
+   * when no {@code alertRules} are configured. Before T6 nothing called the rules a YAML file
+   * declared; see {@link com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator}.
+   */
+  private com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator alertEvaluator;
+
+  /** Rules published from configuration, withdrawn at shutdown by instance. */
+  private final java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertRule>
+      configuredAlertRules = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /** Channels opened from configuration, withdrawn at shutdown. */
+  private final java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertChannel>
+      configuredAlertChannels = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /**
    * Periodic state snapshot, or null when {@code stateFile} is not configured. The class existed
    * with no production caller, so the documented "state persistence" capability never ran.
    */
@@ -126,7 +148,25 @@ public class WeaverGirl {
       // whenever any interceptor is registered/unregistered at runtime.
       if (weaverGirl.registry instanceof DefaultInterceptorRegistry) {
         ((DefaultInterceptorRegistry) weaverGirl.registry)
-            .addReloadHook(() -> InterceptorHolder.invalidateSnapshot());
+            .addReloadHook(
+                () -> {
+                  InterceptorHolder.invalidateSnapshot();
+                  // A registration through the builder already retransforms
+                  // (retransformForNewDefinition); an unregister does not, and there is no other
+                  // caller to notice it. Without this, removing the last definition that selected
+                  // a class leaves the woven entry/exit shell in its bytes for the rest of the
+                  // process (measured ~49 ns/call on every call,
+                  // docs/jit-regression.md round 24). The transform then renders the class from
+                  // its definition-time bytes, so the JVM hands it back its original definition.
+                  //
+                  // The hook runs OUTSIDE the registry's mutation lock (register/unregister call
+                  // fireReloadHooks() after releasing it), so the retransform can run here. It is
+                  // a no-op when the plans did not change (plansUnchangedFor), and a Batch window
+                  // coalesces it into one call. This is the only path a definition removal has:
+                  // a builder's install() retransforms for its own registration, but nothing
+                  // retransforms for an unregister.
+                  weaverGirl.applyPendingRendererChange();
+                });
       }
 
       java.util.Map<String, String> pluginConfig = mergePluginConfig(config, weaverConfig);
@@ -222,6 +262,12 @@ public class WeaverGirl {
       // Apply configuration to core components
       applyCoreConfig(pluginConfig);
 
+      // Alert rules and notification channels from the YAML file. Before this, an alertRules block
+      // was parsed and never used; the rules now go into the process-wide API AlertEngine (the one
+      // /alerts, PluginContext.registerAlertRule and the alert-file plugin all read), and the evaluator
+      // that calls evaluate() is started ONLY when rules exist, so a default launch pays nothing.
+      weaverGirl.wireAlerts(weaverConfig, pluginConfig);
+
       // Adaptive sampling: the monitor is what actually raises the sampling rate under load
       // (SamplingController.adaptRate had no caller before this). Off only when adaptiveAdapt=false.
       if (!"false".equalsIgnoreCase(pluginConfig.get("adaptiveSampling"))) {
@@ -238,6 +284,23 @@ public class WeaverGirl {
         }
         weaverGirl.samplingMonitor.start();
       }
+
+      // Zero-hit watchdog: the one failure with no other signal — a definition that is registered
+      // and never runs. The system property -Dweavergirl.hook.zeroHitSeconds=0 (or the zeroHitSeconds
+      // argument) turns it off; with a grace window of 0 no thread is started at all. It reads the
+      // same AgentStatus counters the diagnostics and Prometheus endpoints already render, and its
+      // reports go to the API-level NeverHitRegistry those endpoints read, so no endpoint wiring is
+      // needed here.
+      weaverGirl.zeroHitWatch = new com.github.cc11001100.weavergirl.core.status.ZeroHitWatch();
+      String zeroHitGrace = pluginConfig.get("zeroHitSeconds");
+      if (zeroHitGrace != null && !zeroHitGrace.trim().isEmpty()) {
+        try {
+          weaverGirl.zeroHitWatch.setGraceMillis(Long.parseLong(zeroHitGrace.trim()) * 1000L);
+        } catch (NumberFormatException notANumber) {
+          log.warn("Invalid zeroHitSeconds '{}', using the default", zeroHitGrace);
+        }
+      }
+      weaverGirl.zeroHitWatch.start(weaverGirl.registry);
 
       // Span export (otlpEndpoint / spanExport) and the version check (updateCheckEndpoint) are
       // runtime plugins. They start themselves when their config key is set and stop themselves in
@@ -329,6 +392,58 @@ public class WeaverGirl {
   }
 
   /**
+   * Publish the configured alert rules and channels, and start the evaluator when rules exist.
+   *
+   * <p>Package-private so a test can drive it without a running instrumentation context.
+   *
+   * @param weaverConfig the YAML model, may be null
+   * @param pluginConfig the merged launch options (agent arguments and YAML scalars)
+   */
+  void wireAlerts(WeaverConfig weaverConfig, java.util.Map<String, String> pluginConfig) {
+    java.util.Map<String, String> options =
+        pluginConfig == null ? java.util.Collections.<String, String>emptyMap() : pluginConfig;
+    // Channels and rules are independent: a plugin may register rules itself through
+    // PluginContext.registerAlertRule, and those alerts still have to reach a configured webhook.
+    // The timer is the only piece that needs a rule of our own, so it is gated separately.
+    java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertChannel> channels =
+        com.github.cc11001100.weavergirl.core.alert.AlertChannelRegistrar.register(options);
+    configuredAlertChannels.addAll(channels);
+
+    boolean hasRules = weaverConfig != null && !weaverConfig.getAlertRules().isEmpty();
+    if (!hasRules) {
+      // Alert history still works through /alerts; nothing to evaluate, so no thread.
+      return;
+    }
+
+    java.util.List<com.github.cc11001100.weavergirl.api.alert.AlertRule> rules =
+        com.github.cc11001100.weavergirl.core.alert.AlertRuleRegistrar.register(weaverConfig);
+    configuredAlertRules.addAll(rules);
+    if (rules.isEmpty()) {
+      // Every configured rule was rejected (no name / no metric): nothing to evaluate.
+      return;
+    }
+
+    alertEvaluator = new com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator();
+    String interval = pluginConfig.get("alertEvaluationIntervalSeconds");
+    if (interval != null) {
+      try {
+        alertEvaluator.setIntervalSeconds(Long.parseLong(interval.trim()));
+      } catch (NumberFormatException notANumber) {
+        log.warn("Invalid alertEvaluationIntervalSeconds '{}', using the default", interval);
+      }
+    }
+    String refire = pluginConfig.get("alertRefireSeconds");
+    if (refire != null) {
+      try {
+        alertEvaluator.setRefireSeconds(Long.parseLong(refire.trim()));
+      } catch (NumberFormatException notANumber) {
+        log.warn("Invalid alertRefireSeconds '{}', using the default", refire);
+      }
+    }
+    alertEvaluator.start();
+  }
+
+  /**
    * Combine the two plugin configuration sources into the flat map {@code PluginContext} reads.
    *
    * <p>YAML can scope a setting to one plugin ({@code plugins.<name>.<key>}) and carries launch
@@ -386,6 +501,20 @@ public class WeaverGirl {
     if (samplingMonitor != null) {
       samplingMonitor.stop();
     }
+    if (zeroHitWatch != null) {
+      zeroHitWatch.stop();
+    }
+    // Stop the evaluator first, then withdraw what it was evaluating: a tick landing between the
+    // two steps would otherwise fire a rule whose channel had already been removed.
+    if (alertEvaluator != null) {
+      alertEvaluator.stop();
+    }
+    com.github.cc11001100.weavergirl.core.alert.AlertChannelRegistrar.unregister(
+        configuredAlertChannels);
+    configuredAlertChannels.clear();
+    com.github.cc11001100.weavergirl.core.alert.AlertRuleRegistrar.unregister(
+        configuredAlertRules);
+    configuredAlertRules.clear();
     if (statePersister != null) {
       // Take one last snapshot before the counters go away, then stop the scheduler.
       statePersister.takeSnapshot();
@@ -789,6 +918,7 @@ public class WeaverGirl {
    */
   private void retransformForNewDefinition() {
     if (transformer != null) {
+      registryChangedAtRuntime = false; // this call is the retransform the change asked for
       reloadAndRetransform();
     }
   }
@@ -849,6 +979,11 @@ public class WeaverGirl {
     return samplingMonitor;
   }
 
+  /** Package-visible accessor so a test can prove the alert evaluator was (or was not) started. */
+  com.github.cc11001100.weavergirl.core.alert.AlertRuleEvaluator getAlertEvaluatorForTest() {
+    return alertEvaluator;
+  }
+
   public int retransformLoadedClasses() {
     if (transformer == null) {
       return 0;
@@ -874,8 +1009,23 @@ public class WeaverGirl {
     if (transformer == null) {
       return 0;
     }
-    return transformer.unweave();
+    // The transformer clears the registry itself, which fires the reload hook; that hook would
+    // otherwise retransform the very classes this call is about to reset, and report a count the
+    // second unweave would repeat (WeaverGirlBootstrapTest pins "0 when there is nothing left").
+    boolean wasUnweaving = unweaving;
+    unweaving = true;
+    try {
+      return transformer.unweave();
+    } finally {
+      unweaving = wasUnweaving;
+    }
   }
+
+  /**
+   * True while {@link #unweave()} runs: the registry is being cleared as part of the reset, so the
+   * reload hook must not start a retransform of its own.
+   */
+  private volatile boolean unweaving;
 
   /**
    * Fully detach: unweave (remove every interceptor, release the transformer, restore woven classes
@@ -889,6 +1039,44 @@ public class WeaverGirl {
    *
    * @return the number of classes restored to their original bytecode
    */
+  /**
+    * Set by the registry reload hook. The hook runs inside the registry's mutation lock, so the
+    * retransform it implies is deferred to the caller that mutated the registry (a builder's
+    * install, a plugin's unregister helper) — see {@link #applyPendingRendererChange()}.
+    */
+  private volatile boolean registryChangedAtRuntime;
+
+  /**
+   * Whether a registry mutation arrived that no builder install has retransformed for yet. A
+   * registration through {@code InterceptBuilder.install()} always calls {@code
+   * retransformForNewDefinition}, which consumes this; a direct {@code registry.unregister(name)}
+   * does not, and this is what makes its un-weave reach the JVM.
+   *
+   * @return true when a retransform is owed
+   */
+  public boolean hasPendingRegistryChange() {
+    return registryChangedAtRuntime;
+  }
+
+  /**
+   * Retransforms for a registry change that arrived without a builder install (an unregister, a
+   * plugin unloading its definitions). Safe to call at any time: it is a no-op when nothing is
+   * pending, and the transformer itself answers "no plan changed" for a class whose plans did not
+   * change.
+   *
+   * @return the number of classes retransformed
+   */
+  public int applyPendingRendererChange() {
+    registryChangedAtRuntime = false;
+    if (transformer == null || unweaving) {
+      return 0;
+    }
+    // Always ask the transformer: a registration that changed plans must be applied, and a
+    // removal that changed none answers zero on its own (plansUnchangedFor). Deciding here would
+    // need the very information the transformer already has.
+    return transformer.reinstallAndRetransform();
+  }
+
   public synchronized int uninstall() {
     int restored = unweave();
     shutdown();
@@ -984,6 +1172,24 @@ public class WeaverGirl {
       return this;
     }
 
+    /**
+     * Asks the woven advice to make the caller available through
+     * {@link MethodInvocation#getCallerClass()} and its name/line siblings.
+     *
+     * <p>Deferred: the stack walk happens on the first read, not at every entry, so a hook that
+     * declares it but never reads it pays one field store per call. A hook that does read it pays
+     * one walk per invocation (measured ~780 ns on this JVM).
+     *
+     * @param enabled true to capture the caller on first read
+     * @return this builder
+     */
+    public InterceptBuilder withCallSiteTracking(boolean enabled) {
+      this.callSiteTracking = enabled;
+      return this;
+    }
+
+    private boolean callSiteTracking;
+
     public InterceptBuilder priority(int priority) {
       this.priority = priority;
       return this;
@@ -999,7 +1205,8 @@ public class WeaverGirl {
               "programmatic-" + classMatcher.getPattern() + "-" + methodMatcher.getPattern(),
               pointcut,
               interceptor,
-              priority);
+              priority)
+              .withCallSiteTracking(callSiteTracking);
       weaverGirl.registry.register(definition);
       // When the transformer is already installed, the ByteBuddy chain it built is fixed: a
       // definition registered after install is invisible to it, so a class that is already loaded

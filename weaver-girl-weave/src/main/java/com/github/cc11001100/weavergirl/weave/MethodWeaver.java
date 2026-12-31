@@ -1243,18 +1243,18 @@ public final class MethodWeaver {
           super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
           super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+              Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit,
               "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)"
                   + "Ljava/lang/Object;", false);
           unbox(returnType);
         }
       }
       if (opcode >= Opcodes.IRETURN && opcode <= Opcodes.RETURN
-          && (plan.mode() == Mode.STANDARD
-              || plan.mode() == Mode.NO_THROWABLE
-              || plan.mode() == Mode.EXIT_ONLY
-              || plan.mode() == Mode.CARRY)) {
-        if (plan.mode() == Mode.CARRY) {
+          && (active().mode() == Mode.STANDARD
+              || active().mode() == Mode.NO_THROWABLE
+              || active().mode() == Mode.EXIT_ONLY
+              || active().mode() == Mode.CARRY)) {
+        if (active().mode() == Mode.CARRY) {
           // exit(carried, className, throwable, returned, methodName, descriptor) — the exit
           // protocol needs the method identity and the result, not just the carried state.
           int slot = -1;
@@ -1277,7 +1277,7 @@ public final class MethodWeaver {
             super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
             super.visitLdcInsn(descriptor);
             super.visitMethodInsn(
-                Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+                Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit,
                 EXIT_BY_CLASS, false);
           } else {
             super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
@@ -1291,7 +1291,7 @@ public final class MethodWeaver {
             super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
             super.visitLdcInsn(descriptor);
             super.visitMethodInsn(
-                Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+                Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit,
                 EXIT_BY_NAME, false);
           }
           // [0] throwable, [1] return value. An after hook may set a throwable on a call that
@@ -1315,7 +1315,7 @@ public final class MethodWeaver {
             super.visitInsn(Opcodes.AALOAD);
             unbox(Type.getReturnType(descriptor));
           }
-        } else if (plan.mode() == Mode.NO_THROWABLE) {
+        } else if (active().mode() == Mode.NO_THROWABLE) {
           int slot = -1;
           if (opcode != Opcodes.RETURN) {
             slot = returnSlotBase + returnSlotCount++;
@@ -1327,12 +1327,12 @@ public final class MethodWeaver {
             super.visitVarInsn(Opcodes.ALOAD, carrySlot);
             super.visitLdcInsn(classInternalName == null ? "" : classInternalName);
             super.visitMethodInsn(
-                Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+                Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit,
                 "(Ljava/lang/Object;Ljava/lang/String;)V", false);
           } else {
             super.visitVarInsn(Opcodes.ALOAD, carrySlot);
             super.visitMethodInsn(
-                Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+                Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit,
                 "(Ljava/lang/Object;)V", false);
           }
           if (slot >= 0) {
@@ -1340,13 +1340,13 @@ public final class MethodWeaver {
           }
         } else if (opcode == Opcodes.RETURN) {
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit, noArgVoid(), false);
+              Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit, noArgVoid(), false);
         } else {
           // The return value is already on the stack; calling the hook would push onto it.
           int slot = returnSlotBase + returnSlotCount++;
           super.visitVarInsn(storeOpcode(opcode), slot);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit, noArgVoid(), false);
+              Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit, noArgVoid(), false);
           super.visitVarInsn(loadOpcode(opcode), slot);
         }
       }
@@ -1387,18 +1387,18 @@ public final class MethodWeaver {
         super.visitVarInsn(Opcodes.ASTORE, throwableSlot);
         if (active().mode() == Mode.CATCH) {
           emitCatchHandler();
-        } else if (plan.mode() == Mode.CARRY) {
+        } else if (active().mode() == Mode.CARRY) {
           emitCarryThrowable();
         } else {
           super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
           super.visitMethodInsn(
-              Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable, thThrowable(), false);
+              Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().throwable, thThrowable(), false);
           super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
           super.visitInsn(Opcodes.ATHROW);
         }
         // The swallow path returns inside emitCatchHandler; the label stays for the failure case
         // where the hook answered with no value at all.
-        if (plan.mode() == Mode.CATCH) {
+        if (active().mode() == Mode.CATCH) {
           super.visitLabel(swallowReturn);
           pushDefaultReturnValue();
           super.visitInsn(returnOpcodeFor(Type.getReturnType(descriptor)));
@@ -1427,7 +1427,7 @@ public final class MethodWeaver {
       super.visitLdcInsn(descriptor);
       super.visitVarInsn(Opcodes.ALOAD, throwableSlot);
       super.visitMethodInsn(
-          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().throwable,
+          Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().throwable,
           identityByClass()
               ? "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)"
                   + "[Ljava/lang/Object;"
@@ -1478,7 +1478,7 @@ public final class MethodWeaver {
       super.visitLdcInsn(methodName == null ? "<unknown>" : methodName);
       super.visitLdcInsn(descriptor);
       super.visitMethodInsn(
-          Opcodes.INVOKESTATIC, plan.hookOwner(), plan.hookNames().exit,
+          Opcodes.INVOKESTATIC, active().hookOwner(), active().hookNames().exit,
           identityByClass() ? EXIT_BY_CLASS : EXIT_BY_NAME, false);
       super.visitVarInsn(Opcodes.ASTORE, catchResultSlot);
       Type returnType = Type.getReturnType(descriptor);

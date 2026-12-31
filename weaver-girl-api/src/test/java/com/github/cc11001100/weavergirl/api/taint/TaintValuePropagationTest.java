@@ -67,6 +67,24 @@ class TaintValuePropagationTest {
   }
 
   @Test
+  void replaceExactDeclinesWhenTheReplacementCarriesThePayload() {
+    // replaceAll compiles and matches a regex, so a woven internal can hand the helper a marked
+    // replacement over a clean receiver. The walk cannot project the replacement's slices, so it
+    // must decline; the caller's propagateTransform then keeps the payload as a whole-value mark.
+    String receiver = "safe";
+    String payload = new String("<script>");
+    Taint.tag(payload, "param");
+
+    String result = receiver.replace("safe", payload);
+    assertFalse(TaintPropagation.propagateReplaceExact(result, receiver, "safe", payload),
+        "a clean receiver means the walk has nothing to project");
+
+    // The advice's fallback: the arguments' marks land as one whole-value KEEP.
+    TaintPropagation.propagateTransform(result, receiver, "safe", payload);
+    assertTrue(Taint.isTainted(result), "declining must not lose the payload");
+  }
+
+  @Test
   void replaceExactRefusesARegexShapedResult() {
     String raw = "abc";
     Taint.tag(raw, "param");

@@ -149,6 +149,24 @@ class AgentDiagnosticsTest {
     assertTrue(report.contains("REPORT_FAULT"));
   }
 
+  @Test
+  void generateReport_namesDefinitionsThatNeverFired() {
+    com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.clear();
+    try {
+      com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.record(
+          "jdbc.execute", "execution(* java.sql.Statement.execute(..))", 45_000L);
+      String report = diagnostics.generateReport();
+      assertTrue(
+          report.contains("Definitions Never Hit (1)"),
+          "the report is where an operator looks first when a plugin is on and nothing runs: "
+              + report);
+      assertTrue(report.contains("jdbc.execute"));
+      assertTrue(report.contains("java.sql.Statement.execute"), "the pointcut must be in the line");
+    } finally {
+      com.github.cc11001100.weavergirl.api.status.NeverHitRegistry.clear();
+    }
+  }
+
   // ===== InterceptorHotspot unit tests =====
 
   @Test

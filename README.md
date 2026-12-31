@@ -15,7 +15,7 @@ built on top. If you want a complete APM platform today, use SkyWalking or
 OpenTelemetry plus a backend. If you are building your own product on a stable
 hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
 
-> **Status:** 1.1.0 is the current release (1.0.0 was the first). The Maven Central deployment is prepared but not
+> **Status:** 1.2.0 is the current release (1.1.0 was the second). The Maven Central deployment is prepared but not
 > live: the release workflow's `maven-central` job was skipped because the `CENTRAL_*` secrets
 > are not configured yet. Until it is, resolve the artifacts from JitPack (below).
 > Versioning and compatibility are documented in
@@ -29,7 +29,7 @@ hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
 <dependency>
   <groupId>io.github.cc11001100</groupId>
   <artifactId>weaver-girl-api</artifactId>
-  <version>1.1.0</version>
+  <version>1.2.0</version>
 </dependency>
 ```
 
@@ -46,7 +46,7 @@ hook layer, this is the base. See [`docs/positioning.md`](docs/positioning.md).
   <dependency>
     <groupId>com.github.weaver-girl.weaver-girl</groupId>
     <artifactId>weaver-girl-api</artifactId>
-    <version>v1.1.0</version>   <!-- or main-SNAPSHOT to follow main -->
+    <version>v1.2.0</version>   <!-- or main-SNAPSHOT to follow main -->
   </dependency>
 </dependencies>
 ```
@@ -57,7 +57,7 @@ measurements, and why GitHub Packages is not one of the options.
 > **Trust difference:** JitPack is a *convenience*, not the trust root. Its jars carry no GPG
 > signature and only SHA-1/MD5 checksums (JitPack: "artifact signing is not yet available"), and
 > its content is byte-identical to the signed GitHub Release only in the classes — the difference
-> is who vouches for it. For production, take `weaver-girl-agent-1.1.0-dist.zip` from the signed
+> is who vouches for it. For production, take `weaver-girl-agent-1.2.0-dist.zip` from the signed
 > Release and verify the `.asc` with `docs/release-signing-key.asc`; use JitPack for quick
 > builds. Never treat `main-SNAPSHOT` or a commit hash as a supported release; see `SECURITY.md`.
 > Measured details in [`docs/publishing.md`](docs/publishing.md).
@@ -71,7 +71,7 @@ mvn clean package -DskipTests
 
 # 2. Attach to any Java application. Run from the repository or use the release
 #    distribution (agent jar + plugins/ directory unpacked side by side).
-java -javaagent:weaver-girl-agent/target/weaver-girl-agent-1.1.0.jar -jar your-app.jar
+java -javaagent:weaver-girl-agent/target/weaver-girl-agent-1.2.0.jar -jar your-app.jar
 
 # That's it — 126 built-in instrumentation plugins auto-discover and intercept:
 # Servlet, Spring, JDBC, Redis, Kafka, gRPC, MongoDB, HttpClient, Dubbo, MyBatis,
@@ -212,9 +212,12 @@ public class MyInterceptor {
 
 ## Built-in Plugins
 
-126 instrumentation plugins ship as individual jars in `weaver-girl-plugins/` (plus 14 runtime
-capability jars in `weaver-girl-runtime-plugins/`). The table below covers the most common ones;
-the full list is the module directory itself.
+127 instrumentation plugins ship as individual jars in `weaver-girl-plugins/` (plus 16 runtime
+capability jars in `weaver-girl-runtime-plugins/`); 143 plugin names in all, because the `async`
+jar carries two. The table below covers the most common ones;
+the full list — every plugin's module, version, instrumented libraries and configuration keys — is
+[`docs/plugin-catalogue.md`](docs/plugin-catalogue.md), generated from the sources by
+`scripts/gen-plugin-catalogue.py` and cross-checked against the packaged jars.
 
 | Plugin | Target | Key Config |
 |--------|--------|------------|
@@ -241,6 +244,12 @@ the full list is the module directory itself.
 artifacts — no reactor build, no weaver-girl dependency at compile time. Start with
 [`spring-boot-jdbc`](weaver-girl-examples/spring-boot-jdbc/): a Spring Boot 3.3 application over H2,
 attached with `-javaagent`, proving servlet / Spring MVC / JDBC interception end to end.
+
+[`examples/third-party-plugin/`](examples/third-party-plugin/) is the other direction: a plugin
+written outside the reactor, with the two `META-INF` files and one interceptor. It builds from the
+JitPack coordinates, its test drops the jar into a real agent distribution's `plugins/` and asserts
+a `-javaagent` process discovers it through `ServiceLoader` — the smallest complete proof that a
+third party can add a hook without touching this repository.
 
 ## Running the Sample
 
@@ -416,17 +425,26 @@ cd weaver-girl.github.io && npm ci && npm run dev   # local preview
 
 ## Documentation
 
+**Start here: [`docs/index.md`](docs/index.md)** — every document in this repository, grouped by
+reader (using it, building on it, operating it) and by decision record. The list below is the
+short version.
+
 - [Positioning](docs/positioning.md) — what this project is, and what it is not
 - [Architecture](docs/ARCHITECTURE.md)
 - [Plugin Developer Guide](docs/plugin-developer-guide.md)
+- [Plugin Catalogue](docs/plugin-catalogue.md) — all 143 plugins with libraries, keys and evidence
 - [Plugin Template](https://github.com/weaver-girl/weaver-girl-plugin-template) — start a third-party plugin
+- [Hook Skills & Pointcut Preview](https://github.com/weaver-girl/weaver-girl-skills) — write a hook that actually fires
 - [Versioning and Compatibility](docs/versioning-and-compatibility.md)
 - [Roadmap](ROADMAP.md)
 - [YAML Config Reference](docs/yaml-config-reference.md)
 - [Observability Guide](docs/observability.md)
 - [Extension Point Guide](docs/extension-point-guide.md)
+- [Hook Capability Gap Review (2026-12-22)](docs/hook-capability-gap-review-2026-12-22.md) — what the base still lacks
+- [Supply Chain](docs/supply-chain.md) — SBOM, reproducible jars, wrapper pin, NOTICE, and what is still missing
 - [Troubleshooting](docs/troubleshooting.md)
 - [Operations Runbook](docs/runbook.md)
+- [Build Notifications](docs/notifications.md) — CI results to the Feishu group bot
 - [OTel Collector Example](docs/otel-collector-example.yaml)
 - [Contributing](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)

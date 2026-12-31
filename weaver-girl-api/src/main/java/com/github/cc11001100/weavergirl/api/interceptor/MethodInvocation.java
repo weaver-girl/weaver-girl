@@ -79,6 +79,35 @@ public class MethodInvocation {
    * is a compile-time constant. The {@link Method} is resolved from it on first request.
    */
   private String methodDescriptor;
+  /**
+   * The dedup frames an enter call pushed, carried on the invocation for the skip path.
+   *
+   * <p>When an around interceptor skips the body, the enter call returns the invocation itself --
+   * not an {@code EnterState} -- and the exit path still has to release the frames the enter
+   * pushed. The invocation is what travels in that case, so it is where they are kept.
+   */
+  private String[] dedupFrames = EMPTY_DEDUP_FRAMES;
+
+  /** No frames: the common case, and the value a caller that never de-duplicates sees. */
+  private static final String[] EMPTY_DEDUP_FRAMES = new String[0];
+
+  /**
+   * The dedup frames this invocation's enter call pushed.
+   *
+   * @return the pushed frames, never null
+   */
+  public String[] getDedupFrames() {
+    return dedupFrames;
+  }
+
+  /**
+   * Records the dedup frames this invocation's exit must release.
+   *
+   * @param frames the frames {@code InterceptorHolder.enterCallFrames} reported as pushed
+   */
+  public void setDedupFrames(String[] frames) {
+    this.dedupFrames = frames == null ? EMPTY_DEDUP_FRAMES : frames;
+  }
 
   /** Resolved from {@link #methodDescriptor} on first {@link #getMethod()}; cached per call. */
   private Method resolvedMethod;
@@ -94,6 +123,16 @@ public class MethodInvocation {
 
   // CallSite tracking: who called the intercepted method
   private Class<?> callerClass;
+  /**
+   * Whether a caller capture is still owed. A stack walk is the most expensive thing the advice
+   * can do (~780 ns for a full Throwable trace, ~455 ns for StackWalker.getCallerClass on this
+   * machine), and almost no hook reads the caller. The advice therefore only records that the
+   * definition asked for it; the first {@link #getCallerClass()} (or its name/line siblings)
+   * performs the walk, once, and every later read is a field load.
+   */
+  private boolean callerPending;
+  /** The definition that asked for a capture; null when none did. */
+  private String callerCaptureKey;
   private String callerMethodName;
   private int callerLineNumber;
 
@@ -253,6 +292,8 @@ public class MethodInvocation {
     this.callerClass = null;
     this.callerMethodName = null;
     this.callerLineNumber = -1;
+    this.callerPending = false;
+    this.callerCaptureKey = null;
     this.proceedable = false;
     this.proceedDepth = 0;
     this.proceedCalled = false;
@@ -828,7 +869,70 @@ public class MethodInvocation {
    * @since 1.0.0
    */
   public Class<?> getCallerClass() {
+    resolveCallerIfPending();
     return callerClass;
+  }
+
+  /**
+   * Marks that a definition asked for the caller, so the first read performs the walk.
+   *
+   * <p>The advice calls this instead of walking the stack itself: a hook that never reads the
+   * caller then pays one field store. A capture is performed once per invocation — later reads
+   * (including the name and line siblings) reuse the result.
+   *
+   * @param captureKey the definition name that asked, or null to clear the request
+   */
+  public void requestCallerCapture(String captureKey) {
+    this.callerCaptureKey = captureKey;
+    this.callerPending = captureKey != null;
+  }
+
+  /** Whether a caller capture is still owed; the advice's resolver runs the walk for this call. */
+  public boolean isCallerCapturePending() {
+    return callerPending;
+  }
+
+  /**
+   * Performs the deferred walk, once. The resolver is invoked with this invocation so it can see
+   * the target class it must skip.
+   *
+   * <p>Set by the advice path (it owns the walk); a null resolver leaves the fields null/-1,
+   * which is the documented "caller unknown" answer.
+   */
+  private static volatile CallerResolver callerResolver;
+
+  /**
+   * Installs the resolver that performs a deferred caller capture.
+   *
+   * @param resolver the resolver, or null to disable deferred capture
+   */
+  public static void setCallerResolver(CallerResolver resolver) {
+    callerResolver = resolver;
+  }
+
+  /** The strategy that turns "a hook wants the caller" into a class, method name and line. */
+  public interface CallerResolver {
+    /**
+     * Fills the caller fields of {@code invocation}.
+     *
+     * @param invocation the invocation whose caller is wanted
+     */
+    void resolve(MethodInvocation invocation);
+  }
+
+  private void resolveCallerIfPending() {
+    if (!callerPending) {
+      return;
+    }
+    callerPending = false; // one walk per invocation, and a failed resolver is not retried
+    CallerResolver resolver = callerResolver;
+    if (resolver != null) {
+      try {
+        resolver.resolve(this);
+      } catch (Throwable ignored) {
+        // A hook reading the caller must never break the target call.
+      }
+    }
   }
 
   /**
@@ -838,6 +942,7 @@ public class MethodInvocation {
    * @since 1.0.0
    */
   public String getCallerMethodName() {
+    resolveCallerIfPending();
     return callerMethodName;
   }
 
@@ -848,6 +953,7 @@ public class MethodInvocation {
    * @since 1.0.0
    */
   public int getCallerLineNumber() {
+    resolveCallerIfPending();
     return callerLineNumber;
   }
 
@@ -858,6 +964,10 @@ public class MethodInvocation {
    * @since 1.0.0
    */
   public boolean hasCaller() {
+    // A deferred capture must run before answering: "is there a caller?" is a question about the
+    // stack, not about a field that has not been filled yet. Without this the first check on a
+    // lazily-enabled definition answers false and the caller is never resolved for that read.
+    resolveCallerIfPending();
     return callerClass != null;
   }
 

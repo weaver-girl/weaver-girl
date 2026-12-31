@@ -71,7 +71,7 @@ public class FieldAdvice {
         return null;
       }
       // Re-entrancy guard: a callback touching another woven field must not re-enter.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return null;
       }
       Field field = resolveFieldForAccessor(targetClass, methodName);
@@ -409,7 +409,7 @@ public class FieldAdvice {
         return;
       }
       // Re-entrancy guard: this exit runs inside an interceptor callback; do not dispatch again.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         try {
           FieldInvocationPool.release(invocation);
         } catch (Throwable ignored) {

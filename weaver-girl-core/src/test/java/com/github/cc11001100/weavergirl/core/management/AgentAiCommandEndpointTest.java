@@ -87,6 +87,54 @@ class AgentAiCommandEndpointTest {
     assertEquals(405, response.status);
   }
 
+  @Test
+  void theDecisionsEndpointReportsWhatTheFacadeJudged() throws Exception {
+    com.github.cc11001100.weavergirl.api.ai.AiServices.clearAudit();
+    com.github.cc11001100.weavergirl.api.ai.AiServices.install(
+        null,
+        new com.github.cc11001100.weavergirl.api.ai.decision.DecisionPipeline(
+            new com.github.cc11001100.weavergirl.api.ai.decision.SignalRuleEngine(
+                "records-floor", 0.0, 0.5, 0.1, null)));
+    com.github.cc11001100.weavergirl.api.ai.AiSupport.judgeAs(
+        "triage",
+        com.github.cc11001100.weavergirl.api.ai.decision.Subject.builder()
+            .id("finding-1")
+            .category("sql-injection")
+            .build());
+    HttpResponse response = request("GET", "/ai/decisions", null);
+    assertEquals(200, response.status, response.body);
+    assertTrue(response.body.contains("\"count\":1"), response.body);
+    assertTrue(response.body.contains("\"requester\":\"triage\""), response.body);
+    assertTrue(response.body.contains("\"category\":\"sql-injection\""), response.body);
+    assertTrue(response.body.contains("\"engine\":\"records-floor\""), response.body);
+    // A payload is never part of the record; there is only the id and the category.
+    assertTrue(!response.body.contains("payload"));
+
+    HttpResponse refused = request("POST", "/ai/decisions", "{}");
+    assertEquals(405, refused.status);
+  }
+
+  @Test
+  void theAiSwitchIsReadAndFlipped() throws Exception {
+    com.github.cc11001100.weavergirl.api.ai.AiServices.setEnabled(true);
+    HttpResponse before = request("GET", "/ai/state", null);
+    assertEquals(200, before.status, before.body);
+    assertTrue(before.body.contains("\"enabled\":true"), before.body);
+
+    HttpResponse off = post("/ai/state", "{\"enabled\":false}");
+    assertEquals(200, off.status, off.body);
+    assertTrue(off.body.contains("\"enabled\":false"), off.body);
+    assertTrue(!com.github.cc11001100.weavergirl.api.ai.AiServices.isEnabled(), "the switch must take effect");
+
+    HttpResponse bad = post("/ai/state", "{\"enabled\":\"maybe\"}");
+    assertEquals(400, bad.status);
+    HttpResponse getPost = request("DELETE", "/ai/state", null);
+    assertEquals(405, getPost.status);
+
+    post("/ai/state", "{\"enabled\":true}");
+    assertTrue(com.github.cc11001100.weavergirl.api.ai.AiServices.isEnabled());
+  }
+
   private void registerStub(final boolean enabled) {
     stub =
         new AiControlService() {

@@ -4,6 +4,283 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 
 ---
 
+## 1.2.0 — long 移位模板的 VerifyError 与"恢复的 scope 属于哪个请求"（2026-12-28）
+
+这一版只为把 IAST 产品从 JitPack `v1.1.0` 迁到源码 HEAD 所需的两个缺口补上，没有接口破坏性变更。
+
+- **`DerivedArithmeticTransformer` 对 `LSHL/LSHR/LUSHR` 套了两个 long 操作数的模板。** 这三个是
+  唯一"第二操作数是 int"的 long 型运算：栈上是 `[long, int]`，把移位量当 long 存会多占一个槽，
+  校验器直接拒掉整个方法——两个派生开关同开时，任何 `(long) n << 32` 都 class loading 失败
+  （`Bad type on operand stack ... long_2nd is not assignable to long`）。移位量现在按 int
+  停放、按 `Integer` 交给 `propagateDerived`。回归：新增 `DerivedArithmeticShiftTest`（编译探针
+  → 织入 → 新 loader 定义（跑校验器）→ 执行），修复前 3/3 VerifyError；顺手补齐了
+  `DerivedArithmeticWeavingTest` 里 long 移位断言，并修掉它那条"反射签名写错所以一直被 assume
+  跳过"的主断言（`derivedRanges(Integer)` 应为 `derivedRanges(Object)`）。
+- **`TaintBridge` 记录 capture 来源 scope 的 id**（`Scope.parentId`、`SnapshotData.sourceIds`），
+  新增 `inheritedScopeId()`（同时暴露为 `Taint.inheritedScopeId()`）：`currentScopeId()` 回答的是
+  恢复后的 worker scope 自己的 id，产品问"这个 worker 在服务哪个请求"时用不上；parent id 才是
+  提交线程 capture 时的请求 id（多跳手递时永远指向上一个帧）。回归：`InheritedScopeIdTest` 四例
+  （正常作用域 / 恢复后 / 链式两跳 / 无作用域）。
+- 版本管理：发布脚本里写死的 `-1.1.0.jar` 全部改为从根 `pom.xml` 读版本，`docker-compose.yml`
+  同步，`api.baseline.version` 指向 `v1.1.0`（上一版），这样本次发布是对 `v1.1.0` 契约的 MINOR 增量。
+- **`check-docs-links.py` 改成只看 git 跟踪的文件。** 2026-05…07 的计划草稿放在 `docs/superpowers/`
+  且被 `.gitignore` 排除，`docs/index.md` 却仍列着那 12 篇——开发机上文件都在所以本地一直绿，
+  tag 的干净检出里没有它们，`release.yml` 的文档门禁和主 CI 的 Quality Gate 都因此红（实测干净
+  克隆 12 个 FAIL）。现在覆盖率与链接解析都以 `git ls-files` 为集合：索引只要求链发布集里的文档，
+  指向被忽略文件的链接按"缺失"处理（那正是 CI 看到的样子）。`docs/index.md` 删掉 12 条死链并改成
+  一句说明；两处 `.gitignore` 也挡在 `docs/superpowers/`，避免"忘了加进索引"与"链接指向不存在"
+  反复互相矛盾。新读数为 `50/50 documents、124 条相对链接`。
+
+---
+
+## Unreleased — 插件证据从 10 铺到 18：三个"注册成功却不生效"的真实缺陷（2026-12-28）
+
+把 `PluginTestHarness` 的真实织入断言从 10 个内置插件扩到 18 个（19 个测试类 / 41 例 / 0 失败），
+换真实库的弹药是 reactor-core 3.4.18、RxJava 3.1.6、OkHttp 3.12.12、lettuce-core 6.1.8、
+Jedis 3.8.0、vertx-core 4.4.9、grpc-stub 1.60.0、kafka-clients 3.6.1，全部离线可用、测试 fixture
+只绑 `127.0.0.1`（loopback HTTP 与假 socket 对）。这 8 个新用例没有一个是"照着写就能绿"的——每个
+都先红，红的原因都是底座或插件的真实缺陷：
+
+- **`MethodWeaver` 组合协议丢了整段退出路径。** 当一个方法上既有 `REWRITE_ARGUMENTS`（插件把参数
+  重写成带上下文的包装）又有 `CARRY` 等标准协议（计时插件要 enter/exit 各一次）时，
+  `SelfWeavePlanner` 把后者挂到前者的 `then` 上，但 `visitInsn` 的 return/exit 分支、`visitMaxs`
+  的异常 handler、`emitCatchHandler` / `emitCarryExitAndReturn` / `emitCarryThrowable` 读的仍是**外层
+  rewrite 计划**的 `mode()` 和占位钩子名（`unusedExit` / `unusedThrowable`）。织出来的字节码是
+  "有 enter、没有 exit、异常路径调用一个并不存在的方法"，并且那个 try/catch 包住整个方法体，
+  **任何 Throwable 都会被吞掉**。这就是 Reactor 插件 `subscribe` 计时事件一直缺失的真正根因。
+  改为统一走 `active()`（`composed != null ? composed : plan`），enter 路径保持读外层计划。
+  回归：`MethodWeaverTest` 两条新用例（组合后 exit 必须跑、组合后 throwable 必须收到）先红后绿。
+- **`TimingInterceptor` 的计时槽被同一次调用的内层 hop 覆盖。** 它用单个
+  `ThreadLocal<Long>` 存开始时间；一次真实调用命中两条同名定义（lettuce 的
+  `StatefulRedisConnectionImpl.dispatch` 内部 `invokespecial` 到基类 `RedisChannelHandler.dispatch`）
+  时，内层的 `before` 覆盖外层的开始时间、内层 `after` 又把它 `remove()` 掉，于是**外层——真正承载
+  工作的那一层——静默无事件**。30+ 个插件共用这个拦截器。改为每线程 `ArrayDeque` 栈，
+  `onException` 同样弹栈。回归：`TimingInterceptorTest` 两条新用例先红后绿；lettuce 端到端
+  现在同时断言内外两条 hop 都发事件（"not instead of"）。
+- **插件激活探测写死了单一版本 FQN，插件在另一版本上从不激活。** `OkHttpPlugin.instrumentedLibrary()`
+  只探测 4.x 的 `okhttp3.internal.connection.RealCall`，3.x 应用（`okhttp3.RealCall`）上插件
+  **inactive → 零定义 → 什么也不织**；`RxJavaPlugin` 只探测 RxJava 2 的 `io.reactivex.Observable`，
+  RxJava 3 应用上同样 inactive。两者都改为 `instrumentedLibraries()` 返回全部可得名字，任一存在即激活
+  （与 `VertxPlugin` 同一写法）。另外 OkHttp 3.x 的 `RealCall` 是包私有类，
+  `getClass().getMethod("request")` 会因 `IllegalAccessException` 被吞掉，url/method 属性全部变 null——
+  属性提取改为经公开接口 `okhttp3.Call.request()` 反射，跨 3.x/4.x 稳定。
+
+顺带修正的三处插件真值：`VertxPlugin` 织的是实现类 `HttpClientRequestImpl` 自己**声明**的
+`sendHead`/`end`（接口上的 `send` 是 default 方法，本织入器不改写接口 default 体，原先按接口名选
+`send` 从未命中）；`JedisPlugin` 与 `VertxPlugin`/`GrpcPlugin` 的注释把"bySuperClass 会跳过被命名
+的那个类本身"这一盲区写成注释并注册了精确类名定义；`LettucePlugin` 的 `instrumentedLibrary` 名曾
+误写为 `io.lettuce.core.protocol.RedisChannelHandler`（真实类型在 `io.lettuce.core`）。
+
+门禁与文档：`scripts/check-plugin-harness.py` 的 `EXPECTED` 10 类 / 22 例 → 19 类 / 41 例，
+`WATCHED_MODULES` +8；新增 `scripts/check-plugin-harness.sh` 包装（`validate` 命令此前指向一个不存在的
+脚本）；`docs/compatibility-matrix.md` 的 harness 表新增 8 行（每行写真实库版本、断言内容、已知限制：
+vertx 无 vertx-web / 接口 default 不可织、kafka 无 broker、reactor 单元素 publisher 之外是 `FluxArray`）。
+`scripts/release-check.sh` 的 JDK 17 前置检查改为优先读 `JAVA_HOME`：本机默认 `java` 是 21，此前
+`bash scripts/release-check.sh` 在真正构建前就被自己的版本检查判死，而 `mvnw` 本来就用 `JAVA_HOME`。
+
+---
+
+## Unreleased — 父优先/隔离边界漏了一个包，热路径每次调用重扫整张注册表（2026-12-28）
+
+隔离 loader 的父优先/子优先边界有一条不变量（`ParentFirstClosureTest` 守）：**父优先类只能引用父优先类**。
+此前这个门禁只遍历前缀包，精确类（含最关键的 `InterceptorHolder`）从不被扫描。把扫描补上后一次暴出
+三条既有违规，其中两条是真实运行缺陷：
+
+- **`ed10fc37` 把 `PointcutPreviewService` 放进父优先的 `core.management` 包，而它引用了隔离引擎
+  （`SelfWeavePlanner` / `MethodWeaver` / `DefaultInterceptorRegistry`）。** main 的 CI 自该提交起一直红
+  （run 52102093433，JDK 17 + 21 两矩阵同一报错）。修法：`core.management` 由整包前缀收窄为四个精确类
+  （`AgentMonitor` / `AgentMXBean` / `StartupMetrics` / `AgentSelfMonitor` 这个 InterceptorHolder 的指标闭集），
+  其余（API server、切点预演）恢复隔离。
+- **`InterceptorHolder -> DefaultInterceptorRegistry` 与 `-> SelfTransformer`：同一 jar 的两份 Class 副本。**
+  父优先的 `InterceptorHolder` 在系统加载器上解析到 `DefaultInterceptorRegistry` / `SelfTransformer` 的**第二份**，
+  而隔离加载器里的引擎往自己的那份写注册表和 woven 记录。实测（打包 agent jar + 真 `-javaagent`）：
+  `reg instanceof DefaultInterceptorRegistry == false`，于是每次被拦截调用都绕过按代 dispatch 缓存，
+  **重新做整张注册表的匹配扫描 + 反射**；`SelfTransformer.wovenClass` 指向的 `WOVEN_CLASSES` 永远是空的。
+  行为上 `bySuperClass` 仍能触发（不是功能静默失效），但代价是每调用一次全量扫描。修法：把两个已用字节码
+  验证为闭集的包提升父优先 —— `com.github.cc11001100.weavergirl.weave.`（只引用 api / annotation / ASM）
+  与 `com.github.cc11001100.weavergirl.core.registry.`（只反向引用 `InterceptorHolder` / `PluginCallStackTracker`），
+  外加精确类 `core.FieldAdvice`。复验：同一探针 `instanceof == true`，`ParentFirstClosureTest` 与
+  `AgentClassLoaderTest` 全绿。
+- `ParentFirstClosureTest` 扩展为也扫描精确类（此前 `InterceptorHolder` 这种最重要的桥类从未被检查），
+  能抓出这一类"父优先类引用隔离类"的违规；`AgentClassLoaderTest` 补了对应断言（registry/weave 包父优先、
+  `core.WeaverGirl` / `core.InterceptAdvice` 仍子优先、`core.FieldAdvice` 精确父优先）。
+
+---
+
+## Unreleased — 业务异常被当成钩子失败，自适应降级把采样率抬到 1/50（2026-12-25）
+
+`agent-smoke.yml` 的 Jetty/H2 job 60 次全红，而 `ci.yml` 一直绿。不是抖动，是确定性缺陷：
+
+- 断言 `weavergirl_operation_duration_ms_count{plugin="servlet"}` 有样本值，实测只有 HELP/TYPE。
+- 逐层探针确认 servlet 类**确实被织入**、`HttpServlet.service` **确实被 hook**、
+  `dispatch` 拿到 2 条定义（`hasStandardDefs=true`、`pushed=2`），但 `before` 从未执行。
+- 最后一层探针打出 `sampled=false rate=50`：**采样率被抬到了 1/50**，3 次请求全被丢弃。
+
+根因在 `InterceptAdvice` 的 exit 路径：`if (throwable != null) incrementInterceptorErrorCount()`。
+这里的 `throwable` 是**目标方法自己抛出**，不是钩子抛出——但两者写进了同一个全局计数器。
+sample 的 `TargetService.riskyOperation()` 是演示用的故意抛异常，启动阶段 11 次异常 / 76 次调用
+= 14% > 10% 阈值，`AgentStatus.getPressureFactor()` 返回 0.9，
+`GracefulDegradationManager.updateSamplingPressure(0.9)` 把采样率从 1 抬到 `maxRate/2 = 50`。
+
+修复（两层，语义归位而非打补丁）：
+
+- **`InterceptAdvice` 不再在 exit 增错误计数。** 目标方法抛异常是普通业务行为
+  （校验失败、演示异常），健康部署里本来就会占一定比例，不能算钩子健康度。
+- **`AgentStatus.recordInterceptorInvocation(name, success, duration)` 成为错误计数的唯一写入点。**
+  它是每个钩子回调的唯一汇聚处，`success=false` 就是「钩子抛了」，语义准确；而且
+  telemetry 关闭时 `HookTelemetry.record` 也走这条路径，不会漏记。
+  这同时让 `weavergirl_agent_interceptor_errors_total`（文档写作「拦截器抛异常次数」）名副其实。
+
+实测同一个 smoke 脚本（本机原端口被 docker 占用，换 28080/29400-29402 跑同一套断言）：
+`weavergirl_operation_duration_ms_count{plugin="servlet"} 3`、`interceptorErrorCount=0`（原 11）、
+`High load detected` 0 次、`Sampling rate changed` 0 次；`/ready`、`/stats` 的
+`byteBuddyClassLoader`、三种 hook 模式（`[LOG]/[YAML]/[ANNOTATION] Before greet`）全部 PASS。
+
+回归新增：`AgentStatusTest.aFailedHookCallbackCountsAsAnInterceptorError`。
+`InterceptAdviceTest`（47 项，含 `onMethodExit_withThrowable_*`）、`HookTelemetryTest`、
+`InterceptorMetricsTest`、`GracefulDegradationManagerTest`、`SamplingIntegrationTest` 共 106 项 0 失败。
+
+smoke 流程本身也补了三处——历史 12 次红运行里，除了上面这条确定性缺陷，还有两类问题让红运行既难查也白挂：
+
+- **断言失败没有任何诊断输出。** 所有断言都是 `set -e` 下的裸 `grep -q`，红了只留一句
+  `Process completed with exit code 1`，导致「根本没织入」与「织入了但被采样丢光」在日志里长得一模一样。
+  现在每条断言带自己的失败信息，失败时先 dump app 日志尾部、`/metrics` 的 weavergirl 行与 `/stats` 再退出。
+- **把被修掉的量补成断言。** 新增 `weavergirl_agent_interceptor_errors_total 0`（正是本次修复动了的那条指标）
+  与「不得出现 `High load detected` / `Sampling rate changed`」两条，让这类降级再发生时不至于把第一断言的样本悄悄吃掉。
+- **`./mvnw` 冷启动下载 Maven 偶发失败。** 12 次红里有 7 次死在 `wget: Failed to fetch .../apache-maven-3.10.3-bin.zip`，
+  还没跑任何构建步骤，全部 job 在同一秒一起红。新增 composite action `.github/actions/warm-maven-wrapper`（5 次重试，
+  实测前两次失败第三次成功、连续失败则退出 1），并把 `~/.m2/wrapper` 纳入 Maven 缓存，冷缓存之外每次运行都是空操作。
+
+---
+
+## Unreleased — 长变形链的污点存储：`setRanges` 绕过了 marks 上限，30k append 钉住 446 MB（2026-12-23）
+
+一次「同一个字符串被反复操作」是 IAST 最典型的形态。实测发现底座的 per-scope marks 表在两步之间
+**只堵了一半**：
+
+- 3 万次 `acc = acc + "x"`（每步 `String.repeat`/concat 织入写一个中间值）在完整 GC 后仍保留
+  **446 MB**；同样循环的干净字符串保留 0 MB。中间 String 被 marks 表的强身份键全部钉住。
+- `MAX_MARKS_PER_SCOPE`（产品按 15% 堆预算折算填入，约 400 B/值）只作用于 `tag`；
+  **`setRanges`（每个传播 advice 的出口）完全绕过上限**，实测 marks 表停在 30021 条（cap=2000）。
+  也就是说产品设了上限，长链一点都没被限住。
+- 反过来的问题同样存在：`underCap` 一旦满了就**直接拒收新值**，于是 3 万步之后链尾的值完全干净，
+  sink 不报——真实漏报。
+
+修复是把「上限」变成「可回收的上限」：
+
+- `Scope` 增加 `evictable`：按来源标签登记**单源**候选（一个标签最多留 8 个见证）。
+  多源值永不登记——它是若干标签共存的唯一见证，删掉就丢源。
+- `setRanges` 到 cap 时先 `reclaimMarkSpace`（同源候选留最新、删旧），仍不够再 `evictOneRedundantMark`；
+  两步都只删「另一个条目仍携带该标签」的值，所以**任何来源标签都不会因裁剪丢失**。
+  `setRanges` 本身永不拒绝写入：链尾的值必须能到 sink。
+- `underCap` 在拒收前先 reclaim，拒收提示改为「nothing could be merged」。
+
+实测（`-Xmx2g`，30k append，cap=2000，完整 GC 后）：保留 **446 MB → 7 MB**，marks 表 30021 → 2000 条；
+链尾值 `hasAnyMark=true`、切片 `[0,8)` 指向 `http.parameter:q`、SQL 汇 `REPORT`；
+双源链 `[0,1) a / [1,2) b` 两个标签都保住。
+
+**两个踩过的坑**（都在本文件留下注释）：
+
+1. 边遍历 `IdentityHashMap.entrySet()` 边 `remove` → `ConcurrentModificationException`，被 advice 的
+   catch 吞掉，reclaim 从未真正执行而提示语却在报「已回收」。
+2. 首次改法仍在织入期遍历 `entrySet`，触发 **`ClassCircularityError: java/util/IdentityHashMap$EntrySet`**
+   —— bootstrap 附加类清单（`TaintBridgeClasses.RESOURCES`）里没有这个 JDK 类。所以 reclaim 只能读
+   自己登记在 `Scope` 里的 `HashMap`/`ArrayList`，不能遍历底座的任何 JDK 集合。
+
+回归：`CapDeformationChainTest` 5/5（链尾保污点且到 sink、cap 以下切片不变、表停在 cap、干净链不误报、
+多源标签不丢）；`api` 全量 1194 项 0 失败。
+
+> **另注**：`~/.m2` 里那份旧的 `weaver-girl-agent-1.1.0.jar` 会让字符串链完全失传（同一探针
+> `ranges=0`），用源码树 `weaver-girl-agent/target/` 那份才正常。联调一律用源码树的 jar。
+
+## Unreleased — 插件可见的传播事件 `TaintBridge.PropagationObserver`（2026-12-23）
+
+污点存储开放给插件（`TaintStore`）之后，插件能替换「存到哪」，但看不到「每一步传播是什么形状」。
+新增一个只读的观察槽：每个传播 advice 在写切片的同时，用 `firePropagation(OpKind, from, result, a, b)`
+告诉已注册的观察者一步编辑发生了。零观察者时热路径只有一次 `PROPS == null` 字段读。
+
+- **`TaintBridge.OpKind`**（`@since 1.2.0`）：封闭的小词汇而非「每个 advice 一种」——
+  `SUBSET`（substring/subSequence 保留 `[a,b)` 并归零）、`TRIM`（左右各裁 `a`/`b`）、`APPEND`（在 `a`
+  处追加）、`INSERT`（`a` 处插入长 `b` 的文本）、`DELETE`（删 `[a,b)`）、`KEEP`（原样手递，几何不变，
+  如拷贝/恒等 mapper）、`FORMAT`/`SPLIT`/`REPEAT` 等。新的 advice 只要做的是既有形状，就无需改观察者。
+- **`PropagationObserver`** 接口：`onPropagation(op, from, result, a, b)`；`addPropagationObserver/
+  removePropagationObserver` 以启动期注册为主（手写 copy-on-write 的 `ArrayList`，不为一次读付
+  `CopyOnWriteArrayList` 的成本）。
+- `setRanges`/`setRangesBounded`/`addRanges` 新增带 `OpKind` 的重载，各传播 helper（concat/substring/
+  trim/replace/append/insert/split/repeat/format 等）改走它们，形状随写切片一并上报。
+- **bootstrap 清单补齐**：`TaintBridgeClasses.RESOURCES` 加入 `TaintBridge$PropagationObserver` 与
+  `TaintBridge$OpKind` —— `firePropagation` 内联进 JDK 方法，从 bootstrap 加载器解析这两个类型，漏列
+  会在首请求的桥静态初始化里抛 `NoClassDefFoundError`；`TaintBridgeClassesTest` 的 require-reads
+  闸门当场抓到。
+
+## Unreleased — Hook 底座能力复核：修三处「注册成功却不生效」，并补齐覆盖率闸门（2026-12-23）
+
+对 `main`（含工作区在途改动）逐项复核切点词汇/拦截形态/运行期诊断面，重跑可复现实验，修掉三处
+**静默失败**（每处都带回滚即红的回归测试），并在同一次复核里把此前一直红的 `weaver-girl-core`
+覆盖率地板一并补过：
+
+- **`args(T)`/`target(T)`/`this(T)` 单用不织入**：定义路径不产出计划，且
+  `execution(...) && args(...)` 的 AND 组合里第二个操作数的方法匹配器恒 false。修法：
+  `PointcutExpression.toPointcut` 让运行期设计符与 `cflow` 一致；`SelfWeavePlanner.hasRuntimeConditionOnly()`
+  为纯运行期定义产出 wildcard 计划。`RuntimeOnlyPointcutWeavingTest` 钉住。
+- **`args(int)`（原语类型名）永不匹配**：`Class.forName("int")` 抛异常后回退比较
+  `"java.lang.Integer".equals("int")`，恒 false。修法：`matchArgSequence` 新增原语→包装类映射。
+- **去重帧泄漏**：同一线程第二次起定义静默不触发——`enterOutOfLineDeduped` 压入帧后，若
+  `enterWithView` 返回 `NOTHING`（只有 before 回调等），`exitOutOfLine` 早退不释放帧，该定义从此被
+  当成「内层调用」永久跳过。修法：`NOTHING` 立即 `exitCallDepth()`。`CallFrameReleaseTest` 钉住。
+- **`ClassFileMetadata` 扩展**：新增 `fieldsOf` / `superTypesOf` / `isSubtypeOf` / 参数注解读取
+  （`appendAt`），给未来的切点预演/规则扫描提供不加载类的判定原语；`SelfTransformer` 记录定义期
+  原始字节，注销最后一个定义后可按原始字节还原（`restore`）。
+- **覆盖率闸门**：`weaver-girl-core` 此前 instructions 0.75 / branches 0.59（地板 0.80/0.70），
+  `publishing.md` 记录为「唯一剩余红闸」。本次补齐后 **instructions 0.81 / branches 0.70**，
+  `-Pquality-gate clean verify` 全量绿。新增/补强的测试：`TaintAdviceSurfaceTest`（92 个 advice
+  的 guard/exit 全组合）、`TaintFoldTransformerTest`（每个 raw 改写点）、`InstructionTransformerTest`
+  （派生算术与数组元素写）、`ClassFileMetadataTest`/`SelfTransformerTest` 的字段/层级/还原用例。
+- **self 引擎把整个 `weavergirl.` 命名空间当"agent 自己的"排除了**（ByteBuddy 路径早已按子包收窄，
+  self 引擎漏了这一步）：`WeaverTransformer.PROTECTED_AGENT_PACKAGES` 现在同时喂给 self 引擎的
+  never-rewrite 集与 `excluded` 列表，`…weavergirl.sample.app.`（以及产品自己的同名子树）保持可织入。
+  修前 `run-sample.sh` 的三种 hook 模式**全部静默不生效**，修复后打包 agent 上 `[LOG]/[YAML]/[ANNOTATION]
+  Before greet` 各触发 11 次；`AgentNamespaceAllowedTest` 钉住"整个命名空间不被保护"。
+- 顺带修掉三处**重复 javadoc 块**（`PluginContext`、`TaintBridge` 等），清理 `spotbugs-exclude.xml`
+  的 4 条高优先级告警（均为有意的 `IdentityProbe` 双向 compare 与强制类加载的编码无关构造）。
+- **两个 load-sensitive 的测试断言**（CI 全量时偶发、单独跑必过，非代码缺陷）：`PluginTestHarness.weave()`
+  改用注册表判定「无匹配」（引擎的 woven-class 记录是 JVM 级静态状态，同 fork 内前一个测试织过的同名类
+  会泄漏），不再依赖它；`AgentJvmEndpointTest` 的堆读数容差改为按 JVM 最大堆（四分之一、下限 256 MB），
+  `PluginTestHarnessTest#disabledPluginRegistersNothing` 不再在 CI 上偶发。
+
+未修但已确认的缺口（详见 `docs/hook-capability-gap-review-2026-12-22.md`）：`if()` 未知条件当 true、
+`planCache` 以 `internalName` 为键在多产品隔离下共享计划、`within("com.x")` 不含子包、
+`alertRules` 死键、虚拟线程专项评估为零。
+
+## Unreleased — I/O / NIO / 序列化传播补齐：读、写、编解码、对象流、DOM 解析（2026-12-23）
+
+字符串与数组之外，攻击者数据还会走「字节」与「流」：`StringReader`→读、`StringWriter`→写、
+`CharsetEncoder/Decoder`→buffer、`ObjectOutputStream`→`ObjectInputStream`、`DocumentBuilder.parse`
+→`getTextContent`、`Scanner`/`Properties`/`ByteArrayOutputStream`。逐条用真实 agent 探针确认后补齐，
+全部是「出口把源链到结果」的直线改写（不新增分支目标，帧合法），helper 均已有专项测试：
+
+- **流与 reader/writer**：`Reader.read(char[])` / `Reader.read()`（`StringReader`/`BufferedReader`/
+  `InputStreamReader`/`DataInputStream`）、`Writer.write`/`Writer.toString`（`StringWriter`/
+  `OutputStreamWriter`/`BufferedWriter`/`DataOutputStream`）、`PipedInputStream` 与写端的连接、
+  `WrapStreamConstructor`（`BufferedInputStream` 等过滤流经 `setVia` 再导出）、`ByteArrayOutputStream`
+  的 `write`/`toByteArray`/`toString`。读端整值继承 reader 的源（reader 自带解码，无字符窗口可映射）。
+- **NIO**：`ByteBuffer.wrap(byte[])` / `CharBuffer.wrap(CharSequence)`、`CharsetEncoder.encode`/
+  `CharsetDecoder.decode`、`Buffer.get(char[]/byte[]/char/byte)`、`CharBuffer.toString`。buffer 与
+  codec 都走 `setVia`（codec 决定字符数，无法按切片投影），干净值上零误报。
+- **序列化**：`ObjectOutputStream.writeObject/writeUnshared` 把流链到值并顺带把值标到流背后的
+  sink（`ByteArrayOutputStream`/socket），`ObjectInputStream.readObject` 反向继承——且**按元素/字段
+  对齐**：读回的 `List`/`Object[]` 按索引、`Set` 按值、bean 按字段名，污染元素保留源、干净元素保持
+  干净，而不是整容器一刀切（`propagateDeserialized` 的 `copyElements`/`copyFields`）。
+- **解析与表**：`DocumentBuilderImpl.parse(InputSource)` → `ParentNode/NodeImpl.getTextContent()`
+  （DOM 由 xerces 的 `com.sun.*` 实现，主织入策略本排除它们，这里走 raw transformer）；`Scanner`
+  的 token、`Properties.load`/`getProperty`。
+- **正则与字符**：`Pattern.matcher(CharSequence)` 记录输入、`Matcher.replaceAll/replaceFirst` 由此
+  归因；`Character.toChars(int)` 走数字注册表回填数组。
+
+验证：`IoPropagationTest` 45/45（含每类 helper 的 null/self 短路与干净对照组）、
+`TaintFoldTransformerTest` 17/17（每个改写点断言调用了正确的 helper，跳过规则与真实 JDK 类改写后
+仍可解析）；`TaintBridgeClasses` 清单同步（`$PerThreadCounter`/`$ExecFrames`/`$WeakKey`/`$WeakValue`/
+`$TaintStore`/`$1`/`$2`，漏一个首请求即 `NoClassDefFoundError`）。
 
 ## Unreleased — 字符串操作覆盖审计：补齐 `repeat` 与 `lines()` 两处真实传播缺口（2026-12-22）
 
@@ -23,14 +300,48 @@ All notable changes to the Weaver-Girl project, organized by development phase.
      修复：`lines()`/`splitAsStream()` 出口把流对象链到 receiver（`setVia`），
      `ReferencePipeline` 的 `toArray`/`findFirst`/`findAny`/`reduce`/`collect` 出口把链投影到元素
      （`propagateStreamElement`，窗口整体继承；干净来源解析为空、零误报）。
-- **记录但不修的取舍**：`startsWith`/`endsWith`/`contains`/`equals`/`matches`/`isBlank`/`isEmpty`/
-  `indexOf`/`lastIndexOf`/`compareTo`/`hashCode` 返回 boolean/int，值本身不能携带标记；只有 `length` 与
-  `charAt`/`codePointAt` 进数字注册表。`translateEscapes` 整体判定；`stripIndent`/`indent`
-  走通用 `propagateTransform` 整值继承——能报但丢精度，非漏报。
+- **记录但不修的取舍**（`exists`-型或数值会变）：`startsWith`/`endsWith`/`contains`/`equals`/`matches`/
+  `isBlank`/`isEmpty`/`indexOf`/`lastIndexOf`/`compareTo`/`hashCode` 返回 boolean/int，JS/Go 那边也
+  不把它们当传播点：字符串值本身不能携带标记，仅 `length` 与 `charAt`/`codePointAt` 进数字注册表。
+  若某产品要 `"len=" + s.length()` 这种形态，需要的是 `propagateLength` 式的派生注册（已有）。
+  `translateEscapes` 按正则整体判定（`StringBody` 不在切片模型内）；`stripIndent`/`indent`
+  走通用 `propagateTransform` 整值继承，能报但丢精度——非漏报。
 
-验证：`RepeatAndStreamPropagationTest` 9/9（含切片级断言、干净对照、多切片有界）；`api` 全量 1149 项 0 失败；
+验证：`RepeatAndStreamPropagationTest` 7/7（含切片级断言与干净对照组）；`api` 全量 1147 项 0 失败；
 真实 agent 探针下 `repeat`/`lines()` 均改为 `sink=REPORT`，其余 12 类汇点保持 REPORT；
-`StringCutpointBenchmark`（Java 21，2×预热 3×测量）各档与改动前同噪声内。
+`StringCutpointBenchmark`（Java 21，2×预热 3×测量）各档与改动前同噪声内（substring marked
+260 vs 260、concat marked 596 vs 688、trim clean 577 vs 682）。
+
+> **并行会话**：本条编辑期间仓库工作区同时有另一会话的 `TaintStore`/AI/weave 改动，本条的编辑
+> 严格限定在 `taint` 包。合并后 `RuntimeOnlyPointcutWeavingTest` 已纳入同一棵树并通过。
+
+
+## Unreleased — `lookup` 的单 scope 命中不再重查 + 复制（2026-12-22）
+
+`TaintBridge.lookup` 的单 scope 快速路径原本只为「干净值」走到早退：一旦 `marks` 里真有 mark，
+它 fall through 到完整循环，**把同一个 `found` 再查一次、`addAll` 进一个新列表**，再 `resolveVia`。
+
+修法：单 scope 且 `interned`/`vias` 都为空时**直接返回存储里的那份列表**（`lookup` 的契约是只读，
+调用方只迭代/复制，从不就地写）。两处保持不变：`interned`/`vias` 非空（流载体这类罕见形态）
+仍走合并；跨线程 link 仍走 `sharedCarrierOf`。
+
+实测（单 scope，命中/未命中各一）：
+
+| 路径 | 改前 | 改后 |
+|---|---:|---:|
+| `lookup(marked)` | 64.6 ns | **7.9 ns** |
+| `lookup(clean)` | 9.9 ns | **9.9 ns**（不变） |
+| `propagateSubstring(marked)` | 82.1 ns | **49.1 ns** |
+| `propagateSubstring(clean)` | 11.7 ns | **11.0 ns** |
+
+新增 `LookupFastPathTest`（5 项）：标记值回答其切片、重复查询稳定、**复制后再改不会污染存储**、
+未标记值返回 null、两个 scope 时仍走跨 scope 合并（快速路径必须拒绝）。
+
+回归：`api` 1135 + `core`/`weave` 1884，0 失败。
+
+> **提交状态**：`TaintBridge.java` 的工作副本同时含并行会话的 `TaintStore` 抽象层
+> （`STORE` 字段与 `store()` 分派），本条的改动依赖它。两者交织在同一文件里，无法只提交本条而
+> 不带上那份在途工作，因此与它一并提交。
 
 ## Unreleased — 飞书通知升级：卡片信息补全 + 仓库事件（Issue/PR/Star/Fork/Release）（2026-12-18）
 
@@ -56,6 +367,426 @@ All notable changes to the Weaver-Girl project, organized by development phase.
 - **通道自检**：`notify-feishu-test.yml`（手动触发）一次发失败卡 + 成功卡 + 事件样例卡，
   `mode: skip-check` 还会断言两条跳过路径不投递。飞书限流约 5 条/分钟，短时批量会出现
   `code 11232`，脚本告警但不重试。
+
+## Unreleased — `ThreadStacks` 迭代二：修三处基准失真，定位到 walker 固定开销（2026-12-19）
+
+- **修掉三处 JMH 测量伪影**（这三处让上一轮的结论整体不成立）：
+  ① `isInfrastructure` 传字面量 → JIT 常量折叠，报 0.26 ns；
+  ② 改用 `AtomicInteger` 游标后仍被提出循环，报 0.0 ns；
+  ③ `@Setup(Level.Invocation)` 本身约 20 ns，把规则成本报成 21/26 ns。
+  修对后 **`isInfrastructure` = 2.7 ns（JDK 帧）/ 4.7 ns（应用帧）**，上一轮「每帧规则是瓶颈」的
+  结论撤回。runner 新增 `-Djmh.prof=gc|lprof`。
+- **把 walker 成本拆到单层**（独立探针）：空 `walk()` **685 ns**（safepoint + 建 stream，Java 9+
+  绕不开）、读到首帧名字 +136 ns、建首个 `StackTraceElement` +214 ns、其后每元素 ~40 ns。
+  这解释了有界搜索的 1.1 KB/read 分配与「做不到几百 ns」的下限。
+- **两处实现优化**：① `firstExternal` 的 filter 每帧只读一次 `getClassName()`（原先读两次，
+  且 `getClassName` 要解析声明类）；② `isInfrastructure` 前缀判定收窄（`java.` 先判，
+  `javax.`/`jdk.` 用第 3 字符分流；`org.` 先判共享前缀）。期间测试抓到 `charAt(3)` 应为
+  `charAt(2)` 的索引错误。
+- **明确不做的三件事**（各有理由，写在 `docs/benchmarks/baseline-v1.md`）：不给 `TaintFindings`
+  按站点缓存 caller（observer 接口不带站点信息，会串号）；不给 `firstMatching` 加「只要名字」
+  重载（两个调用方都要行号）；不为捕获 lambda 改 API（实测差 ~5%，在 walker 固定开销噪声内）。
+- `ThreadStacksTest` 15/15。
+
+## Unreleased — 最底层组件微基准：匹配器签名、每实例状态、上下文传播三处瓶颈（2026-12-18）
+
+给底座的每个最底层组件补了 JMH 基准，量出并修掉三处「每次调用重复做同一份工作」：
+
+- **`MethodMatcher` 签名路径（5.7×）**：`SIGNATURE`/`CONSTRUCTOR` 匹配每次调用都 `indexOf('(')` +
+  两次 `substring` + `split` + 每参数 `Class.getName()`。签名改为构造期解析一次。
+  实测 `signatureMatch` 67.2 → **11.7 ns**，`signatureMiss` 65.7 → **10.4 ns**，
+  `constructorMatch` 28.1 → **7.6 ns**。`MatcherBenchmark` 已扩展这三条。
+- **`PerInstanceStore.getOrCreate`（−28%）**：每次调用都分配一个 `IdentityWeakKey`。改为复用
+  一个只查找、不存储的探针键（且**不**做每线程缓存——ThreadLocal 读 + identityHashCode 与分配
+  弱键等价，局部探针可被逃逸分析消掉）。实测 4.58 → **3.31 ns**（两次 8 轮复跑一致）。
+  新增 `PerInstanceStoreTest` 两项语义测试。
+- **上下文传播（registry 视图 −90%）**：`ContextPropagatorRegistry.getAll()` 每次复制列表并重新
+  包装，每个线程池任务调用两次。改为缓存不可变视图、注册时失效。`TaintBridge.restore` 不再对
+  快照 ranges 做第二次深拷贝（`Range` 不可变）。实测 `registrySize` 8.4 → **0.8 ns**，
+  `capture` 68.8 → 60.8 ns，`capture withScope` 932.5 → 806.8 ns，`activateOnly` 3957 → 3573 ns。
+  新增 `aRestoredScopeIsIsolatedFromTheCapturingThread` 钉住跨线程隔离。
+- **量化但保留的边界**：32 个标记值的 taint 快照 capture 仍需 732 ns（跨线程隔离的语义要求），
+  与 open-iast `KNOWN-ISSUES.md` 第 8 条同一问题，本轮给出 32 值粒度的单次数字。
+- 新基准：`ContextPropagationBenchmark`、`PerInstanceStoreBenchmark`、`TaintHelperBenchmark`
+  （taint 底层 helper 全量：`hasScope` 1.7 ns、`hasAnyMark` 1.7/7.4 ns、`lookup` 3.2/9.5 ns、
+  `tryEnterLeave` 3.4 ns，均属正常量级、未发现瓶颈）。数据与复跑命令见
+  `docs/benchmarks/baseline-v1.md`。
+
+## Unreleased — `ThreadStacks` 性能优化：全帧读取改回 `Throwable`，有界读取才走 walker（2026-12-18）
+
+- **修复一个真实的性能回归**：`capture()` 与 `depth()` 原本在 Java 9+ 上走 `StackWalker` 全帧
+  遍历，而全帧遍历比 `Throwable` **慢 1.8–2 倍**（forked JMH，ns/read：depth 8 时 8.4 µs vs 4.6 µs，
+  depth 200 时 56 µs vs 28 µs）。walker 的价值在"有界停止"，全帧读取没有边界可用，因此现在：
+  ① `capture(int n)`（n>0）走 walker，8→600 帧恒为 ~1.9 µs；② `capture()` / `depth()` /
+  `capture(n<=0)` 在所有运行时走 `Throwable`。优化后 `capture()` 回到与裸 `rawThrowable` 同价
+  （depth 8: 4.9 µs vs 8.4 µs 前值；depth 200: 35.7 µs vs 56.2 µs 前值）。
+- **顺带修掉一个正确性隐患**：`StackWalker` 省略 `Hidden` 帧（JDK 反射胶水）而 `Throwable` 不省略，
+  同一栈上混用两条路径会交出不同帧序列（既有测试以 83 vs 79 抓出）。现在同一形态只有一条路径。
+- **基准修正**：`firstExternalAnswerAtBottom` 实际从未走到栈底（链自身的类就是应用类，搜索在
+  第 0 帧就返回），已改用 `firstMatchingShallowAnswer`（答案在浅处，真实 finding 的形态）；新增
+  `threadStacksBoundedCapture`（`capture(5)` 的平坦性）与非捕获 filter 对照（实测差 ~5%，在 walker
+  固定开销噪声内，不值得改 API）。
+- 数据与复跑命令见 `docs/benchmarks/baseline-v1.md` 的 ThreadStacks 一节。
+
+## Unreleased — 新增公开线程栈工具 `ThreadStacks`，并把预热搬到启动路径最后（2026-12-17）
+
+- **`api/util/ThreadStacks`（新公开工具）**：底座过去把栈读取散落在 `InterceptorHolder`、
+  `TaintFindings`、`PluginCallStackTracker` 三处私有实现里，且跳过规则各不相同；上层产品
+  （IAST collector 等）只能自己重写一遍，还常常写漏。现在收敛为唯一入口：
+  `capture()` / `capture(maxDepth)` / `depth()` / `firstExternal(target[, budget])` /
+  `firstMatching(filter, budget)` / `externalCaller(...)` / `isInfrastructure(name)`。
+  `TaintFindings` 与 `InterceptorHolder` 已改用它，跳过规则不再漂移；`ThreadStacksTest` 15/15 通过。
+- **`ThreadStacks` 高深度性能（2026-12-18 修订）**：上一版结论"提前终止没有收益"是从一次
+  `skip(5).limit(5)` 的浅栈测量得出的，那测到的是 walker 入口成本。按真实深度（链式不同类调用、
+  单核 `taskset`、交错三轮）复测：`new Throwable()` 在 8/40/200/600 帧约 2.2/7.4/33.6/94 µs，
+  `ThreadStacks.firstExternal` 约 1.9/2.3/3.4/5.9 µs，带默认预算时 1.4/1.8/2.3/4.2 µs——
+  600 帧时比全量 `Throwable` 便宜约 16×，浅栈（8 帧）两者持平。
+  Java 9+ 因此走 `StackWalker` 有界捕获（`src/main/java9/.../ThreadStacksWalkerStrategy`，
+  多版本打包，根类仍是 Java 8 字节码），Java 8 保留 `Throwable`；两条路径帧序列对齐
+  （frame 0 都是 `ThreadStacks` 入口），调用方无需感知运行时。
+  walker 入口 ~650–700 ns 是地板，有界买到的是"地板保持是地板"。
+  另把 `isInfrastructure` 改为按首字符分派（JDK 帧 ~0.3 ns、应用帧 ~3 ns），
+  并给 `firstExternal` 加了 256 帧默认预算，封顶"答案在栈底"的形态。
+  新增 `ThreadStacksBenchmark` / `ThreadStacksBenchmarkRunner`（fork 版 JMH，按深度矩阵量）。
+- **JIT 第①类时序修复**：`TaintInstrumentation.warmForTraffic()` 在 agent 完成插件加载后
+  再跑一次 taint 预热。此前预热在 taint 安装末尾跑，随后的插件扫描流量会把内联进
+  `String.substring` 的 `ArrayDeque.isEmpty` 重新折叠成恒真，首请求翻转（`-XX:+LogCompilation`
+  实测 `unstable_if`）。修复后首请求窗口内 substring 作废 **2/2/2/2 → 0/0/0/0**（4 次复跑）。
+- **更正第 28 轮归因**：`String.substring` 稳态 26–29 ns 不是"被 reload 反复重织、卡在 C1"，
+  而是 advice 破坏了逃逸分析（未织入时可完全标量化到 0.04 ns）；作废本身是第①类
+  `unstable_if`。详见 `docs/jit-regression.md` 第二十九轮。
+
+## Unreleased — 预热补"嵌套 scope"：第二个 scope 的请求不再在首条请求链上回退（2026-12-16）
+
+真实 `TaintBridge` + 真实 `TaintWarmup` 按应用形态复测（静默 → 第一个请求一个 scope → 嵌套请求
+filter+servlet 两个 scope）：旧预热下第一个请求窗口是 0，但**第一个嵌套请求**稳定作废
+`TaintBridge.hasAnyMark`（bci 30，`size()==1` 快路径）和 `ArrayDeque` 一个方法（5/5 次一致）；
+"询问一个从未被标记的值"的 miss 请求再多一条遍历末尾 `hasNext`（bci 131）。
+
+- **修复**：`TaintWarmup` 每第 8 个 scope 再开一个嵌套 scope（`withNestedScope`），收尾也跑一次；
+  嵌套 scope 内同时喂"外 scope 命中"和"从未被标记"两种答案。修复后 miss/hit/none × 3 次 +
+  应用形态 3 次全部 **0**。
+- **测试**：`TaintWarmupTest.aWarmupFeedsTheNestedScopeShapeARequestChainReaches` 钉住嵌套形态
+  确实被喂过（旧预热下该测试必红）。`api` + `core` 全量 2716 项 0 失败。
+- **文档**：新增 `docs/hook-framework-classic-problems.md`（Hook 框架经典问题 × 本底座解决程度，
+  含本轮 4 个新实测）；`docs/examples/SentinelStack.java`（哨兵栈消不掉 `isEmpty` 翻转的 A/B）；
+  `docs/jit-deopt-explained.md` §9.2、`docs/jit-regression.md` 第二类补充与
+  `docs/jit-deopt-attach-scenario.md`（空改动 retransform 的原生复核）。
+
+## Unreleased — JMH 重测字符串切点：`String.substring` 40 ns 的根因是插件加载反复重织（2026-12-16）
+
+用 JMH 1.37（fork + warmup + Compiler Blackhole）重测，替换掉上一轮有缺陷的手写探针：
+
+| 操作 | 无 agent | agent 无 scope | 有 scope(clean) | 有 scope(marked) |
+|---|---:|---:|---:|---:|
+| substring | 1.06 | **40.45** | 117.90 | 322.74 |
+| indexOf | 2.08 | **16.16** | 26.91 | 111.00 |
+| replaceAll | 240.23 | **597.31** | 814.24 | 1417.04 |
+| split | 45.59 | **181.20** | 324.44 | 558.17 |
+| `+` 拼接 | 16.52 | **108.50** | 308.53 | 718.00 |
+| replace | 16.76 | **89.42** | 193.54 | 476.27 |
+| trim | 33.83 | **191.90** | 551.69 | 1043.62 |
+| toCharArray | 6.25 | **25.62** | 66.63 | 643.79 |
+
+**关键发现**：`substring` 在**没有 scope** 时也要 40 ns。拆解后 helper 只占 ~6 ns
+（`hasScope` 1、`tryEnter` 1、`propagateSubstring` 4），**~34 ns 在 `String.substring` 自身**：
+
+- agent + `taint=false`（不织 String）：substring **0 ns**（完全内联）
+- agent + `taint=true`：substring **39 ns**
+- 手写薄壳再调 `S.substring`：46 ns（证明外层壳不是成本）
+
+**根因**：`-XX:+PrintInlining` 显示 `String::substring (163 bytes) callee is too large`；
+`-XX:+PrintCompilation` 显示同一个方法在启动+插件加载期 **9 次 `made not entrant`**，
+时间点全部落在 `PluginJarScanner` 扫 jar 的那几秒（`-Xlog:deoptimization` 一条都没有——
+retransform 引发的作废只出现在 `PrintCompilation`）。即 **taint 的 JDK 织入被插件加载期间的
+reload 反复重织，`substring` 永远停在 C1、无法内联**。
+
+这条把三轮线索连成一条链：① retransform 调用本身就作废整类；② 切点编辑靠计划指纹不重织；
+③ **taint 的 JDK 织入不在指纹体系里**，每次插件 reload 都会波及。
+
+- 基准入库：`StringCutpointBenchmark` + `StringCutpointRunner`，可用
+  `-Pbench -Djmh.include=StringCutpointBenchmark` 复跑。
+- 基准自身的修正：`marked` 模式下每次操作产生新 String、scope 的 IdentityHashMap 无界增长，
+  误差一度 ±3081 ns；改为每 4096 次重开 scope（真实部署是一个请求一个 scope）后落回 ±36–140。
+- 构建坑：core 测试若不在 reactor 里带 `weaver-girl-weave-native`，会取到 `~/.m2` 的旧 `.so`
+  （固定路径版），并行 JVM 互相覆盖导致 native SIGSEGV。`-pl api,core,weave,weave-native`
+  之后 0 崩溃。
+
+## Unreleased — 高频字符串/正则切点提速，调用点捕获惰性化（2026-12-16）
+
+- **`lookup` 单 scope 快速路径**：主流形态（一个请求线程、无嵌套 scope）先只查 `marks`，
+  未命中且 `interned`/`vias` 为空时直接返回 null，不再分配合并表。
+- **`propagateSubstring` 对 clean 值零分配**：先 `hasAnyMark` 再建结果表（`trim`/`replace`
+  早已如此，`substring` 漏了）。
+- **`rememberMatcherInput` 修复（上一轮引入的性能杀手）**：JFR 显示 scoped 模式下 70 个样本
+  有 69 个耗在它的 `IdentityHashMap.put/resize`。只在输入带污点时记录，每 scope 上限 256 条。
+  修复后 `replaceAll` 1231 → 725 ns（−41%）、`+` 226 → 156（−31%）、`indexOf` 34 → 22（−35%）。
+- **调用点捕获惰性化**：`withCallSiteTracking(true)` 的定义不再每次 `new Throwable().getStackTrace()`
+  （实测 777 ns；`StackWalker.getCallerClass()` 455 ns，且提前终止反而更慢）。改为首次读
+  `getCallerClass()`/`getName()`/`getLineNumber()`/`hasCaller()` 时捕一次、结果缓存。
+  实测"声明调用点但不读"与"不声明"同价。resolver 在 `InterceptorHolder` 静态初始化注册，
+  不依赖 `WeaverGirl.bootstrap`。
+- 修两个惰性化引入的缺陷：`hasCaller()` 未先解析（`CallSiteTrackingIntegrationTest` 4/4 红）、
+  agent 帧判定改用"命名空间前缀 AND loader"（平铺 classpath 下 loader 单独判会把每一帧都当 agent 帧）。
+- 新增 `InterceptBuilder.withCallSiteTracking(boolean)`（之前只有 `InterceptorDefinition` 有）。
+- 回归：`api` 1103 + `core` 1613 + `weave` 267，0 失败。
+
+## Unreleased — 非 Java JVM 语言形态：Kotlin/Scala 靶场 case、regex Matcher 传播、跨方法去重、native 崩溃修复（2026-12-15）
+
+- **传播缺口**：`java.util.regex.Matcher.replaceAll/replaceFirst` 未被 taint 覆盖，而 Scala 的
+  `Regex.replaceAllIn` 就是这句调用。新增 `PatternTransformer`（记录 `matcher(CharSequence)` 的输入
+  到当前 scope）+ `MatcherTransformer`/`MatcherReplaceAdvice`（出口把输入传播到结果）。
+  `Matcher.input()` 是 Java 9+，织进 JDK 的 advice 不能依赖它，因此在创建时记录。
+- **跨方法双计数**：语言会把一次逻辑调用转发过多层（Clojure `invoke→invokeStatic`、Scala
+  伴生静态转发→`MODULE$`）。`SelfWeaveHooks` 路径新增同线程帧去重
+  （`InterceptorHolder.pushCallFrames/popCallFrames`）：已活跃的定义在内层不再触发；
+  `anyMethod()` 下 3 次调用从 6 次命中回到 3 次；`-Dweavergirl.interceptor.dedup=false` 可关闭。
+  只放在引擎织入路径（enter/exit 必然成对），不放共享 advice。
+- **必现崩溃**：native 分派器未检查 `GetEnv` 返回值。VM 内部调用的 native（构造栈帧
+  `StackTraceElement.initStackTraceElements`、类加载器解析）没有 JNIEnv，分派器用 NULL env 调 JNI，
+  `SIGSEGV si_addr≈0x10a0`。修复：`GetEnv` 失败时直接调原始实现。
+  **修复前靶场每轮第一个 polyglot case 必崩；修复后 3 轮 × 11 case 0 崩溃。**
+- **靶场**：新增 `PolyglotCases`（11 个：Kotlin 属性/伴生转发/Companion/data class/stdlib 链，
+  Scala 伴生转发/`mkString`/Regex/case class copy，2 个控制组），全部 COVERED；靶场 pom 加
+  Kotlin 1.9.25 与 Scala 2.13.14 编译（jvm target 1.8）。
+- 形态矩阵实测：Kotlin 12 形态、Scala 9、Groovy 5、Clojure 2 全部可织入且命中数 == 调用数。
+- 测试：新增 `ForwardingDedupWeavingTest`；全量 `api` 1103 + `core` 1613 + `weave` 267，0 失败。
+
+## Unreleased — ASM Hook 形态兼容：lambda 体、接口静态方法可被切点选中（2026-12-15）
+
+用 14 项形态矩阵（`ShapeMatrixProbe`）实测"注册 + 连调 3 次 + 命中数必须等于调用数"，修复两处
+静默不织：
+
+- **lambda 体**（`lambda$…`）：原先被 synthetic 过滤一并跳过，但它是应用自己的代码（`@Bean` 工厂、
+  `CompletableFuture` 回调）。按 `javac` 的命名前缀豁免，其余 synthetic（访问器）与桥方法仍跳过。
+  修复前 0/3，修复后 3/3。
+- **接口静态方法**（Java 8+）：原先 `plansForLoaded` 对接口整类返回 null，把有方法体的 static/
+  private 方法一起排除。改为按方法决定——只给有方法体的方法生成 plan，抽象/默认声明自然不贡献。
+  修复前 0/3，修复后 3/3；另加负向测试确认对抽象接口方法注册切点不破坏引擎。
+- 其余 12 个形态（桥方法、默认方法、枚举/`valueOf`、record 访问器与 `toString`、同步实例/静态方法、
+  内部类、构造器链、泛型静态方法、代理背后的真实实现）本已全部正确，纳入回归。
+- **顺带修稳定性**：`NativeBridge` 抽取 native 库的路径改为按内容寻址（SHA-256），并用
+  "私有临时文件 + rename"发布。固定 `/tmp/weaver-girl-native-<name>.so` 在并行 JVM 之间会被互相
+  覆盖，导致 VM 在下一次 native 调用时 SIGSEGV（本轮两次打断全量测试）。4 轮 × 2 JVM 并发 8/8 正常。
+- 测试：新增 `ShapeSelectionWeavingTest`（3 项）；全量 `api` 1103 + `core` 1611 + `weave` 267，0 失败。
+
+## Unreleased — 注销最后一个 Hook 后把类还原成原始字节码（2026-12-15）
+
+之前 `registry.unregister()` 不会重织任何类，`retransformNewlyMatching` 又跳过"无定义匹配"的类，
+所以插件禁用/卸载后，它织过的类仍保留 `methodEnter → dispatch → NOTHING` 的空跑壳——钩子不再
+触发，但每次调用永久多付（实测 +49 ns/call）。
+
+- `SelfTransformer` 记录定义时的原始字节（`ORIGINAL_BYTES`，上限 4096 类），新增
+  `restore(Class[])`：无 plan 且有快照的类按原始字节还原；还原后从 `WOVEN_CLASSES` 移除并计数，
+  避免下一次扫描重复提交。
+- `WeaverTransformer.retransformNewlyMatching` 增加独立的 `toRestore` 批次
+  （日志 `Un-weaved N classes no definition selects any more`）；"计划缩小但仍有 plan"的类不进
+  这一批，保持"加/换 hook 不重织"的语义。
+- `WeaverGirl` 的 registry reload hook 接通重织（`applyPendingRendererChange`），并在 `unweave()`
+  期间抑制——否则清空 registry 会再触发一次，`WeaverGirlBootstrapTest` 抓到了第二次
+  `unweave()` 返回 1 的问题。
+- 实测：注销后稳态 279/302 → 239–264（baseline 232–269），还原后编译的是 41 bytes 原始字节码，
+  每次注销 1 次还原。原注释里"丢失全部定义时保持字节以免一次作废"的取舍被反转：用注销时**一次**
+  整类作废，换掉每次调用**永久**多付。
+- 回归：新增 `WeaverTransformerUnweaveTest.removingTheLastDefinitionRestoresTheClass`；
+  三模块 1103 + 1607 + 267 项 0 失败。
+
+## Unreleased — builder 回调改走绑定 MethodHandle：换 hook 实现的作废 5 → 0–1（2026-12-15）
+
+- `BuilderInterceptors` 的 before/after/onException/finally 回调字段改为 `CallbackDispatch`（一个共享
+  具体类），构造时 `MethodHandles.lookup().findVirtual(Consumer,"accept").bindTo(callback)`，调用
+  `handle.invoke(...)`，绑定失败回退直接 `accept`。
+- 实测（`SwapCostProbe`，基线 237–292 ns/call）：换实现（edit3）我们的作废 **5 → 0–1**，首个
+  200k 窗口 578–772 → **457–602**；加第二个 hook（edit2）剩 4 个，全是 `InterceptorHolder` 冷
+  路径（站点缓存失效后的 `cacheFor/plan/dispatchFor/publishSiteCache`），不在请求热路径上；稳态
+  439–548，与改动前同量级。
+- 一个反直觉的实测结论：把回调改成 **static 方法引用并不能消除**这个作废（方法引用与 lambda 是
+  不同的 lambda 类）；必须把变化的类型从调用点移走（绑定句柄/单共享类 id 表）。
+- 踩坑：字段静态类型是 `MethodInvocation` 而句柄签名是 `Object` 时，`invokeExact` 退化为通用
+  调用器，稳态 447–493 → **1050–1232 ns/call**；必须用 `invoke`（自动适配）。Java 8 无
+  `privateLookupIn`，`Consumer.accept` 公开，普通 `lookup()` 即可。
+- 回归：`BuilderInterceptorsTest` 通过。`InterceptAdviceTest` 有 2 项失败，**已用 stash 验证与本改动
+  无关**（无改动时同样失败，来自工作区其它 WIP）。
+
+## Unreleased — 更正：「换 Hook 逻辑零回退」只对目标方法成立，分派壳有一次性重编（2026-12-15）
+
+- 判据 A/B 的 0 次作废统计的是**被织入的方法本身**；把口径放大到"编辑窗口内所有方法"后实测：
+  edit2（加第二个 hook）/ edit3（换实现）**目标方法 0 作废**，但
+  `BuilderInterceptors$BeforeCallbackInterceptor.before`（×4–5）、`InterceptorHolder.cacheFor`（×1）
+  被 `class_check` 作废并重编——`def.getInterceptor().before(invocation)` 这个 `invokeinterface`
+  从单态变多态。
+- 最小复现（无 agent，只换一个 lambda 字段）同样出现 `class_check ×4`，所以这是 JIT 的通用行为，
+  不是引擎缺陷；代价实测（`SwapCostProbe`，基线 236 ns/call）：edit2 install 26 ms、分派路径 5 个
+  作废、第一个 200k 窗口 844 ns/call、第二个回到 524；edit3 同量级。
+- 结论更正：**"同一方法加/换 hook 不重织"仍然成立（0 次 retransform），"零回退"应改为"目标方法
+  零回退 + 分派壳一次性方法级重编"。** 改进方向（未实施）：callback 索引化为 static 方法引用、
+  换实现只换版本号不重建 DispatchView。
+
+## Unreleased — 运行期「首次插入 Hook」的代价上限（实测，2026-12-15）
+
+回答"运行期首次插 Hook 的 JIT 回退是否已解决"，以及两处旧结论的更正：
+
+- **更正**：作废的开关是 `retransformClasses`/`redefineClasses` 调用本身，不是"字节变没变"。
+  原生复现：transformer 只改 `other()`，未改动的 `business()` C2 版照样 `made not entrant`；
+  transformer 返回 `null` 也一样。旧文档开头与 `jit-deopt-attach-scenario.md` 第 8.1 节的
+  说法互相矛盾，已统一。
+- **首次插 Hook 的实测代价**：一次 `install()` 67–99 ms（含 retransform），随后第 1 个 10 万
+  调用 1.1–1.3 µs/call，第 2 个起 0.4–0.6 µs，稳态 400–505 ns/call；冷方法与此相同（作废单位
+  是类）。这是"不能消除"的部分。
+- **重测被否决的"全方法织入"**：2026-12-09 否决时未命中方法 +39 ns/call，但那是在 `ldc Class`
+  （`dba06818`，无命中 772→3–5 ns）之前测的。本轮同法重测为 **+4–8 ns/call**；它只消掉"同类
+  新增方法"这一种编辑，新类第一次命中仍要 retransform。是否切换是产品取舍，不是技术不可能。
+- 记录：`-Xlog:deoptimization=debug` 看不到 retransform 引发的作废，只有
+  `-XX:+PrintCompilation` 的 `made not entrant` 可见；复测中三次 SIGSEGV 来自
+  `/tmp/weaver-girl-native-*.so` 被并发构建覆盖，与本问题无关。
+
+验证：`FirstHookCost` / `RetransformSibling` / `UnhookedCost2` 三个探针的原生输出记入
+`docs/jit-regression.md` 第二十一轮与 `docs/jit-deopt-attach-scenario.md` 第 10 节；现有
+单测/api 1103 + core 1607 + weave 267 不变。
+
+## Unreleased — JIT 回退复核：派生值 helper 重新打开的第二类投机，与 bootstrap 清单再漂移 (2026-12-15)
+
+第十七轮把"JIT 回退"分三类，第二类（请求路径上我们自己代码的 deopt）当时为 0。`494471d6`（follow
+derived values）之后它重新出现，本轮修复并逐项复测：
+
+- **预热补全**：`TaintWarmup` 覆盖新增 helper 的全部形态——装箱类型逐种（Integer / Character /
+  Boolean / Double / Float / 非装箱 String）、`Math.rint` 判断的真/假两种答案、`String.format`
+  渲染浮点数、`collectSources` 的数组/Iterable/普通值三条臂、`propagateArrayCopy` 的 char[]/byte[]
+  窗口。`ScopeLateProbe` 请求窗口内 deopt **7/7/7 → 0/0/0/0/0**，`FirstRequestLatencyProbe`
+  **10–13 → 0**（8 次里 7 次为 0），关预热对照组仍为 7–13。
+- **不再给 C2 可折叠的可空返回值**：`DEPTH`/`RENDER_DEPTH`/`DISPATCH_DEPTH` 改具名
+  `PerThreadCounter`（`initialValue()` 分配，`get()` 永不 null），`EXEC_FRAMES` 改具名
+  `ExecFrames`（永不 null 的 deque）。此前新线程第一次 advice 调用踩 `tryEnter` 的 `null_check`。
+- **修复一个会让污点引擎整体失效的 bug**：新增的 `VIA_DEPTH` 是匿名 `ThreadLocal`，产物
+  `TaintBridge$1` 不在 bootstrap 清单里；`resolveVia` 第一次运行抛 `NoClassDefFoundError`，
+  `TaintBridge.<clinit>` 变成 `Could not initialize`（`Taint instrumentation failed`）。四个
+  ThreadLocal 全部改为具名嵌套类并入清单；`TaintBridgeClassesTest` 抓住遗漏。
+- 残留的 install 期 deopt 只来自预热循环自身；`ArrayDeque.isEmpty` 在第一个 scope 打开时的那一次
+  是 JDK 方法内部的投机，结构性无法消除（最小复现 `docs/examples/DequeFlip.java`），已记录。
+- 复核第 ②类（attach 到热 JVM 后加 hook / 换 hook 实现）：`audit-pointcut-deopt.sh` 仍为
+  `edit1=2 edit2=0 edit3=0`，判据 A/B/C 全部成立。
+
+验证：`api` 1103、`core` 1607、`weave` 267，0 失败。文档：`docs/jit-regression.md` 第二十轮、
+`docs/jit-deopt-explained.md` 第 9.1 节、`docs/jit-deopt-attach-scenario.md` 第 9 节。
+
+## Unreleased — AI 底座：全局调用的可靠性、运行期开关、归属计量 (2026-12-15)
+
+把「全局任何地方静态调用」从「结构上成立」补到「可靠、可运维、可计量」：
+
+- **异步判定不再丢 trace**：`AiServices.submit` 在调用线程 `ContextSnapshot.capture()`、worker 上 `activate()`，`ai-decision` 事件现在带 `traceId/spanId`（新增 `aiPropagateContext` 开关，默认开）。
+- **AI 工作线程对切面免疫**：新增 `api.ai.AiThreads` 线程标记；`InterceptorHolder.shouldSkip()` 统一了 8 处切面的回调守卫，AI worker 上的 woven 调用不再被拦截，断开「模型调用碰到被 hook 的类 → 再触发 AI」的反馈环。
+- **运行期总开关**：`AiServices.setEnabled/isEnabled`；`GET /ai/state` / `POST /ai/state {"enabled":false}` 不停插件即可止血，关掉后 `chat` 拒绝、判定降级、`POST /ai/command` 返回 503。
+- **卸载语义修正**：`AiServices.uninstall()` 不再清掉别的插件贡献的引擎/规则；`CachingDecisionEngine` 默认套在默认流水线（`aiDecisionCacheMs`，0 关闭）。
+- **大模型半边归属计量**：`chatAs`、`chatAsync(requester,…)`、`AiSupport.askAs`，`GET /status` 的 `ai` 段新增 `enabled/queued/dropped/propagateContext/modelCalls`。
+- **收口**：`aiTokenBudget` 改按 `long` 读（原 `int` 溢出成「不限」）；`ConfigValidator` 认识全部 `ai*` 键并做类型校验（拼错的限流值不再静默变成不限）；删除 runtime-ai 里无调用者的第二份 HTTP 客户端，`AiControlServiceImpl` 改用已安装的共享 client；`HookPrompt` 改用 API 的 JSON 读取器（不再从散文里挑字段）；治理插件真正注册 `ai-governance-triage` 流水线并在 `destroy` 撤回；`LlmDecisionEngine` 对 description/signals 也做截断（新增 `MAX_FIELD_CHARS`/`MAX_PROMPT_CHARS`）。
+
+验证：`AiWorkerThreadIsNotWovenTest`（真实 woven 目标 + worker 标记）；`AiServicesTest` 新增开关降级、trace 传播、requester 计量的用例；`ConfigValidatorTest` 新增 ai 键合法/非法两组；`AiGovernancePluginTest` 新增按名取流水线并在 destroy 撤回；`AgentAiCommandEndpointTest` 新增 `/ai/state` 读写。文档同步 `yaml-config-reference.md` 的 AI 段（新键、调用规则、运行期开关）。
+
+## Unreleased — AI 底座：用量计量、限流熔断、声明式规则集、判定审计 (2026-12-14)
+
+在「两块底座 + 全局门面」之上继续补真实部署需要的能力：
+
+- **模型调用的用量与计量**：`LlmUsage`（prompt/completion/total，缺块时 `NONE`）、`LlmCall`
+  （模型名、耗时、尝试次数、用量、失败）；`OpenAiCompatibleLlmClient` 解析 `usage` 块
+  （兼容 `input_tokens/output_tokens` 别名），成功后带用量、失败时带原因回调给
+  `CallListener`，并且**监听器抛异常不会影响本次调用**。runtime-ai 默认把每次调用记成
+  `ai.llm.duration.ms` / `ai.llm.prompt.tokens` / `ai.llm.completion.tokens` /
+  `ai.llm.call.failed` 四个 `MetricRegistry` 指标，Prometheus 部署直接看到成本与延迟。
+- **本地 + 进程级限流、熔断与 token 预算**：`LlmRateLimiter`（每窗口调用数 + 连续失败熔断 +
+  每窗口 token 预算），`LlmRateLimits` 进程级共享槽位。超限时**本地直接拒绝**（不消耗 provider
+  额度），返回不可重试的 `LlmException`。token 预算按字符数估 prompt（约 4 字符/token）在调用前
+  预留、调用后按 provider 上报的 usage 结算，一次超长 prompt 花不掉整个窗口。配置：
+  `aiRateLimit`/`aiRateWindowMs`、`aiTokenBudget`、`aiBreakerFailures`/`aiBreakerCooldownMs`。
+- **声明式规则集（JEV 规则不再只能写代码）**：`RuleSet.parse(json)` 把一份 JSON 规则包
+  （`equals/notEquals/contains/in/numericAtLeast/numericAtMost/present` 谓词）变成
+  `SignalRuleEngine`。配置 `aiRuleSet` 即用规则包替换通用地板；`aiTriageRules` 让治理插件
+  在调用模型**之前**先跑规则（无凭据也能判）。格式错误在**加载时**被拒绝，不会在每次判定时静默失效。
+- **判定审计环**：`AiServices` 维护一个有界环形（默认 200 条），记录请求者、流水线/规则包、subject
+  id/category（**不含 payload**）、verdict、confidence、engine、rationale。新增
+  `GET /ai/decisions` 端点；`/status` 的 `ai` 段增加 `recentDecisions`。
+  `AiSupport.judge(requester, ruleSet, subject)` 也会入环。
+- **配置校验与生命周期**：`LlmConfig.hasUsableEndpoint()` 在启动时判出「端点像配了但没配好」；
+  runtime-ai 销毁时同时撤回限流槽位与指标。
+
+验证：`weaver-girl-api` 1096 测试全绿、覆盖率 80/70 达标（新增 `LlmUsageAndLimitsTest` 14、
+`RuleSetTest` 8、审计环 5）；`weaver-girl-runtime-ai` 22、`runtime-ai-governance` 14
+（新增规则包 triage 3、配置/指标 8）；`weaver-girl-core` `AgentAiCommandEndpointTest` 6
+（新增 `/ai/decisions`）；`weaver-girl-agent` verify 通过。真机（Corretto 21 + 打包 agent +
+本地 fake LLM）：规则包 triage 产出 `engine=triage-pack` 的 `ai-decision` 且入 `/ai/decisions`；
+`aiRateLimit=3` 时第 4 次调用被本地拒绝、LLM 只收到 3 次；`/metrics` 出现 `ai.llm.*` 三项。
+
+## Unreleased — AI 能力分两块封装成底座 + 新增治理插件 (2026-12-14)
+
+把 AI 能力明确拆成两块、各自做成**全局可直接调用**的底座，并让「切面 / 链路 / 健康 / 告警」各处
+不用自己造模型客户端、也不依赖 AI 插件类就能用上：
+
+- **两块底座**（都在 `weaver-girl-api` 的 `api.ai` 包，parent-first，全进程一份）：
+  - **大语言模型层 `api.ai.llm`**：`LlmClient`（provider-neutral 一次 chat）、
+    `OpenAiCompatibleLlmClient`（零依赖、只走 `Authorization` 头、失败只报 host+状态）、
+    `LlmConfig`（新增 `hasUsableEndpoint()`：启动时就能判出「端点像配了但没配好」，不必等到第一次调用）、
+    `LlmException`（`isRetryable()` 区分「再试」与「改配置」）。
+  - **JEV 式决策层 `api.ai.decision`**：`Subject` / `Decision` / `Verdict`、确定性
+    `SignalRuleEngine`（可审计的规则打分）、`LlmDecisionEngine`、`CachingDecisionEngine`、
+    `DecisionPipeline`（模型在前、确定性地板在后）。
+- **全局门面 `AiServices`**：进程级静态入口，AI 插件 `install` 客户端与流水线，任何能力
+  （拦截器、span 处理器、采样策略、告警通道、管理端点）直接 `AiServices.*` 调用；未安装时全部降级为
+  null/false，绝不抛异常。新增：`canDecide()`、`modelName()`、`chat()`/`chatAsync()`（带 `ChatCallback`）、
+  `evaluateOrNull(name, subject)`。
+- **便利层 `AiSupport`**（新增）：一句话式调用——`isConfirmed(subject)` 一个布尔、
+  `verdictOf(subject)` 一个结论、`judgeAndPublish(plugin, subject)` 一次异步判定并发布一条
+  **`ai-decision` 事件**（供审计/告警流水），全部走有界守护线程池，永不阻塞应用线程。
+- **`/status` 暴露 AI 状态**：`AiServices.snapshot()` 的有无、模型名、流水线、贡献引擎数写进
+  `GET /status` 的 `ai` 段（只报模型名，绝不报凭据）。
+- **新模块 `weaver-girl-runtime-ai-governance`**（随 agent 的 `plugins/` 分发，两个开关各自默认关）：
+  - `aiReviewHooks=true`：模型提议的 Hook 在**注册前**经确定性审计规则判定，命中「织 agent 自身
+    /织 JDK 核心/无差别全量」即拒绝（拒绝原因随 `POST /ai/command` 的 400 返回）。审计槽位
+    `core.ai.AiHookReviewerHolder` 进 `AgentClassLoader` 与 `PluginClassLoader` 的 parent-first 精确类
+    集合，保证 runtime-ai 的 applier 与治理插件看到同一份。
+  - `aiTriage=true`：把 `iast-finding`/`slow-query`/`http-request`（以及任何 `*-error`）事件异步判为
+    一条 `ai-decision` 事件，模型在前、确定性地板在后；triage 从不判定自己发出的结论。
+- **PluginContext 增补**：`registerAiDecisionEngine(String name, engine)`（命名引擎，多域共用一个
+  模型客户端）；默认实现两版 `registerAiDecisionEngine` 都是 no-op。
+- **`LlmDecisionEngine` 名称语义澄清**：构造参数是 system prompt，`engineName` 才是判定署名；
+  之前 runtime-ai 用它建 hook 客户端时传的位置参数错位（已修 `AiControlServiceImpl` 的
+  `client.complete` → `client.chat`）。
+- **runtime-ai 覆盖率闸门豁免**：该插件的生命周期由 agent 调、日志型拦截器无可断言行为，改由打包
+  agent 冒烟覆盖；引擎模块仍保持 80/70 地板。
+
+验证：`weaver-girl-api` 1068 测试（含 `AiServicesTest` 33、`AiSupportTest` 20、`JsonTest` 12、
+`OpenAiCompatibleLlmClientTest` 14、`DecisionModelTest` 20），覆盖率 80/70 达标；
+`weaver-girl-runtime-ai` 14 测试（新增 2 条 reviewer 拒绝/放行端到端）、`runtime-ai-governance`
+11 测试；`weaver-girl-core` `PluginClassLoaderTest` 12（含 AI 槽位 parent-first 断言）、
+`AgentApiServerTest` 与新增 `/status` ai 段通过；checkstyle / spotbugs / japicmp 通过。
+`InstructionProbeWiringTest#theTraceGradeCallFamily…` 在 JaCoCo 代理下（`verify`）是 HEAD 上既有的
+不稳定用例（`test` 阶段为绿），与本轮无关。
+
+## Unreleased — 污点影子有硬上限：`TaintBridge.setMaxMarksPerScope`（2026-12-19）
+
+底座的每请求 marks 表此前无条目上限（实测 ~163 B/值，100 万个 tag 在 96 MB 堆上直接 OOM）。
+调用方（IAST 产品）按 JVM 实际堆算出预算后设上限：
+
+- `TaintBridge.setMaxMarksPerScope(n)` / `maxMarksPerScope()`：超限后**新值不标记**（每个 scope
+  一行 stderr），已标记值继续更新；默认 0 = 不启用，未接入产品时语义不变。
+- 检查发生在 `tag` 热路径上（默认 0 时只多一次 volatile 读）。
+
+实测：96 MB 堆、100 万个不同值——不设上限 OOM；cap=40000 时 100 万个 tag 照常返回、堆 63 MB。
+
+## Unreleased — 污点存储开放给插件：`TaintStore` SPI（2026-12-18）
+
+`TaintBridge` 的每个公开入口（`Taint.*`、JDK advice 的 `propagate*`、`capture/restore`、
+`TaintSummaries`）此前都直连桥自己的每线程 scope 栈，插件无法替换存储。
+
+- 新 `TaintBridge.TaintStore` 接口：`openScope/closeScope/hasScope/currentScopeId/tag/
+  isTainted/hasAnyMark/lookup/clear/capture/restore/collectLabels`，契约即“每线程 scope 栈”。
+- `TaintBridge.installStore(store)` / `store()`：进程级安装与读取；`null` 还原默认。默认后端
+  是桥自己的实现（匿名类 `TaintBridge$1`）。
+- `TaintBridge.range(start,end,source)`：别的包实现 `lookup` 时造切片用（`Range` 构造器包内可见）。
+- `PluginContext.registerTaintStore(store)` 开放给插件；`DefaultPluginContext` 实现为**单所有者**
+  （第二个插件再注册拒绝并 WARN）。
+- `TaintBridgeClasses` 清单补 `TaintBridge$TaintStore`、`TaintBridge$1`（静态初始化引用，
+  漏了会在 bootstrap 加载时报 `NoClassDefFoundError`）。
+
+验证：`api` 模块 1134 测试全绿（含 `TaintBridgeClassesTest`）。
 
 ## Unreleased — 追踪级调用事件 `Event.CALL` 接到插件 (2026-12-13)
 
