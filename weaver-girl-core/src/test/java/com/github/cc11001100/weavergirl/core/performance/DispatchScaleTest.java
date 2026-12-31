@@ -50,6 +50,17 @@ class DispatchScaleTest {
       return super.matchesByReflection(classMatcher, className);
     }
 
+    /**
+     * The dispatch path hands the class it already has to this form (resolving the candidate by
+     * name would define a second copy when an isolated loader owns it), so both reflective entry
+     * points count: the plan builder may use either, and neither may run again after warm-up.
+     */
+    @Override
+    public boolean matchesLoadedClass(ClassMatcher classMatcher, Class<?> candidate) {
+      reflectiveLookups.incrementAndGet();
+      return super.matchesLoadedClass(classMatcher, candidate);
+    }
+
     @Override
     public List<InterceptorDefinition> getInterceptorsForClass(String className) {
       classLookups.incrementAndGet();
@@ -72,6 +83,10 @@ class DispatchScaleTest {
    * 10,000 dispatches after warm-up: the registry is not scanned again and no class is resolved
    * reflectively again. This is the core scaling guarantee — the counters are independent of the
    * number of calls.
+   *
+   * <p>The warm class is a real loaded class on purpose: the interface clauses are decided on the
+   * class object the caller holds (resolving the candidate by name would define a second copy for
+   * an isolated loader), so a name no class carries would never take the reflective path at all.
    */
   @Test
   void repeatedDispatchNeverRescansTheRegistry() {
@@ -79,6 +94,7 @@ class DispatchScaleTest {
     for (int i = 0; i < POINTCUTS; i++) {
       registry.register(exact("p" + i, "scale.C" + i, "handle", 0));
     }
+    registry.register(exact("target-handle", ScaleTarget.class.getName(), "handle", 0));
     // Non-exact class matchers cannot be indexed by name; each costs one reflective lookup when a
     // class plan is first built — and never again for that class.
     registry.register(
@@ -95,9 +111,13 @@ class DispatchScaleTest {
             0));
     InterceptorHolder.setRegistry(registry);
 
-    InterceptorHolder.DispatchView warm = InterceptorHolder.dispatch("scale.C0", "handle");
-    assertEquals(1, warm.definitions.length, "only the definition registered for this class");
-    assertEquals("p0", warm.definitions[0].getName());
+    InterceptorHolder.DispatchView warm = InterceptorHolder.dispatch(ScaleTarget.class, "handle");
+    assertEquals(
+        2,
+        warm.definitions.length,
+        "the exact definition and the Runnable clause; Callable does not apply");
+    assertTrue(names(warm).contains("target-handle"));
+    assertTrue(names(warm).contains("iface-runnable"));
     int reflectiveAfterWarmUp = registry.reflectiveLookups.get();
     assertTrue(
         reflectiveAfterWarmUp > 0,
@@ -105,7 +125,12 @@ class DispatchScaleTest {
 
     InterceptorHolder.DispatchView first = null;
     for (int i = 0; i < 10_000; i++) {
-      InterceptorHolder.DispatchView view = InterceptorHolder.dispatch("scale.C0", "handle");
+      // Alternate the two forms the engine uses: the advice passes the class, a diagnostic query
+      // passes the name and the class is looked up once.
+      InterceptorHolder.DispatchView view =
+          i % 2 == 0
+              ? InterceptorHolder.dispatch(ScaleTarget.class, "handle")
+              : InterceptorHolder.dispatch(ScaleTarget.class.getName(), "handle");
       if (first == null) {
         first = view;
       }
@@ -117,6 +142,12 @@ class DispatchScaleTest {
         registry.reflectiveLookups.get(),
         "no reflective class resolution on the dispatch hot path");
     assertEquals(0, registry.classLookups.get(), "the registry is never asked per call");
+  }
+
+  /** A loaded class the interface clauses can be decided on. */
+  static class ScaleTarget implements Runnable {
+    @Override
+    public void run() {}
   }
 
   /**

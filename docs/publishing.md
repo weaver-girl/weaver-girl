@@ -166,7 +166,7 @@ Evidence for each way an upstream build consumes this project:
 | --- | --- | --- |
 | Compile a product plugin against the API | JitPack `com.github.weaver-girl.weaver-girl:weaver-girl-api:v1.1.0` | a dedicated consumer POM (its own empty local repo, no parent) resolved the artifact + transitives and compiled a real `AbstractPlugin` subclass to `.class` |
 | Take testkit into a downstream test build | same JitPack coordinates (`weaver-girl-testkit`) | already in use: `open-iast-java-agent` defaults to `com.github.weaver-girl.weaver-girl:v1.1.0` with a JitPack `<repository>`; it compiles offline from `~/.m2` (`mvn -o -pl iast-api compile` → success) |
-| Run the agent at runtime | GitHub Release `weaver-girl-agent-1.1.0-dist.zip` (+ `.asc`, `.sha256`) | the signed release assets exist and verify against `docs/release-signing-key.asc`; `java-darwin` consumes the agent from the local `~/.m2` (`io.github.cc11001100:weaver-girl-agent:1.1.0`) installed from source |
+| Run the agent at runtime | GitHub Release `weaver-girl-agent-1.2.0-dist.zip` (+ `.asc`, `.sha256`) | the signed release assets exist and verify against `docs/release-signing-key.asc`; `java-darwin` consumes the agent from the local `~/.m2` (`io.github.cc11001100:weaver-girl-agent:1.2.0`) installed from source |
 | A whole reactor of ~153 modules | JitPack builds it on demand | `weaver-girl-api/core/agent` at `v1.1.0` all return 200 on JitPack |
 
 So a downstream build has two working routes **today**: JitPack coordinates (no credentials, one

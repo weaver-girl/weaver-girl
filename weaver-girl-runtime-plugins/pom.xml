@@ -7,7 +7,7 @@
     <parent>
         <groupId>io.github.cc11001100</groupId>
         <artifactId>weaver-girl</artifactId>
-        <version>1.1.0</version>
+        <version>1.2.0</version>
     </parent>
 
     <artifactId>weaver-girl-runtime-plugins</artifactId>
@@ -38,9 +38,18 @@
         <module>weaver-girl-runtime-jmx</module>
         <module>weaver-girl-runtime-taint</module>
         <module>weaver-girl-runtime-ai</module>
+        <module>weaver-girl-runtime-ai-governance</module>
     </modules>
 
     <build>
+        <resources>
+            <!-- The generated plugin metadata names ${project.version}; filtering resolves it on
+                 the way into the jar, so a release bump edits nothing but the root pom. -->
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+            </resource>
+        </resources>
         <plugins>
             <!-- A capability jar is loaded beside the agent, not inside it, so it cannot see the
                  org.slf4j the agent shades away. Relocate it to the same prefix the agent uses and

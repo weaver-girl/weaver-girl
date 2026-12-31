@@ -1,0 +1,60 @@
+weaver-girl
+Copyright (c) 2026 weaver-girl contributors
+
+This product is licensed under the MIT License (see LICENSE). It bundles, shades, or links the
+third-party components listed below. The list mirrors the aggregate CycloneDX inventory the
+reactor writes (target/bom.json); `scripts/supply-chain-check.py` fails if an SBOM component is
+missing here, so the two cannot drift apart.
+
+The components below are the ones the published jars and the distribution archive carry (compile
+and runtime scope). Test-only and build-only dependencies (JUnit, AssertJ, H2, Testcontainers,
+the test-scope containers of the plugin harness, the quality-gate plugins and so on) are used at
+build time and are not redistributed, so they are not listed.
+
+Components
+----------
+
+aopalliance
+  aopalliance:aopalliance:1.0
+  Public Domain
+
+Micrometer
+  io.micrometer:micrometer-commons:1.18.0
+  io.micrometer:micrometer-core:1.18.0
+  io.micrometer:micrometer-observation:1.18.0
+  Apache License, Version 2.0
+
+Byte Buddy
+  net.bytebuddy:byte-buddy:1.18.17
+  net.bytebuddy:byte-buddy-agent:1.18.17
+  Apache License, Version 2.0
+
+HdrHistogram
+  org.hdrhistogram:HdrHistogram:2.2.2
+  CC0 1.0 Universal (public domain dedication) and BSD 2-Clause
+
+jspecify
+  org.jspecify:jspecify:1.0.1
+  Apache License, Version 2.0
+
+ASM
+  org.ow2.asm:asm:9.11.1
+  BSD 3-Clause License
+
+SLF4J
+  org.slf4j:slf4j-api:2.0.20
+  org.slf4j:slf4j-simple:2.0.20
+  MIT License
+
+SnakeYAML
+  org.yaml:snakeyaml:2.7
+  Apache License, Version 2.0
+
+License texts
+-------------
+
+Apache License, Version 2.0        https://www.apache.org/licenses/LICENSE-2.0
+MIT License                       https://opensource.org/license/mit
+BSD 2-Clause License              https://opensource.org/license/bsd-2-clause
+BSD 3-Clause License              https://opensource.org/license/bsd-3-clause
+CC0 1.0 Universal                 https://creativecommons.org/publicdomain/zero/1.0/

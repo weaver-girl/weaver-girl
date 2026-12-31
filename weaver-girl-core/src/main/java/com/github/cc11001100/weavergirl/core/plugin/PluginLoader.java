@@ -608,6 +608,11 @@ public class PluginLoader {
     // The scan record is the last structure that still names a jar's loader; without dropping the
     // entry the loader stays reachable even after it is closed.
     jarRegistry.forgetScannedJar(loader);
+    // The weave engine keeps (loader, name) records too: the plans, the woven-class record and the
+    // original-byte snapshot of every class this loader defined. Their keys hold the loader weakly,
+    // but a hot swap must drop them at the unload, not at some later collection — a re-loaded jar
+    // would otherwise inherit the previous version's plan fingerprints.
+    com.github.cc11001100.weavergirl.core.transformer.SelfWeavePlanner.forgetLoaderOf(loader);
     // A plugin in another jar that required one of these can no longer run. It is removed here, before the
     // directory scan loads the replacement, so the replacement is what satisfies the requirement afterwards.
     removed.addAll(unloadDependentsOf(removed));

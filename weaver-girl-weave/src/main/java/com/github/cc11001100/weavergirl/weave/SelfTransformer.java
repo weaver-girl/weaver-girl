@@ -232,6 +232,32 @@ public final class SelfTransformer implements ClassFileTransformer {
         String internalName, ClassLoader classLoader, String superName, String[] interfaces) {
       return plansFor(internalName, classLoader);
     }
+
+    /**
+     * Plans for a class the JVM is defining, with its class-file bytes.
+     *
+     * <p>The transform callback holds the class's bytes, and they are the only copy guaranteed to
+     * be this loader's definition: a class defined from a byte array that was never on the class
+     * path cannot be read back as a resource at all, so a planner that needs the method table would
+     * silently emit no plans for it. The header-only form above stays for callers that have no
+     * bytes; this one lets a planner decide every matcher from the very bytes being woven.
+     *
+     * @param internalName the class's internal name
+     * @param classLoader the defining loader, or null
+     * @param superName the internal name of its superclass, or null when unknown
+     * @param interfaces the internal names of its direct interfaces, or null when unknown
+     * @param classfileBuffer the bytes the JVM is about to define (or redefine) from
+     * @return the methods to weave, or null/empty for none
+     * @since 1.2.0
+     */
+    default List<MethodWeaver.Plan> plansForBeingDefined(
+        String internalName,
+        ClassLoader classLoader,
+        String superName,
+        String[] interfaces,
+        byte[] classfileBuffer) {
+      return plansForBeingDefined(internalName, classLoader, superName, interfaces);
+    }
   }
 
   /**
@@ -421,7 +447,7 @@ public final class SelfTransformer implements ClassFileTransformer {
       Instrumentation instrumentation,
       java.util.Set<String> extraNeverRewrite,
       java.util.Map<String, Throwable> forcedFailures,
-      java.util.Map<String, String> planSignatures) {
+      java.util.Map<ClassIdentity, String> planSignatures) {
     this.planner = planner;
     this.instrumentation = instrumentation;
     this.extraNeverRewrite =
@@ -434,7 +460,7 @@ public final class SelfTransformer implements ClassFileTransformer {
             : forcedFailures;
     this.methodPlanSignatures =
         planSignatures == null
-            ? new java.util.concurrent.ConcurrentHashMap<String, String>()
+            ? new java.util.concurrent.ConcurrentHashMap<ClassIdentity, String>()
             : planSignatures;
   }
 
@@ -451,8 +477,43 @@ public final class SelfTransformer implements ClassFileTransformer {
    * reflectively) looks it up. Entries are only added for classes the VM actually gave us, so every
    * value is a class that exists.
    */
-  private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>> WOVEN_CLASSES =
+  private static final java.util.concurrent.ConcurrentHashMap<ClassIdentity, Class<?>>
+      WOVEN_CLASSES = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * The most recently woven class per internal name, for the name-only lookup.
+   *
+   * <p>It exists so {@link #wovenClass(String)} stays a single map read: the name form is the
+   * identity a constructor, class initializer, field accessor and argument-rewrite hook carry,
+   * and those hooks ask this on every call. A name that exists in two isolated loaders records
+   * the later one; a caller that knows its loader uses {@link #wovenClass(ClassLoader, String)}
+   * and never sees the ambiguity.
+   */
+  private static final java.util.concurrent.ConcurrentHashMap<String, Class<?>> WOVEN_BY_NAME =
       new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * The class file as the JVM handed it to us the first time a class was woven.
+   *
+   * <p>A retransform passes the <em>current</em> (already woven) bytes to {@code transform}, so
+   * "return the input unchanged" cannot un-weave anything. Restoring a class after its last
+   * definition was removed needs the original bytes, and this is where they are kept. Bounded and
+   * best-effort: entries are dropped when a restore succeeds (the class is back to its original
+   * definition, so nothing needs the snapshot any more) or when the cap is reached, in which case
+   * a later restore simply leaves the class woven — the pre-fix behaviour, no worse.
+   */
+  private static final java.util.concurrent.ConcurrentHashMap<ClassIdentity, byte[]> ORIGINAL_BYTES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** How many classes may keep an original-byte snapshot; a woven class is usually a small set. */
+  private static final int MAX_ORIGINAL_SNAPSHOTS = 4096;
+
+  /** Set for the duration of a {@link #retransform(Class[], boolean)} restore pass. */
+  private static final ThreadLocal<Boolean> RESTORE_THIS_CALL = new ThreadLocal<Boolean>();
+
+  /** The classes actually restored by the pass running on this thread, so the caller can count them. */
+  private static final ThreadLocal<java.util.Set<String>> RESTORED_THIS_PASS =
+      new ThreadLocal<java.util.Set<String>>();
 
   /**
    * The method-plan fingerprint this transformer last emitted for each class.
@@ -467,7 +528,7 @@ public final class SelfTransformer implements ClassFileTransformer {
    * extra weaver rewrites call sites, throw sites or constants independently of the plans, so a
    * class must be revisited when a new one appears even if the plans are equal.
    */
-  private final java.util.Map<String, String> methodPlanSignatures;
+  private final java.util.Map<ClassIdentity, String> methodPlanSignatures;
 
   /** One stable string for the ordered plan list; see {@link MethodWeaver.Plan#signature()}. */
   private static String signatureOf(List<MethodWeaver.Plan> plans) {
@@ -490,7 +551,143 @@ public final class SelfTransformer implements ClassFileTransformer {
    * @return the class, or null
    */
   public static Class<?> wovenClass(String internalName) {
-    return internalName == null ? null : WOVEN_CLASSES.get(internalName);
+    if (internalName == null) {
+      return null;
+    }
+    // The name-only form is the compatibility entry point for callers that cannot name a loader
+    // (a woven constant carries the name, not the loader). When one name exists in two loaders
+    // this returns the most recently recorded one; every caller that does know the class (the
+    // retransform bookkeeping, the hook's own loader) must use {@link #wovenClass(ClassLoader,
+    // String)} instead, which never answers across loaders. Keeping a second index rather than
+    // scanning the keys keeps this lookup O(1): the name form is on a woven method's path for
+    // constructors, class initializers, field accessors and argument rewrites.
+    return WOVEN_BY_NAME.get(internalName);
+  }
+
+  /**
+   * The loaded class for an internal name in a specific loader.
+   *
+   * <p>This is the form every caller that has the loader must use: a name and a loader are one
+   * identity, and the two copies in two isolated loaders are two different classes.
+   *
+   * @param loader the defining loader, or null for the bootstrap loader
+   * @param internalName the class's internal name ({@code com/example/Foo})
+   * @return the class, or null when this transformer never wove one under that identity
+   */
+  public static Class<?> wovenClass(ClassLoader loader, String internalName) {
+    if (internalName == null) {
+      return null;
+    }
+    ClassIdentity.purge(WOVEN_CLASSES);
+    return WOVEN_CLASSES.get(ClassIdentity.of(loader, internalName));
+  }
+
+  /**
+   * Whether a loaded class was woven by this engine.
+   *
+   * <p>The answer is keyed by the class itself (its loader and name), not by its name alone, so
+   * an identically named class in another isolated loader does not borrow this one's answer.
+   *
+   * @param type the loaded class, or null
+   * @return true when this class carries this engine's weave
+   */
+  public static boolean isWoven(Class<?> type) {
+    return type != null && wovenClass(type.getClassLoader(), internalNameOf(type)) != null;
+  }
+
+  /** Records that {@code type} carries this engine's weave, under its own loader and name. */
+  private static void recordWoven(Class<?> type) {
+    ClassIdentity key = ClassIdentity.of(type.getClassLoader(), internalNameOf(type));
+    ClassIdentity.purge(WOVEN_CLASSES);
+    WOVEN_CLASSES.put(key, type);
+    // The name index answers the name-only hook without a scan; the later write wins when one
+    // name exists in two loaders, and the loader-aware lookup never consults it.
+    WOVEN_BY_NAME.put(key.internalName(), type);
+  }
+
+  /** Drops the record that {@code (loader, internalName)} was woven (a restore pass). */
+  private static void forgetWovenClass(ClassLoader loader, String internalName) {
+    WOVEN_CLASSES.remove(ClassIdentity.of(loader, internalName));
+    // Remove the name index only when it still points at this loader's class: another isolated
+    // loader may hold the same name, and a restore of one must not blank the other's name-only
+    // answer.
+    Class<?> named = WOVEN_BY_NAME.get(internalName);
+    if (named != null && named.getClassLoader() == loader) {
+      WOVEN_BY_NAME.remove(internalName, named);
+    }
+  }
+
+  /**
+   * Forget every record this engine holds for classes defined by {@code loader}.
+   *
+   * <p>Called when a plugin's class loader is closed and will no longer be used. The keys hold
+   * their loaders weakly, so the entries would disappear on their own once the loader is
+   * unreachable — but an operator hot-unloading a plugin expects the state to go away at the
+   * unload, not at some later collection, and the plan/snapshot records are the ones a re-load of
+   * the same jar would otherwise inherit. A loader that is still live and still in use is not
+   * affected by any other caller.
+   *
+   * @param loader the loader to forget, or null (which never matches a real loader)
+   * @return how many records were dropped
+   */
+  public static int forgetLoader(ClassLoader loader) {
+    if (loader == null) {
+      return 0;
+    }
+    int dropped = 0;
+    dropped += dropLoader(WOVEN_CLASSES, loader);
+    dropped += dropLoader(ORIGINAL_BYTES, loader);
+    purgeNameIndex(loader);
+    return dropped;
+  }
+
+  /**
+   * Drops the name-index entries whose class the loader defined.
+   *
+   * <p>Recomputed from the identity map: the index exists only to make the name-only lookup a
+   * single read, so it never carries an answer the identity map does not.
+   */
+  private static void purgeNameIndex(ClassLoader loader) {
+    for (java.util.Map.Entry<String, Class<?>> entry : WOVEN_BY_NAME.entrySet()) {
+      if (entry.getValue() != null && entry.getValue().getClassLoader() == loader) {
+        WOVEN_BY_NAME.remove(entry.getKey(), entry.getValue());
+      }
+    }
+  }
+
+  /**
+   * Forget every per-class record this transformer instance keeps for {@code loader}.
+   *
+   * <p>The instance map is the emitted-plan fingerprint; a reload builds a new transformer over
+   * a caller-owned map, so this is the per-instance companion of the static
+   * {@link #forgetLoader(ClassLoader)}.
+   *
+   * @param loader the loader to forget
+   */
+  public void forgetLoaderState(ClassLoader loader) {
+    if (loader == null) {
+      return;
+    }
+    dropLoader(methodPlanSignatures, loader);
+  }
+
+  /** Removes every entry of {@code map} whose identity names {@code loader}. */
+  private static <V> int dropLoader(java.util.Map<ClassIdentity, V> map, ClassLoader loader) {
+    int dropped = 0;
+    for (ClassIdentity key : map.keySet()) {
+      if (key.loader() == loader) {
+        if (map.remove(key) != null) {
+          dropped++;
+        }
+      }
+    }
+    return dropped;
+  }
+
+  /** Whether the restore pass running on this thread actually put {@code internalName} back. */
+  private static boolean restoredNow(String internalName) {
+    java.util.Set<String> restored = RESTORED_THIS_PASS.get();
+    return restored != null && restored.contains(internalName);
   }
 
   /** The internal name of a class, as the transform callback receives it. */
@@ -504,6 +701,7 @@ public final class SelfTransformer implements ClassFileTransformer {
    * @return the size of the woven-class record
    */
   public static int wovenClassCount() {
+    ClassIdentity.purge(WOVEN_CLASSES);
     return WOVEN_CLASSES.size();
   }
 
@@ -518,7 +716,12 @@ public final class SelfTransformer implements ClassFileTransformer {
    * @return a snapshot of the internal names, never null
    */
   public java.util.Set<String> wovenClasses() {
-    return new java.util.HashSet<>(WOVEN_CLASSES.keySet());
+    ClassIdentity.purge(WOVEN_CLASSES);
+    java.util.Set<String> names = new java.util.HashSet<>();
+    for (ClassIdentity key : WOVEN_CLASSES.keySet()) {
+      names.add(key.internalName());
+    }
+    return names;
   }
 
   /**
@@ -546,7 +749,7 @@ public final class SelfTransformer implements ClassFileTransformer {
   public SelfTransformer(
       Planner planner,
       Instrumentation instrumentation,
-      java.util.Map<String, String> planSignatures) {
+      java.util.Map<ClassIdentity, String> planSignatures) {
     this(planner, instrumentation, java.util.Collections.<String>emptySet(), null, planSignatures);
   }
 
@@ -570,6 +773,20 @@ public final class SelfTransformer implements ClassFileTransformer {
    * would define it twice.
    */
   private static volatile SelfTransformer current;
+
+  /**
+   * The transformer installed on this JVM, or null when none is.
+   *
+   * <p>A caller outside this module (the registry, whose definitions decide what the engine weaves)
+   * needs a way to ask for the one retransform a definition removal implies without holding an
+   * engine reference. It must only be used the way {@link #restore(Class[])} is meant to be: after
+   * the definitions that selected a class are gone.
+   *
+   * @return the active transformer, or null
+   */
+  public static SelfTransformer installed() {
+    return current;
+  }
 
   /** Registers this transformer with the JVM, retiring any previous installation. */
   public synchronized void install() {
@@ -707,12 +924,41 @@ public final class SelfTransformer implements ClassFileTransformer {
           headerSuper = null;
           headerInterfaces = null;
         }
-        plans = planner.plansForBeingDefined(className, loader, headerSuper, headerInterfaces);
+        plans = planner.plansForBeingDefined(
+            className, loader, headerSuper, headerInterfaces, classfileBuffer);
       }
       // Native methods are rewritten BEFORE the method advice: the wrapper the rewrite emits is an
       // ordinary Java method, so the method plans below find it and weave it with the normal
       // protocol. That is why a native method gets the same hooks as any other method.
       byte[] woven = classfileBuffer;
+      // Keep the definition-time bytes so a later "all definitions removed" retransform can put
+      // them back: a retransform hands transform the current (woven) bytes, not the original ones.
+      if (classBeingRedefined == null
+          && ORIGINAL_BYTES.size() < MAX_ORIGINAL_SNAPSHOTS) {
+        ORIGINAL_BYTES.putIfAbsent(
+            ClassIdentity.of(loader, className), classfileBuffer.clone());
+      }
+      boolean restorePass =
+          classBeingRedefined != null && Boolean.TRUE.equals(RESTORE_THIS_CALL.get());
+      if (restorePass && (plans == null || plans.isEmpty())) {
+        byte[] original = ORIGINAL_BYTES.remove(ClassIdentity.of(loader, className));
+        if (original != null) {
+          // This class is on its way back to its original definition, so it is no longer a woven
+          // class: dropping the record keeps the next scan from offering it again (every such
+          // offer is a retransform, and a retransform invalidates the whole class).
+          forgetWovenClass(loader, className);
+          java.util.Set<String> restored = RESTORED_THIS_PASS.get();
+          if (restored == null) {
+            restored = new java.util.HashSet<String>();
+            RESTORED_THIS_PASS.set(restored);
+          }
+          restored.add(className);
+          // No plan selects this class any more and the caller asked for a restore: hand the JVM
+          // its original definition. Everything below then sees "no plans" again and emits nothing
+          // on top of it.
+          woven = original.clone();
+        }
+      }
       if (classBeingRedefined == null) {
         NativePlanner nativeDecider = nativePlanner;
         if (nativeDecider != null) {
@@ -742,7 +988,9 @@ public final class SelfTransformer implements ClassFileTransformer {
       // left the class untouched, and recording an empty fingerprint for it would make the first
       // later retransform skip a class whose plan set had since grown.
       if (!methodPlans.isEmpty() || classBeingRedefined != null) {
-        methodPlanSignatures.put(className, signatureOf(methodPlans, !extraWeavers.isEmpty()));
+        methodPlanSignatures.put(
+            ClassIdentity.of(loader, className),
+            signatureOf(methodPlans, !extraWeavers.isEmpty()));
       }
       // Instruction-level events run on both paths: a call site or throw site in an already-loaded
       // class is reachable by retransform (it only inserts code, it does not change the class's
@@ -779,12 +1027,15 @@ public final class SelfTransformer implements ClassFileTransformer {
         }
       }
       boolean changedHere = woven != classfileBuffer;
-      if (changedHere && classBeingRedefined != null) {
+      // A restore pass is the one case where new bytes mean "back to the original definition",
+      // not "woven": recording it would make the next scan offer the class again (and that offer
+      // is another whole-class invalidation).
+      if (changedHere && classBeingRedefined != null && !restorePass) {
         // Remember the real class so a catch or field hook can answer a reflective pointcut
         // matcher later; a name alone cannot be resolved back to this class. Recorded only when
         // this class actually got new bytes, which is what {@link #retransform} counts and what
         // makes the JVM invalidate the old definition.
-        WOVEN_CLASSES.put(className, classBeingRedefined);
+        recordWoven(classBeingRedefined);
       }
       if (classBeingRedefined == null) {
         // Shape changes (an interface, a member) only apply while the type is being defined.
@@ -852,7 +1103,8 @@ public final class SelfTransformer implements ClassFileTransformer {
       return false;
     }
     return signatureOf(safe, false)
-        .equals(methodPlanSignatures.get(internalName));
+        .equals(methodPlanSignatures.get(
+            ClassIdentity.of(loaded.getClassLoader(), internalName)));
   }
 
   /**
@@ -880,9 +1132,43 @@ public final class SelfTransformer implements ClassFileTransformer {
    * @return how many were accepted
    */
   public int retransform(Class<?>[] classes) {
+    return retransform(classes, false);
+  }
+
+  /**
+   * Retransforms the given classes, optionally restoring those whose plans are gone.
+   *
+   * <p>With {@code restoreUnplanned}, a class for which no plan selects any method is rendered from
+   * its original definition-time bytes instead of its current woven bytes. A retransform normally
+   * hands {@code transform} the current bytes, so "change nothing" leaves the woven shell in place;
+   * passing the snapshot is the only way to put the original class file back, which is what a
+   * removed definition needs (see {@link #ORIGINAL_BYTES}).
+   *
+   * @param classes the classes to retransform
+   * @param restoreUnplanned true to render unplanned classes from their original bytes
+   * @return how many were accepted by the JVM
+   */
+  /**
+   * Restores the given classes to the bytecode they had when they were defined.
+   *
+   * <p>Only classes this transformer wove and for which {@link #ORIGINAL_BYTES} still holds a
+   * snapshot can be restored; the rest stay as they are. Callers use this after removing every
+   * definition that selected a class: the hooks no longer fire, but the woven shell would otherwise
+   * keep costing on every call for the life of the process.
+   *
+   * @param classes the classes to restore
+   * @return how many the JVM accepted
+   */
+  public int restore(Class<?>[] classes) {
+    return retransform(classes, true);
+  }
+
+  public int retransform(Class<?>[] classes, boolean restoreUnplanned) {
     if (classes == null || classes.length == 0) {
       return 0;
     }
+    RESTORE_THIS_CALL.set(restoreUnplanned);
+    RESTORED_THIS_PASS.set(null);
     int accepted = 0;
     for (int from = 0; from < classes.length; from += RETRANSFORM_BATCH) {
       int to = Math.min(from + RETRANSFORM_BATCH, classes.length);
@@ -894,7 +1180,7 @@ public final class SelfTransformer implements ClassFileTransformer {
         // (or which no plan selects) keeps its old bytes, and reporting it as woven would tell the
         // caller a change happened that did not.
         for (Class<?> one : batch) {
-          if (WOVEN_CLASSES.containsKey(internalNameOf(one))) {
+          if (isWoven(one) || restoredNow(internalNameOf(one))) {
             accepted++;
           }
         }
@@ -904,7 +1190,7 @@ public final class SelfTransformer implements ClassFileTransformer {
         for (Class<?> one : batch) {
           try {
             instrumentation.retransformClasses(one);
-            if (WOVEN_CLASSES.containsKey(internalNameOf(one))) {
+            if (isWoven(one) || restoredNow(internalNameOf(one))) {
               accepted++;
             }
           } catch (Throwable rejected) {
@@ -917,6 +1203,8 @@ public final class SelfTransformer implements ClassFileTransformer {
         }
       }
     }
+    RESTORE_THIS_CALL.remove();
+    RESTORED_THIS_PASS.remove();
     return accepted;
   }
 

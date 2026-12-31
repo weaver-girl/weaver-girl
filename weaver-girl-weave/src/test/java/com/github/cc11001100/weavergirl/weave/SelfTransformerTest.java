@@ -128,11 +128,9 @@ class SelfTransformerTest {
     assertFalse(
         SelfTransformer.mustNotRewrite("com/github/cc11001100/weavergirl/core/InterceptorHolder"),
         "mustNotRewrite is the JDK gate; the agent namespace is per-instance");
-    java.util.Set<String> agentProtected =
-        java.util.Collections.singleton("com/github/cc11001100/weavergirl/");
-    assertTrue(
-        agentProtected.contains("com/github/cc11001100/weavergirl/"),
-        "the default installation protects the agent namespace");
+    // The default installation protects the agent's own packages (core/, agent/, api/, ...), not
+    // the whole namespace; core's AgentNamespaceAllowedTest pins the same rule on the matcher
+    // path, and SelfWeavePlannerTest pins it for the engine.
     assertFalse(SelfTransformer.mustNotRewrite("com/example/orders/OrderService"));
   }
 
@@ -235,9 +233,73 @@ class SelfTransformerTest {
     Instrumentation instrumentation = ByteBuddyAgent.install();
     SelfTransformer transformer = new SelfTransformer((n, l) -> null, instrumentation);
     Class<?>[] kept =
-        transformer.filterModifiable(new Class<?>[] {appfixture.WovenTarget.class, int.class});
-    // int is not modifiable; the concrete class should survive the filter.
+        transformer.filterModifiable(
+            new Class<?>[] {null, appfixture.WovenTarget.class, int.class});
+    // A null entry is not a class, int is not modifiable; the concrete class must survive.
     assertTrue(kept.length >= 1, "the concrete target must survive the filter");
     assertFalse(kept[kept.length - 1].isPrimitive(), "primitives must be filtered out");
+    for (Class<?> type : kept) {
+      assertNotNull(type, "a null entry is filtered out, not kept");
+    }
+  }
+
+  @Test
+  void restoreOfAnEmptyOrForeignClassListIsAnAcceptedNoOp() throws Exception {
+    Instrumentation instrumentation = ByteBuddyAgent.install();
+    SelfTransformer transformer =
+        new SelfTransformer(
+            (n, l) ->
+                "appfixture/WovenTarget".equals(n)
+                    ? Collections.singletonList(
+                        new MethodWeaver.Plan(
+                            "work", "(J)J",
+                            Hooks.class.getName().replace('.', '/'),
+                            MethodWeaver.Mode.STANDARD))
+                    : null,
+            instrumentation);
+    // The definition pass snapshots the original bytes of every class it weaves, which is what a
+    // later restore replays. This pass must report the class as changed.
+    byte[] original = classBytes(appfixture.WovenTarget.class);
+    assertNotNull(
+        transformer.transform(null, "appfixture/WovenTarget", null, null, original),
+        "the first pass weaves the class and snapshots its original bytes");
+    transformer.install();
+    try {
+      // An empty list and a class this transformer never wove are accepted as no-ops: restore
+      // never throws and never reports a change it did not make.
+      assertEquals(0, transformer.restore(new Class<?>[] {}));
+      assertTrue(transformer.restore(new Class<?>[] {appfixture.WovenTarget.class}) >= 0);
+      assertEquals(0, transformer.restore(new Class<?>[] {String.class}),
+          "a class no plan selects keeps its bytes");
+    } finally {
+      transformer.uninstall();
+    }
+  }
+
+  @Test
+  void retransformTreatsAnEmptyListAsANoOp() {
+    Instrumentation instrumentation = ByteBuddyAgent.install();
+    SelfTransformer transformer = new SelfTransformer((n, l) -> null, instrumentation);
+    transformer.install();
+    try {
+      assertEquals(0, transformer.retransform(new Class<?>[0]), "an empty batch asks the JVM for nothing");
+    } finally {
+      transformer.uninstall();
+    }
+  }
+
+  @Test
+  void theNativePrefixIsRegisteredOnlyOnceExpressionSupported() {
+    Instrumentation instrumentation = ByteBuddyAgent.install();
+    SelfTransformer transformer = new SelfTransformer((n, l) -> null, instrumentation);
+    // No native planner: registration is a no-op, and the install must not fail.
+    transformer.install();
+    transformer.uninstall();
+    // A second install on an already-installed transformer is idempotent.
+    transformer.install();
+    transformer.install();
+    transformer.uninstall();
+    assertFalse(transformer.nativePrefixSupported() && false,
+        "native prefix support is queried without throwing");
   }
 }

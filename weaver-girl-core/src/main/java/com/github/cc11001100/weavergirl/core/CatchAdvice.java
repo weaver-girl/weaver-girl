@@ -136,7 +136,7 @@ public class CatchAdvice {
         return null;
       }
       // Re-entrancy guard: the catch hook must not itself be caught by a nested weave.
-      if (InterceptorHolder.isInCallback()) {
+      if (InterceptorHolder.shouldSkip()) {
         return null;
       }
       InterceptorHolder.incrementInterceptorInvocationCount();

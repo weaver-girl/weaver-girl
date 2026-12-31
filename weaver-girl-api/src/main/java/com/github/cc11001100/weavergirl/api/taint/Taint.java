@@ -57,6 +57,16 @@ public final class Taint {
     return TaintBridge.currentScopeId();
   }
 
+  /**
+   * The id of the request this thread's scope was captured from, or 0 when it opened its own.
+   * See {@link TaintBridge#inheritedScopeId()}.
+   *
+   * @since 1.2.0
+   */
+  public static long inheritedScopeId() {
+    return TaintBridge.inheritedScopeId();
+  }
+
   public static void tag(Object value, String sourceLabel) {
     TaintBridge.tag(value, sourceLabel);
   }

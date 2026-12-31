@@ -193,6 +193,33 @@ class ConfigValidatorTest {
     assertTrue(ConfigValidationResult.ok().toString().contains("valid"));
   }
 
+  /** The AI capability's keys are typed: a typo'd cap is rejected, 0 (explicitly unlimited) is not. */
+  @Test
+  void theAiKeysAreRecognizedAndTyped() {
+    Map<String, String> config = new LinkedHashMap<>();
+    config.put("aiEnabled", "true");
+    config.put("aiDecisionEnabled", "false");
+    config.put("aiEndpoint", "http://localhost:11434/v1/chat/completions");
+    config.put("aiModel", "qwen");
+    config.put("aiTimeoutMs", "20000");
+    config.put("aiRateLimit", "0");
+    config.put("aiTokenBudget", "9000000000");
+    config.put("aiRuleSet", "{\"name\":\"r\",\"confirmedAt\":0.5,\"rules\":[]}");
+    ConfigValidationResult result = ConfigValidator.validate(config);
+    assertTrue(result.isValid(), result.getErrors().toString());
+    assertFalse(result.hasWarnings(), "every ai key must be known");
+  }
+
+  @Test
+  void aTypoedAiCapIsAnErrorRatherThanSilentlyUnlimited() {
+    Map<String, String> config = new LinkedHashMap<>();
+    config.put("aiRateLimit", "sixty");
+    config.put("aiTokenBudget", "-1");
+    ConfigValidationResult result = ConfigValidator.validate(config);
+    assertFalse(result.isValid());
+    assertEquals(2, result.getErrors().size(), result.getErrors().toString());
+  }
+
   @Test
   void getKnownKeys_notEmpty() {
     assertFalse(ConfigValidator.getKnownKeys().isEmpty());

@@ -29,7 +29,7 @@ class SelfTransformerPlanSignatureTest {
   private static final String TARGET = "appfixture/WovenTarget";
 
   /** Each test gets its own record, so "nothing woven yet" is the real starting state. */
-  private static final java.util.Map<String, String> freshRecord() {
+  private static final java.util.Map<ClassIdentity, String> freshRecord() {
     return new java.util.concurrent.ConcurrentHashMap<>();
   }
 

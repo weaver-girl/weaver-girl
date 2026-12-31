@@ -37,6 +37,24 @@ class TaintBridgeClassesTest {
   }
 
   @Test
+  void noResourceIsListedTwice() {
+    // The list is written straight into a jar; a duplicate entry throws ZipException ("duplicate
+    // entry") and fails the whole install, which is not a "missing" class but just as fatal.
+    java.util.Map<String, Integer> seen = new java.util.HashMap<String, Integer>();
+    for (String resource : TaintBridgeClasses.resources()) {
+      Integer count = seen.get(resource);
+      seen.put(resource, count == null ? 1 : count + 1);
+    }
+    java.util.List<String> duplicated = new java.util.ArrayList<String>();
+    for (java.util.Map.Entry<String, Integer> entry : seen.entrySet()) {
+      if (entry.getValue() > 1) {
+        duplicated.add(entry.getKey() + " x" + entry.getValue());
+      }
+    }
+    assertTrue(duplicated.isEmpty(), "the bootstrap list repeats resources: " + duplicated);
+  }
+
+  @Test
   void everyNestedTypeOfTheBridgeIsListed() {
     // TaintBridge's static initialiser constructs EmptyScopeStack and its hot paths use Scope,
     // Range and SnapshotData. Any nested type it declares is therefore reachable from a JDK class

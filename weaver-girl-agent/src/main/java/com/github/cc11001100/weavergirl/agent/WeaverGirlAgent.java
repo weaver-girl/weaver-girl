@@ -252,6 +252,19 @@ public class WeaverGirlAgent {
 
       installShutdownHook(weaverGirl);
 
+      // Last on the startup path: re-condition the woven JDK methods for request traffic. The taint
+      // install warmed its helpers at the end of its own install, but plugin scanning continued
+      // afterwards and every scope-free String/StringBuilder call it made lets HotSpot fold the
+      // inlined ArrayDeque.isEmpty to "always true"; the first request with a scope then flips it
+      // (measured with -XX:+LogCompilation as unstable_if under TaintBridge.hasAnyMark). Running
+      // the warm-up here makes it the last observation before a request arrives. No-op without
+      // taint; a failure only costs the one deopt it was meant to prevent.
+      try {
+        com.github.cc11001100.weavergirl.core.taint.TaintInstrumentation.warmForTraffic();
+      } catch (Throwable ignored) {
+        // An optimisation only; the engine works without it.
+      }
+
       log.info(
           "WeaverGirl agent initialized with {} interceptor definitions",
           weaverGirl.getRegistry().getAllDefinitions().size());
@@ -437,26 +450,46 @@ public class WeaverGirlAgent {
   }
 
   /**
+   * Arguments whose value is a comma-separated list, so a bare token after one continues that list
+   * rather than being dropped. {@code enabledPlugins=jdbc,servlet} is the form the README documents,
+   * and splitting on every comma used to narrow that allowlist to its first name.
+   */
+  private static final java.util.Set<String> LIST_ARGUMENTS =
+      new java.util.LinkedHashSet<>(java.util.Arrays.asList("enabledPlugins", "disabledPlugins"));
+
+  /**
    * Parse agent arguments in key=value format separated by commas. Example:
    * "config=/path/to/weaver.yml,watch=true"
+   *
+   * <p>A comma also separates values inside a list argument — see {@link #LIST_ARGUMENTS}. A bare
+   * token after such a key continues its value; after any other key it is ignored, as before. A bare
+   * token naming a YAML file is read as {@code config}.
    */
   private static Map<String, String> parseAgentArgs(String agentArgs) {
     Map<String, String> result = new LinkedHashMap<>();
     if (agentArgs == null || agentArgs.isEmpty()) {
       return result;
     }
-    // Handle key=value,key=value format
-    String[] parts = agentArgs.split(",");
-    for (String part : parts) {
+    // Handle key=value,key=value format; a token without '=' may continue a list value.
+    String listKey = null;
+    for (String part : agentArgs.split(",")) {
       int eq = part.indexOf('=');
       if (eq > 0) {
-        result.put(part.substring(0, eq).trim(), part.substring(eq + 1).trim());
-      } else {
-        // Handle bare path (e.g., just a .yml file path)
-        String trimmed = part.trim();
-        if (trimmed.endsWith(".yml") || trimmed.endsWith(".yaml")) {
-          result.put("config", trimmed);
-        }
+        String key = part.substring(0, eq).trim();
+        result.put(key, part.substring(eq + 1).trim());
+        listKey = LIST_ARGUMENTS.contains(key) ? key : null;
+        continue;
+      }
+      // Handle bare path (e.g., just a .yml file path)
+      String trimmed = part.trim();
+      if (trimmed.isEmpty()) {
+        continue;
+      }
+      if (trimmed.endsWith(".yml") || trimmed.endsWith(".yaml")) {
+        result.put("config", trimmed);
+        listKey = null;
+      } else if (listKey != null) {
+        result.put(listKey, result.get(listKey) + "," + trimmed);
       }
     }
     return result;

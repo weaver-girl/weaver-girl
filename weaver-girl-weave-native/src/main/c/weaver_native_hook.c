@@ -276,7 +276,18 @@ static jobjectArray boxArguments(JNIEnv *env, Hook *h, void **args) {
 static void dispatcher(ffi_cif *cif, void *ret, void **args, void *user_data) {
   Hook *h = (Hook *)user_data;
   JNIEnv *env = NULL;
-  (*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_8);
+  /*
+   * GetEnv can fail: a native method reached from a VM-internal call path (a stack-trace
+   * construction, a class-loader parse) runs on a thread the VM did not enter through JNI, and
+   * the call then has no JNIEnv. Calling through a null env segfaults at a near-zero address —
+   * measured as an intermittent SIGSEGV in StackTraceElement.initStackTraceElements while a
+   * collector attributed a finding. The original implementation is the only correct answer in
+   * that state: nothing can be observed without a JNIEnv, and the method must still run.
+   */
+  if ((*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_8) != JNI_OK || env == NULL) {
+    ffi_call(&h->cif, FFI_FN(h->orig), ret, args);
+    return;
+  }
   jlong version = registryVersion(env);
   if (version != h->cachedGen) {
     h->cachedRuleId = resolveRule(env, h);
