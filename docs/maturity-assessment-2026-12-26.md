@@ -93,7 +93,7 @@ PROBE dispatch(String) count=1
 | **插件生态** | **7.8**（↑0.5） | 6 | 142 jar 元数据全覆盖且在 `verify` 逐 jar 校验；`PluginTestHarness` 从 0 次使用到 **19 个 end-to-end 类 / 41 用例 / 0 失败，覆盖 18 个内置插件**（本轮 +8：reactor/rxjava/okhttp/lettuce/jedis/vertx/grpc/kafka）；catalogue `byEvidence` Harness-tested 10→17；`check-plugin-harness.py` 是独立门禁（读回 surefire 报告、重装过期 jar、墙钟预算，防"没跑也算过"）。本轮顺带修掉三处"注册成功却不生效"：`TimingInterceptor` 单槽计时被内层 hop 覆盖、okhttp/rxjava 激活探测写死单版本 FQN、okhttp 3.x 包私有类反射静默失败。缺口：126 个插件里仍有约 108 个没有真实织入断言。 |
 | **API 契约治理** | **6.5**（↑1.5） | 5 | japicmp 对 `api` / `annotation` / `annotation-runtime` 与 `v1.1.0` 基线比较，不兼容即 FAIL；`@since` 已统一为 1.0.0 真实值；`@stable/@experimental/@internal` 分级仍未引入；`ApiStabilityTest` 覆盖 160 个 `.class` 引用（185 个公开类型里的一部分）；`doclint=none` 仍是已知取舍。 |
 | **运营与供应链** | **8.3**（↑2.3） | 6 | SBOM 176 组件 + 可复现 jar（两次 clean package 同哈希）+ wrapper 固定 + NOTICE 与 SBOM 交叉核对，四条全由 `supply-chain-check.py` 守，release.yml 与 release-gate 都接入；Docker HEALTHCHECK 已修（`bash` `/dev/tcp`，Temurin 8 可用）；四个端点统一 `EndpointBinding.authenticate()`；`alertRules` 已由 `wireAlerts` 消费（`ebc6222f`）。缺口：无 provenance / attestation；`helm lint` 不在 CI。 |
-| **文档与示例** | **8.0**（↑1.0） | 7 | `docs/index.md` 按四组覆盖全部 61 篇非索引文档（git 跟踪 `docs/` 共 62 篇含索引），`check-docs-links.py` 守卫覆盖率与全部相对链接（实测 62/62 documents、136 条相对链接）；`docs/TODO.md` 统计改成可复跑口径；审计文档诚实（gap review 明确标"仍未修"）。缺口：没有版本化文档站；`docs/superpowers/plans/*` 11 篇归档仍混在 docs 下（已标注归档但未物理移入 `docs/internal/`）。 |
+| **文档与示例** | **8.0**（↑1.0） | 7 | `docs/index.md` 按四组覆盖全部 50 篇非索引文档（git 跟踪 `docs/` 共 51 篇含索引），`check-docs-links.py` 守卫覆盖率与全部相对链接（实测 50/50 documents、124 条相对链接）；`docs/TODO.md` 统计改成可复跑口径；审计文档诚实（gap review 明确标"仍未修"）。缺口：没有版本化文档站；`docs/superpowers/` 12 篇计划归档仍是本地草稿（`.gitignore` 排除、不入发布集，需物理移入 `docs/internal/` 才可发布）。 |
 
 加权（引擎 0.3 / 插件 0.25 / 契约 0.2 / 运营 0.15 / 文档 0.1）：
 `8.8*0.3 + 7.8*0.25 + 6.5*0.2 + 8.3*0.15 + 8.0*0.1 = 7.935` → 对外口径 **7.9/10**。
@@ -132,8 +132,8 @@ bash scripts/check-plugin-harness.sh       → HARNESS GATE OK: 41 cases in 19 c
 
 ```bash
 python3 scripts/supply-chain-check.py        # SUPPLY CHAIN OK: SBOM 176 components; ...
-python3 scripts/check-docs-links.py          # DOCS OK: index links 62/62 documents; 136 links resolve
-unzip -l weaver-girl-agent/target/weaver-girl-agent-1.1.0-dist.zip   # 126 plugin jars + agent/CLI/资源
+python3 scripts/check-docs-links.py          # DOCS OK: index links 50/50 documents; 124 links resolve
+unzip -l weaver-girl-agent/target/weaver-girl-agent-1.2.0-dist.zip   # 126 plugin jars + agent/CLI/资源
 ```
 
 日志口径的复跑方式（不触发 `verify` 的 `packaged-bytecode` 第二个 surefire 执行，故比上面少 1 例）：
@@ -242,8 +242,8 @@ PY
    都是"本机能跑、CI 不跑"的脚本，建议挂到 `release-gate.yml` 的夜间矩阵。
 11. Helm `lint` / `template` CI（`container.yml` 只做 `helm package`/`push`）；build provenance / attestation
    （`grep -rn attestation .github/workflows` = 0 行）。
-12. 过程文档物理迁入 `docs/internal/`（目录不存在，11 篇 `docs/superpowers/plans` 仍被 `.gitignore` 忽略在
-   docs 下）；恢复 `doclint html,syntax,reference`（`pom.xml:1183` 仍是 `doclint=none`）。
+12. 过程文档物理迁入 `docs/internal/`（目录不存在，12 篇 `docs/superpowers` 计划/TODO 仍是本地草稿，被
+   `.gitignore` 排除在发布集之外）；恢复 `doclint html,syntax,reference`（`pom.xml:1183` 仍是 `doclint=none`）。
 
 ## 复跑命令（汇总）
 

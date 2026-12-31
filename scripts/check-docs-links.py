@@ -14,6 +14,14 @@ A `docs/` tree this size drifts in two directions, and both are invisible withou
              so `docs/index.md` linking `benchmarks/baseline-v1.md` and `README.md` linking
              `docs/ARCHITECTURE.md` are both checked for real.
 
+The tree under check is exactly what a release ships: only git-tracked files. A local working
+draft (`.gitignore`d, e.g. the `docs/superpowers/` planning archive) is checked out beside the
+real docs on a developer machine but absent from the tag CI builds, so a gate that walked the
+working tree passed locally and failed in release. Indexing a file the clone never receives is
+also not "keeping the index honest" — it is a map to a hole. So coverage and resolution both
+follow `git ls-files`, and a link to an ignored working-tree file counts as missing, because
+that is how CI will see it.
+
 The README must also carry an entry point to the index, otherwise a reader who lands on the
 repository root has a 29,000-line tree and no map.
 
@@ -28,6 +36,7 @@ Usage:
 """
 import os
 import re
+import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,15 +53,55 @@ def rel(path):
     return os.path.relpath(path, REPO)
 
 
+def tracked(pathspecs):
+    """Git-tracked paths for the given pathspecs, repository-relative; None when git is unusable.
+
+    The release builds what a clone receives, so the check must see the same set of files: a
+    document that exists only in a developer's ignored working tree ships nowhere.
+    """
+    try:
+        out = subprocess.run(
+            ['git', 'ls-files', '-z', '--'] + pathspecs,
+            cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return [p for p in out.stdout.decode('utf-8', 'replace').split('\0') if p]
+
+
+TRACKED = tracked([])                    # every tracked path, or None outside a git checkout
+TRACKED_SET = set(TRACKED or [])
+
+
+def tracked_dirs():
+    """Every directory that contains a tracked file (so a link to a directory resolves)."""
+    dirs = set()
+    for path in TRACKED or []:
+        parts = path.split('/')
+        for i in range(1, len(parts)):
+            dirs.add('/'.join(parts[:i]))
+    return dirs
+
+
+TRACKED_DIRS = tracked_dirs()
+
+
+def exists(path):
+    """Whether a resolved link target is part of the published tree (or present, outside git)."""
+    if TRACKED is None:
+        return os.path.exists(path)
+    p = rel(path).replace(os.sep, '/')
+    return p in TRACKED_SET or p in TRACKED_DIRS
+
+
 def documents():
-    """All markdown files under docs/, index excluded, as repository-relative paths."""
-    found = []
-    for root, dirs, files in os.walk(DOCS):
-        dirs[:] = sorted(d for d in dirs if d != '__pycache__')
-        for name in sorted(files):
-            if name.endswith('.md') and os.path.abspath(os.path.join(root, name)) != INDEX:
-                found.append(rel(os.path.join(root, name)))
-    return sorted(p.replace(os.sep, '/') for p in found)
+    """All git-tracked markdown files under docs/, index excluded, as repository-relative paths."""
+    paths = TRACKED
+    if paths is None:                    # not a checkout: fall back to the working tree
+        paths = [rel(os.path.join(root, name))
+                 for root, dirs, files in os.walk(DOCS) for name in files]
+    return sorted(p.replace(os.sep, '/') for p in paths
+                  if p.startswith('docs/') and p.endswith('.md')
+                  and p.replace(os.sep, '/') != 'docs/index.md')
 
 
 def links_in(path):
@@ -118,7 +167,7 @@ def check_links():
             if path is None:
                 continue
             checked += 1
-            if not os.path.exists(path):
+            if not exists(path):
                 problems.append('%s:%d links to a missing path: %s'
                                 % (rel(source), number, target))
     return problems, checked

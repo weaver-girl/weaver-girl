@@ -21,14 +21,21 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+
 cd "$REPO"
+
+# The version comes from the POM, not a literal: a release bump renames every target jar,
+# and a hardcoded name turns the demo into a "jar not found" error that says nothing about
+# why. The root POM's own <version> is the first one in the file.
+VERSION=$(sed -n 's/^[ \t]*<version>\([0-9][^<]*\)<\/version>/\1/p' pom.xml | head -1)
+[ -n "$VERSION" ] || { echo "ERROR: cannot read the project version from pom.xml" >&2; exit 1; }
 
 MVNW="${MVNW:-./mvnw}"
 GATE_SKIPS="-Djacoco.skip=true -Dcheckstyle.skip=true -Dspotbugs.skip=true -Dmaven.javadoc.skip=true"
 
-AGENT_JAR="weaver-girl-agent/target/weaver-girl-agent-1.1.0.jar"
-SAMPLE_JAR="weaver-girl-sample/target/weaver-girl-sample-1.1.0.jar"
-PLUGIN_JAR="weaver-girl-sample/target/weaver-girl-sample-1.1.0-csv-export-plugin.jar"
+AGENT_JAR="weaver-girl-agent/target/weaver-girl-agent-${VERSION}.jar"
+SAMPLE_JAR="weaver-girl-sample/target/weaver-girl-sample-${VERSION}.jar"
+PLUGIN_JAR="weaver-girl-sample/target/weaver-girl-sample-${VERSION}-csv-export-plugin.jar"
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   echo "Building agent and the introduction demo..."
