@@ -677,7 +677,7 @@
         <dependency>
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
-            <version>4.0.3</version>
+            <version>7.1.0</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -725,7 +725,7 @@
         <dependency>
             <groupId>io.projectreactor</groupId>
             <artifactId>reactor-core</artifactId>
-            <version>3.4.18</version>
+            <version>3.9.1</version>
             <scope>test</scope>
         </dependency>
         <!-- reactor-core 3.4.18's FluxMetrics/MonoMetrics classes reference Micrometer; the
@@ -764,15 +764,15 @@
         <dependency>
             <groupId>org.jetbrains.kotlin</groupId>
             <artifactId>kotlin-stdlib</artifactId>
-            <version>1.6.21</version>
+            <version>2.5.0</version>
             <scope>test</scope>
         </dependency>
 
         <!-- Plugin-evidence libraries. Each of these is the real artifact an application would put
              on its classpath, so the harness tests that weave their classes assert a plain
-             "the plugin is truthful on this library" claim rather than a mock's shape. Versions are
-             pinned to the newest release whose full transitive closure is present in the offline
-             mirror (see the harness tests' javadoc for what each library pinned and why). -->
+             "the plugin is truthful on this library" claim rather than a mock's shape. Versions
+             follow the Dependabot bump queue and are verified against the harness suite (see the
+             harness tests' javadoc for what each library pinned and why). -->
 
         <!-- RxJava 3: ObservableJust/FlowableJust declare subscribeActual themselves. -->
         <dependency>
@@ -813,7 +813,7 @@
         <dependency>
             <groupId>com.squareup.okio</groupId>
             <artifactId>okio</artifactId>
-            <version>1.15.0</version>
+            <version>1.17.6</version>
             <scope>test</scope>
         </dependency>
 
@@ -898,14 +898,15 @@
         <!-- Vert.x core: the harness test drives a real HttpClientRequest against a JDK loopback
              server, and the plugin's join point is HttpClientRequestImpl.sendHead/end. Vert.x-web
              is NOT on this classpath (absent offline), and the plugin's RoutingContext half is
-             documented as requiring it. netty 4.1.118.Final is pinned as one uniform set because it
-             is the newest release where every module vertx needs (including
-             netty-transport-native-unix-common) is present; netty-resolver-dns is left out (absent
-             at every 4.1.118 module set) and is unused by the NIO transport the test starts. -->
+             documented as requiring it. Netty modules are bumped module-by-module as
+             dependabot proposes them (each stays on the 4.1.x line, which is API-compatible
+             across patches); netty-buffer/common/resolver/transport/native-unix-common remain
+             at 4.1.118.Final until a bump PR lands for them. netty-resolver-dns is unused by the
+             NIO transport the test starts. -->
         <dependency>
             <groupId>io.vertx</groupId>
             <artifactId>vertx-core</artifactId>
-            <version>4.4.9</version>
+            <version>4.5.27</version>
             <scope>test</scope>
             <exclusions>
                 <exclusion>
@@ -933,7 +934,7 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-core</artifactId>
-            <version>2.15.4</version>
+            <version>2.18.11</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -945,19 +946,19 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec</artifactId>
-            <version>4.1.118.Final</version>
+            <version>4.1.136.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec-http</artifactId>
-            <version>4.1.118.Final</version>
+            <version>4.1.137.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec-http2</artifactId>
-            <version>4.1.118.Final</version>
+            <version>4.1.136.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -969,7 +970,7 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-handler</artifactId>
-            <version>4.1.118.Final</version>
+            <version>4.1.137.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -993,19 +994,19 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-handler-proxy</artifactId>
-            <version>4.1.100.Final</version>
+            <version>4.1.133.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-resolver-dns</artifactId>
-            <version>4.1.101.Final</version>
+            <version>4.1.135.Final</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec-dns</artifactId>
-            <version>4.1.101.Final</version>
+            <version>4.1.136.Final</version>
             <scope>test</scope>
         </dependency>
 
@@ -1032,7 +1033,7 @@
         <dependency>
             <groupId>io.grpc</groupId>
             <artifactId>grpc-api</artifactId>
-            <version>1.60.0</version>
+            <version>1.86.0</version>
             <scope>test</scope>
             <exclusions>
                 <exclusion>
@@ -1052,7 +1053,7 @@
         <dependency>
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
-            <version>33.3.0-jre</version>
+            <version>33.7.2-jre</version>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -1076,7 +1077,7 @@
         <dependency>
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
-            <version>3.6.1</version>
+            <version>4.2.2</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
