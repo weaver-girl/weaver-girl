@@ -60,6 +60,15 @@ public final class DerivedArithmeticTransformer implements ClassFileTransformer 
           Opcodes.LADD, Opcodes.LSUB, Opcodes.LMUL, Opcodes.LDIV, Opcodes.LREM, Opcodes.LSHL,
           Opcodes.LSHR, Opcodes.LUSHR, Opcodes.LAND, Opcodes.LOR, Opcodes.LXOR));
 
+  /**
+   * The long operators whose second operand is an int, not a long. They need their own template:
+   * the two-long parking code would store the shift count as a long and the verifier rejects the
+   * method.
+   */
+  private static final java.util.Set<Integer> LONG_SHIFT =
+      new java.util.HashSet<Integer>(java.util.Arrays.asList(
+          Opcodes.LSHL, Opcodes.LSHR, Opcodes.LUSHR));
+
   private final boolean enabled;
 
   public DerivedArithmeticTransformer(boolean enabled) {
@@ -191,6 +200,35 @@ public final class DerivedArithmeticTransformer implements ClassFileTransformer 
             super.visitMethodInsn(
                 Opcodes.INVOKESTATIC, PROPAGATION, "propagateDerivedDecimal", DERIVED_DECIMAL, false);
             super.visitVarInsn(load, slot + size * 2);
+            changed = true;
+            return;
+          }
+          if (LONG_SHIFT.contains(opcode)) {
+            // A long shift is the one long-shaped operator whose second operand is an int: the
+            // stack holds [long, int], not [long, long]. Parking the int with LSTORE (what the
+            // two-long template below does) claims a second slot for it and the verifier rejects
+            // the method with "long_2nd is not assignable to long" — so the shift count is parked
+            // as an int and boxed as an Integer.
+            super.visitVarInsn(Opcodes.ISTORE, slot);
+            super.visitVarInsn(Opcodes.LSTORE, slot + 1);
+            super.visitVarInsn(Opcodes.LLOAD, slot + 1);
+            super.visitVarInsn(Opcodes.ILOAD, slot);
+            super.visitInsn(opcode);
+            super.visitVarInsn(Opcodes.LSTORE, slot + 3);
+            super.visitVarInsn(Opcodes.LLOAD, slot + 3);
+            super.visitInsn(Opcodes.ICONST_2);
+            super.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+            super.visitInsn(Opcodes.DUP);
+            super.visitInsn(Opcodes.ICONST_0);
+            boxLong(slot + 1);
+            super.visitInsn(Opcodes.AASTORE);
+            super.visitInsn(Opcodes.DUP);
+            super.visitInsn(Opcodes.ICONST_1);
+            boxInt(slot);
+            super.visitInsn(Opcodes.AASTORE);
+            super.visitMethodInsn(
+                Opcodes.INVOKESTATIC, PROPAGATION, "propagateDerived", DERIVED, false);
+            super.visitVarInsn(Opcodes.LLOAD, slot + 3);
             changed = true;
             return;
           }

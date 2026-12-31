@@ -70,7 +70,8 @@ public final class TaintBridge {
   static volatile boolean ready = false;
 
   private static final SnapshotData EMPTY_SNAPSHOT =
-      new SnapshotData(new ArrayList<IdentityHashMap<Object, ArrayList<Range>>>());
+      new SnapshotData(
+          new ArrayList<IdentityHashMap<Object, ArrayList<Range>>>(), new long[0]);
 
   /**
    * The per-thread request scopes, innermost first.
@@ -353,6 +354,25 @@ public final class TaintBridge {
   }
 
   static final class Scope {
+    /**
+     * The id of the scope this one was captured from, or 0 for a scope opened normally.
+     *
+     * <p>{@link #restore} has to give every activated scope its own id (a virtual-thread task
+     * must not report the scope it copied as its own), but a restored scope is still the SAME
+     * request as the one it came from. Writing that fact down is what lets a product on the seam
+     * answer "which request is this worker serving" — matched on {@code parentId == opening
+     * request's id}, not on the restored scope's own id.
+     */
+    final long parentId;
+
+    Scope() {
+      this(0L);
+    }
+
+    Scope(long parentId) {
+      this.parentId = parentId;
+    }
+
     final IdentityHashMap<Object, ArrayList<Range>> marks =
         new IdentityHashMap<Object, ArrayList<Range>>();
     /**
@@ -465,10 +485,28 @@ public final class TaintBridge {
   /** Deep copy of the scope stack, top scope first. Object keys keep identity. */
   static final class SnapshotData {
     final ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes;
+    /**
+     * The id of the scope each entry was captured from, same order as {@code scopes}. An entry
+     * that was itself restored keeps the id it was restored ON (that is the scope it was copied
+     * from this time), so a scope's {@link Scope#parentId} always names the immediately previous
+     * frame.
+     */
+    final long[] sourceIds;
 
-    SnapshotData(ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes) {
+    SnapshotData(ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes, long[] sourceIds) {
       this.scopes = scopes;
+      this.sourceIds = sourceIds;
     }
+  }
+
+  /** The ids of {@code stack}'s scopes, top first; the capture's "where this came from" half. */
+  private static long[] sourceIdsOf(ArrayDeque<Scope> stack) {
+    long[] ids = new long[stack.size()];
+    int i = 0;
+    for (Scope scope : stack) {
+      ids[i++] = scope.id;
+    }
+    return ids;
   }
 
   /**
@@ -1116,6 +1154,29 @@ public final class TaintBridge {
       return 0L;
     }
     return stack.peekFirst().id;
+  }
+
+  /**
+   * The id of the request scope this thread's innermost scope was captured from, or 0.
+   *
+   * <p>A work item the base carries across a thread boundary ({@code Taint.wrap}) activates a
+   * restored scope with an id of its own; {@link #currentScopeId()} answers that id, which is
+   * useless to a product asking "which of MY requests is this worker serving". The parent id does:
+   * it is the id {@link #currentScopeId()} answered on the submitting thread when the capture was
+   * taken (and, through a chain of hand-offs, always the immediate previous frame's).
+   *
+   * @return the source scope's id, or 0 when this thread opened its scope normally
+   * @since 1.2.0
+   */
+  public static long inheritedScopeId() {
+    if (STORE != null) {
+      return 0L; // a replaced store owns its own hand-off; the interface has no parent concept
+    }
+    ArrayDeque<Scope> stack = STACK.get();
+    if (stack.isEmpty()) {
+      return 0L;
+    }
+    return stack.peekFirst().parentId;
   }
 
   public static boolean isTainted(Object value) {
@@ -2983,7 +3044,7 @@ public final class TaintBridge {
       }
       scopes.add(copy);
     }
-    return new SnapshotData(scopes);
+    return new SnapshotData(scopes, sourceIdsOf(stack));
   }
 
   public static void restore(Object snapshot) {
@@ -3004,7 +3065,8 @@ public final class TaintBridge {
     }
     ArrayDeque<Scope> stack = new ArrayDeque<Scope>();
     for (int i = 0; i < data.scopes.size(); i++) {
-      Scope scope = new Scope();
+      long sourceId = i < data.sourceIds.length ? data.sourceIds[i] : 0L;
+      Scope scope = new Scope(sourceId);
       IdentityHashMap<Object, ArrayList<Range>> saved = data.scopes.get(i);
       for (Map.Entry<Object, ArrayList<Range>> entry : saved.entrySet()) {
         // A {@link Range} is immutable (every field final), and the snapshot's lists are built by

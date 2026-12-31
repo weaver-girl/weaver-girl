@@ -54,8 +54,8 @@ and both jar entries and the shaded plugin jars are stamped with that date (`unz
 runs:
 
 ```
-weaver-girl-api-1.1.0.jar                    7cbd1bce3836ac8c42a7d106f4139cc7decbbdc5677147f0d6193e79e8aac365
-weaver-girl-plugin-hikari-1.1.0.jar (shaded)  3c96ecf5dd9718dd1b68a228f366df2b95d20aeb4fbe273318c3ad623cfb4924
+weaver-girl-api-1.2.0.jar                    686b80ea905abb7a234ab05e355923d49428428a573d06a3a64d785cb218be54
+weaver-girl-plugin-hikari-1.2.0.jar (shaded)  f5229223647e40064d4a7d073de54c1d92f543e71dd86538654c0dbe1ea452f5
 ```
 
 Two facts worth knowing, both measured rather than assumed:
