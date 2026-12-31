@@ -23,6 +23,13 @@ All notable changes to the Weaver-Girl project, organized by development phase.
   （正常作用域 / 恢复后 / 链式两跳 / 无作用域）。
 - 版本管理：发布脚本里写死的 `-1.1.0.jar` 全部改为从根 `pom.xml` 读版本，`docker-compose.yml`
   同步，`api.baseline.version` 指向 `v1.1.0`（上一版），这样本次发布是对 `v1.1.0` 契约的 MINOR 增量。
+- **`check-docs-links.py` 改成只看 git 跟踪的文件。** 2026-05…07 的计划草稿放在 `docs/superpowers/`
+  且被 `.gitignore` 排除，`docs/index.md` 却仍列着那 12 篇——开发机上文件都在所以本地一直绿，
+  tag 的干净检出里没有它们，`release.yml` 的文档门禁和主 CI 的 Quality Gate 都因此红（实测干净
+  克隆 12 个 FAIL）。现在覆盖率与链接解析都以 `git ls-files` 为集合：索引只要求链发布集里的文档，
+  指向被忽略文件的链接按"缺失"处理（那正是 CI 看到的样子）。`docs/index.md` 删掉 12 条死链并改成
+  一句说明；两处 `.gitignore` 也挡在 `docs/superpowers/`，避免"忘了加进索引"与"链接指向不存在"
+  反复互相矛盾。新读数为 `50/50 documents、124 条相对链接`。
 
 ---
 
